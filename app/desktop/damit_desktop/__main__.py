@@ -30,6 +30,7 @@ from damit_desktop import WEB_DIR_NAME
 from damit_desktop import browser_io
 from damit_desktop import classify_receptors
 from damit_desktop import defaults
+from damit_desktop import jobtimes
 from damit_desktop import localdem
 from damit_desktop import nid
 from damit_desktop import profile as desk_profile
@@ -229,6 +230,21 @@ def _job_log(job: dict, line: str) -> None:
         job["log"] += ("" if job["log"].endswith("\n") or not job["log"] else "\n") + str(line) + "\n"
 
 
+def job_times_path() -> Path | None:
+    """job_times.json in the settings folder (main() sets SETTINGS_FILE); None in tests that set no settings file."""
+    return SETTINGS_FILE.parent / "job_times.json" if SETTINGS_FILE is not None else None
+
+
+def _job_progress(job: dict, snap: dict) -> None:
+    with _jobs_lock:
+        job["progress"] = dict(snap)
+
+
+def _job_text(job: dict) -> str:
+    with _jobs_lock:
+        return str(job.get("log", ""))
+
+
 def start_job(
     kind: str,
     dam: dict,
@@ -251,6 +267,14 @@ def start_job(
     DAMIT_SCREENING_TIMEOUT_S, else none). The plugin buttons have their own limits (qgis_run.plugin_timeout)."""
     job_id = uuid.uuid4().hex[:12]
     job = {"id": job_id, "done": False, "ok": False, "log": "", "folder": "", "work": "", "cancelled": False}
+    # The time estimate: what this kind of job took on this computer before (jobtimes.py), never a guess.
+    times = job_times_path()
+    dam_key = str((dam or {}).get("nid") or (dam or {}).get("id") or "")
+    started = time.time()
+    est = jobtimes.estimate(times, kind, desk_profile.normalize(profile), dam_key)
+    if est:
+        job["estimate"] = est
+    job["startedAt"] = started
     cancel = threading.Event()
     with _jobs_lock:
         _jobs[job_id] = job
@@ -263,7 +287,12 @@ def start_job(
 
     def _work_job():
         try:
-            log = lambda line: _job_log(job, line)
+            def log(line):
+                _job_log(job, line)
+
+            # Live progress (installer test 2026-11-30): qgis_run._run_logged fills job["progress"] for the bar.
+            log.progress = lambda snap: _job_progress(job, snap)
+            log.text = lambda: _job_text(job)
             if kind == "check":
                 result = qgis_run.run_check(log, cancel=cancel)
             elif kind == "layers":
@@ -310,6 +339,9 @@ def start_job(
             with _jobs_lock:
                 job["done"] = True
                 _cancels.pop(job_id, None)
+                counted = job["ok"] and not job.get("cancelled") and not job.get("partial")
+            if counted:
+                jobtimes.record(times, kind, desk_profile.normalize(profile), dam_key, time.time() - started)
 
     threading.Thread(target=work_job, daemon=True).start()
     return {"id": job_id}

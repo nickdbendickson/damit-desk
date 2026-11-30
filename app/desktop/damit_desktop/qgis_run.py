@@ -39,7 +39,7 @@ from damit_desktop.handoff import (
     write_named_files,
 )
 from damit_desktop.layers import data_dem, download_aoi, find_data_folder, use_data_folder, write_settings
-from damit_desktop import localdem, real_receptors
+from damit_desktop import localdem, progress, real_receptors
 from damit_desktop.receptors import LAYERS as RECEPTOR_LAYERS
 from damit_desktop.receptors import structure_points, write_receptor_layers
 
@@ -362,28 +362,69 @@ _OUTPUT_HEAD_CHARS = 100_000
 _OUTPUT_TAIL_CHARS = 100_000
 
 
-def _collect_bounded(stream, head_cap: int = _OUTPUT_HEAD_CHARS, tail_cap: int = _OUTPUT_TAIL_CHARS, on_line=None) -> str:
+def _stream_blocks(stream):
+    """Live output, as it arrives: from the pipe's file descriptor (os.read returns what is there, so qgis_process's
+    progress dots, printed with no newline, are seen at once; installer test 2026-11-30), else line by line."""
+    try:
+        fd = stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        fd = None
+    if fd is None:
+        while True:
+            try:
+                block = stream.readline()
+            except (ValueError, OSError):
+                return
+            if not block:
+                return
+            yield block
+    import codecs
+
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    while True:
+        try:
+            raw = os.read(fd, 8192)
+        except (ValueError, OSError):
+            return  # stream closed while the process was being stopped
+        if not raw:
+            tail = decoder.decode(b"", final=True)
+            if tail:
+                yield tail
+            return
+        text = decoder.decode(raw).replace("\r\n", "\n").replace("\r", "\n")
+        if text:
+            yield text
+
+
+def _collect_bounded(stream, head_cap: int = _OUTPUT_HEAD_CHARS, tail_cap: int = _OUTPUT_TAIL_CHARS, on_line=None,
+                     on_chunk=None) -> str:
     """Read all of stream but retain only the first head_cap and last tail_cap characters, with a count of the
-    dropped middle. Reads in blocks so the full output is never held in memory at once."""
+    dropped middle. Reads in blocks so the full output is never held in memory at once.
+
+    Live (on_line or on_chunk given): on_chunk(text) gets each piece as it arrives (progress dots included) and
+    on_line(line) each whole line."""
+    live = on_line is not None or on_chunk is not None
+    blocks = _stream_blocks(stream) if live else iter(lambda: _read_block(stream), "")
+    pending = ""
     head: list[str] = []
     head_len = 0
     tail: deque[str] = deque()
     tail_len = 0
     dropped = 0
-    while True:
-        try:
-            # Line by line when the caller streams the log: a text pipe's read(8192) waits for 8192 characters,
-            # so a quiet plugin showed nothing until it ended.
-            block = stream.readline() if on_line is not None else stream.read(8192)
-        except (ValueError, OSError):
-            break  # stream closed while the process was being stopped
-        if not block:
-            break
-        if on_line is not None:
+    for block in blocks:
+        if on_chunk is not None:
             try:
-                on_line(block)
+                on_chunk(block)
             except Exception:
-                pass  # a log callback never stops the run
+                pass  # a progress callback never stops the run
+        if on_line is not None:
+            pending += block
+            *whole, pending = pending.split("\n")
+            for line in whole:
+                try:
+                    on_line(line + "\n")
+                except Exception:
+                    pass  # a log callback never stops the run
         if head_len < head_cap:
             take = min(len(block), head_cap - head_len)
             head.append(block[:take])
@@ -397,10 +438,22 @@ def _collect_bounded(stream, head_cap: int = _OUTPUT_HEAD_CHARS, tail_cap: int =
             removed = tail.popleft()
             tail_len -= len(removed)
             dropped += len(removed)
+    if on_line is not None and pending:
+        try:
+            on_line(pending)
+        except Exception:
+            pass
     text = "".join(head)
     if dropped:
         text += f"\n[... {dropped:,} characters of output omitted ...]\n"
     return text + "".join(tail)
+
+
+def _read_block(stream) -> str:
+    try:
+        return stream.read(8192)
+    except (ValueError, OSError):
+        return ""  # stream closed while the process was being stopped
 
 
 def classify_env() -> dict[str, str]:
@@ -422,7 +475,7 @@ def _argv(cmd: list[str]) -> list[str]:
 
 def _run(
     cmd: list[str], timeout: float | None, cancel: threading.Event | None = None, env: dict[str, str] | None = None,
-    on_line=None,
+    on_line=None, on_chunk=None,
 ) -> tuple[int, str]:
     """Run cmd and return (exit code, output). timeout (seconds) gives 124, cancel.set() gives 130;
     both stop the process (and its children) and keep the output so far. Very long output is kept head + tail only.
@@ -438,7 +491,7 @@ def _run(
         return 127, f"Could not start {cmd[0]}: {exc}\n"
     captured: list[str] = []
     reader = threading.Thread(
-        target=lambda: captured.append(_collect_bounded(proc.stdout, on_line=on_line) if proc.stdout else ""), daemon=True
+        target=lambda: captured.append(_collect_bounded(proc.stdout, on_line=on_line, on_chunk=on_chunk) if proc.stdout else ""), daemon=True
     )
     reader.start()
     start = time.monotonic()
@@ -485,11 +538,32 @@ def is_noise(line: str) -> bool:
 
 
 def _run_logged(cmd: list[str], log, timeout: float | None, cancel: threading.Event | None = None,
-                env: dict[str, str] | None = None) -> tuple[int, str]:
+                env: dict[str, str] | None = None, follow: Path | None = None) -> tuple[int, str]:
     """_run with its output in the job log while it runs (the desk polls the log every second). Whatever was not
     streamed (past _LIVE_CHARS, and the Stopped: note) is logged when the run ends. Returns _run's (code, text).
-    Start-up notices (_NOISE) are not logged; the returned text keeps them."""
+    Start-up notices (_NOISE) are not logged; the returned text keeps them.
+
+    Progress (installer test 2026-11-30): qgis_process's progress dots and a chain's step lines go to
+    log.progress(snapshot) when the job gave one (start_job does), and the dots are taken out of the logged lines.
+    follow: a log file the plugin writes line by line as it goes (the DWR screening chain's LOG). Its new lines are
+    logged as they appear, so the steps show even where qgis_process holds its output back until it ends (macOS);
+    a line already logged from either source is not logged twice."""
     state = {"n": 0, "live": True, "sent": [], "hidden": 0}
+    on_progress = getattr(log, "progress", None)
+    tracker = progress.Tracker(on_change=on_progress) if callable(on_progress) else None
+    seen: dict[str, int] = {}
+    from_file: dict[str, int] = {}
+    lock = threading.Lock()
+
+    def emit(text: str) -> None:
+        """Log one line unless the other source already logged it (counted, so a repeated line still shows). Lines
+        are matched without their surrounding spaces: a progress run in front can take a line's indent."""
+        key = text.strip()
+        if key and from_file.get(key, 0) > 0:
+            from_file[key] -= 1
+            return
+        seen[key] = seen.get(key, 0) + 1
+        log(text)
 
     def on_line(line: str) -> None:
         if is_noise(line):
@@ -497,6 +571,7 @@ def _run_logged(cmd: list[str], log, timeout: float | None, cancel: threading.Ev
             state["n"] += len(line)
             state["sent"].append(line)
             return
+        state["sent"].append(line)
         if not state["live"]:
             return
         if state["n"] + len(line) > _LIVE_CHARS:
@@ -504,20 +579,73 @@ def _run_logged(cmd: list[str], log, timeout: float | None, cancel: threading.Ev
             log("[… live output paused here; the rest of it is shown when the run ends …]")
             return
         state["n"] += len(line)
-        state["sent"].append(line)
-        log(line.rstrip("\r\n"))
+        shown = progress.strip_progress(line.rstrip("\r\n"))
+        if shown or not line.strip():
+            with lock:
+                emit(shown)
 
-    code, text = _run(cmd, timeout=timeout, cancel=cancel, env=env, on_line=on_line)
+    stop_follow = threading.Event()
+
+    def follow_file() -> None:
+        pos, partial = 0, ""
+        while True:
+            last = stop_follow.wait(1.0)
+            try:
+                with open(follow, "r", encoding="utf-8", errors="replace") as fh:
+                    fh.seek(pos)
+                    chunk = fh.read()
+                    pos = fh.tell()
+            except OSError:
+                chunk = ""
+            if chunk:
+                partial += chunk
+                *whole, partial = partial.split("\n")
+                for ln in whole:
+                    if tracker is not None:
+                        tracker.feed_line(ln)
+                    key = ln.strip()
+                    with lock:
+                        if key and seen.get(key, 0) > 0:
+                            seen[key] -= 1
+                        elif state["live"]:
+                            from_file[key] = from_file.get(key, 0) + 1
+                            log(ln)
+            if last:
+                return
+
+    watcher = None
+    if follow is not None:
+        try:
+            follow.unlink()  # an earlier run's log is not this run's progress
+        except OSError:
+            pass
+        watcher = threading.Thread(target=follow_file, daemon=True)
+        watcher.start()
+    code, text = _run(cmd, timeout=timeout, cancel=cancel, env=env, on_line=on_line,
+                      on_chunk=tracker.feed if tracker is not None else None)
+    if watcher is not None:
+        stop_follow.set()
+        watcher.join(timeout=5)
     sent = "".join(state["sent"])
     rest = text[len(sent):] if text.startswith(sent) else ("" if not sent else text)
     if rest.strip():
-        kept = [ln for ln in rest.strip("\n").splitlines() if not is_noise(ln)]
+        kept = [progress.strip_progress(ln) for ln in rest.strip("\n").splitlines() if not is_noise(ln)]
         state["hidden"] += len(rest.strip("\n").splitlines()) - len(kept)
+        kept = [ln for ln in kept if ln]
         if kept:
             log("\n".join(kept))
     if state["hidden"]:
         log(f"({state['hidden']} QGIS start-up notice line(s) hidden: plugin library warnings that do not affect the result.)")
     return code, text
+
+
+def _already_logged(log, written: str) -> bool:
+    """True when every line of a chain log is already in this job's log (followed live by _run_logged)."""
+    shown = getattr(log, "text", None)
+    if not callable(shown):
+        return False
+    have = set(shown().splitlines())
+    return all(ln in have for ln in written.splitlines() if ln.strip())
 
 
 def plugin_timeout(role: str, environ=None) -> float | None:
@@ -1204,10 +1332,12 @@ def run_screening(
     chain_env = {**os.environ, "DAMIT_SCREENING_TIMEOUT_S": f"{limit:g}"} if limit else None
     started = time.time()
     code, text = _run_logged([exe, "run", chain_alg, *_args(exe, chain_alg, chain_values, log)], log, timeout=limit,
-                             cancel=cancel, env=chain_env)
+                             cancel=cancel, env=chain_env, follow=chain_log)
     if chain_log.is_file():
+        # the chain rewrites its log whole when it ends; show what neither live source showed (an older chain that
+        # wrote it only at the end)
         written = chain_log.read_text(encoding="utf-8", errors="replace").rstrip()
-        if written and written not in text:
+        if written and written not in text and not _already_logged(log, written):
             log(written)
     found = chain_names(root, dam_id) if has_id else []
     names = [n for n in found if n.upper() == dam_id.upper()]
