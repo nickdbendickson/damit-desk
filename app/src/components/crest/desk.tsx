@@ -195,6 +195,7 @@ function FlagList({ flags, className, testId }: { flags: Warning[]; className: s
 
 const FIELD_MODE_KEY = "damit-desk-field-mode";
 const MAP_OPEN_KEY = "damit-desk-workflow-map";
+const WIDE_KEY = "damit-desk-wide";
 
 function readFlag(key: string, fallback: boolean): boolean {
   try {
@@ -227,6 +228,13 @@ function useFieldMode(): [boolean, () => void] {
 function useMapOpen(): [boolean, () => void] {
   const [on, setOn] = useState(() => typeof window === "undefined" || readFlag(MAP_OPEN_KEY, true));
   useEffect(() => writeFlag(MAP_OPEN_KEY, on), [on]);
+  return [on, useCallback(() => setOn((v) => !v), [])];
+}
+
+/** Side panels hidden (Hide side panels / Show side panels), kept per browser. */
+function useWide(): [boolean, () => void] {
+  const [on, setOn] = useState(() => typeof window !== "undefined" && readFlag(WIDE_KEY, false));
+  useEffect(() => writeFlag(WIDE_KEY, on), [on]);
   return [on, useCallback(() => setOn((v) => !v), [])];
 }
 
@@ -286,6 +294,7 @@ export function Desk() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [field, toggleField] = useFieldMode();
   const [mapOpen, toggleMap] = useMapOpen();
+  const [wide, toggleWide] = useWide();
   // On narrow windows the step list is folded so the step's form and map are not pushed off the bottom; the toggle
   // opens it as a drawer. On wide windows (xl and up) the list always shows beside the content (DamIT Desk UI review
   // 2026-11-25).
@@ -386,6 +395,13 @@ export function Desk() {
     const noServer = server ? undefined : "needs the desk server (bin/damit-desk)";
     const list: Command[] = [
       ...TABS.map((t) => ({ id: `tab-${t.id}`, group: "Views", label: `Go to ${t.label}`, run: () => goTab(t.id) })),
+      {
+        id: "wide",
+        group: "Views",
+        label: wide ? "Show side panels" : "Hide side panels",
+        keywords: ["wide", "full width", "sidebar", "columns", "focus"],
+        run: toggleWide,
+      },
       ...STEPS.map((s, i) => ({
         id: `step-${s.id}`,
         group: "Steps",
@@ -452,7 +468,7 @@ export function Desk() {
       })),
     ];
     return list;
-  }, [server, jobBusy, classifyAlg, goTab, goStep, openRun, startJob, dam, recordAnalysis, step, dams, field, toggleField, add, select]);
+  }, [server, jobBusy, classifyAlg, goTab, goStep, openRun, startJob, dam, recordAnalysis, step, dams, field, toggleField, add, select, wide, toggleWide]);
   const reviewFlags = useMemo(
     () => [...datumFlags(recordAnalysis), ...floodFlags(recordAnalysis)].filter((w) => w.severity !== "info").length,
     [recordAnalysis],
@@ -485,7 +501,7 @@ export function Desk() {
         field={field}
         onField={toggleField}
       />
-      <DeskTabs tab={tab} onTab={goTab} reviewFlags={reviewFlags} />
+      <DeskTabs tab={tab} onTab={goTab} reviewFlags={reviewFlags} wide={wide} onWide={toggleWide} />
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={commands} />
       {settingsOpen ? <SettingsPanel onClose={() => setSettingsOpen(false)} /> : null}
 
@@ -501,8 +517,11 @@ export function Desk() {
           </Suspense>
         </main>
       ) : (
-      <div className="mx-auto grid w-full max-w-[1600px] min-w-0 gap-0 lg:grid-cols-[240px_minmax(0,1fr)]">
-        <aside className="min-w-0 border-b border-line bg-card lg:border-r lg:border-b-0">
+      <div
+        className={"mx-auto grid w-full min-w-0 gap-0 " + (wide ? "max-w-none" : "max-w-[1600px] lg:grid-cols-[240px_minmax(0,1fr)]")}
+        data-wide={wide ? "1" : "0"}
+      >
+        <aside className={"min-w-0 border-b border-line bg-card lg:border-r lg:border-b-0 " + (wide ? "lg:hidden" : "")}>
           <div className="flex items-center justify-between px-4 pt-4">
             <h2 className="text-base">Dams</h2>
             <button
@@ -578,10 +597,10 @@ export function Desk() {
             data-tab={tab ?? ""}
             className={
               "grid min-w-0 gap-4 " +
-              (tab === "dashboard" ? "xl:grid-cols-[210px_minmax(0,1fr)]" : "xl:grid-cols-[210px_minmax(0,1fr)_280px]")
+              (wide ? "" : tab === "dashboard" ? "xl:grid-cols-[210px_minmax(0,1fr)]" : "xl:grid-cols-[210px_minmax(0,1fr)_280px]")
             }
           >
-            <div className="min-w-0 flex flex-col gap-3 xl:order-1">
+            <div className={"min-w-0 flex flex-col gap-3 xl:order-1 " + (wide ? "xl:hidden" : "")}>
               <SituationStrip dam={dam} result={result} />
               <ProgressRing dam={dam} analysis={recordAnalysis} />
               <button
@@ -630,7 +649,7 @@ export function Desk() {
           <StepNav step={step} setStep={setStep} blocked={step === "record" ? missingForNext(dam) : []} />
             </div>
             {tab === "dashboard" ? null : (
-              <div className="min-w-0 xl:order-3">
+              <div className={"min-w-0 xl:order-3 " + (wide ? "xl:hidden" : "")}>
                 <InspectorPanel dam={dam} result={result} step={step} />
               </div>
             )}
