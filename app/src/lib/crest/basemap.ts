@@ -4,7 +4,7 @@
  * Override at build time with VITE_CREST_TILE_URL (an XYZ template with {z}/{x}/{y}) and VITE_CREST_TILE_ATTRIBUTION,
  * e.g. for a local tile server. The override becomes the first (default) layer; the built-in ones stay selectable.
  */
-export type Basemap = { id: string; name: string; url: string; attribution: string; maxZoom: number };
+export type Basemap = { id: string; name: string; url: string; attribution: string; maxZoom: number; maxNativeZoom?: number };
 
 const USGS = '<a href="https://www.usgs.gov/programs/national-geospatial-program/national-map">USGS The National Map</a>';
 
@@ -22,6 +22,16 @@ export const BASEMAPS: Basemap[] = [
     url: "https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryTopo/MapServer/tile/{z}/{y}/{x}",
     attribution: `Basemap: ${USGS}`,
     maxZoom: 16,
+  },
+  {
+    // Aerial imagery alone, for the Structure Review screen (is it a house, a trailer or a shed?). The service's tiles
+    // stop at zoom 16 in rural North Dakota; closer zooms enlarge them.
+    id: "usgs-imagery",
+    name: "USGS Imagery",
+    url: "https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}",
+    attribution: `Imagery: ${USGS}`,
+    maxZoom: 19,
+    maxNativeZoom: 16,
   },
   {
     id: "osm",

@@ -136,6 +136,8 @@ import { stepChecklist, type CheckItem } from "@/lib/crest/checklist";
 import { ProgressRing, RailChecklist } from "./RailChecklist";
 import { ReviewSummary } from "./ReviewSummary";
 import { ClassifyReceptorsPanel } from "./ClassifyReceptors";
+import { StructureReview } from "./StructureReview";
+import { clearReviewDrafts, parseOutcome, takePendingReview, useReviewOutcome } from "@/lib/crest/structure-review";
 import { useRulingBackfill } from "./use-classify-receptors";
 
 // Leaflet touches `window` when it loads, so the map is a client-only chunk.
@@ -1799,6 +1801,7 @@ function ReportStep({ dam, result: deskResult }: { dam: DamRecord; result: Retur
     <section ref={view} className="space-y-4">
       <ReviewSummary dam={dam} result={result} where="report" />
       <ClassifyReceptorsPanel dam={dam} result={result} where="report" />
+      <StructureReview dam={dam} result={result} />
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <p className="text-xs tracking-widest text-muted uppercase">Read from this desk</p>
@@ -1916,7 +1919,8 @@ type JobPath =
   | "/api/check"
   | "/api/data"
   | "/api/pmp"
-  | "/api/finder";
+  | "/api/finder"
+  | "/api/review";
 
 /** The algorithm ids the desktop server will call (GET /api/handoff): DamIT defaults or the user's overrides. */
 type HandoffInfo = {
@@ -2030,6 +2034,11 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
 
   const start = useCallback(
     async (path: JobPath) => {
+      // Structure Review's Save and re-run: the decisions the review screen left for this dam (structure-review.ts).
+      const review = path === "/api/review" ? takePendingReview(dam.id) : null;
+      if (path === "/api/review" && !review) return;
+      // Save and re-run classifies again, with the same rasters and receptors as Classify.
+      const classifying = path === "/api/classify" || path === "/api/review";
       if (handoffTimer) window.clearInterval(handoffTimer);
       handoff.busy = true;
       handoff.log = "Starting…\n";
@@ -2043,7 +2052,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
       bump((n) => n + 1);
       // Classify: the downstream receptors (and drawn area) go to damit:classify, so the chosen preset or custom
       // methods judge them. The keys tie the result to this choice and these receptors.
-      const receptors = path === "/api/classify" ? classifyReceptors(dam, result) : undefined;
+      const receptors = classifying ? classifyReceptors(dam, result) : undefined;
       // The screening's outcome is kept with the dam it ran for (rail, status bar and Screen step).
       const screenFor = path === "/api/screen" ? dam.id : null;
       const ran = receptors
@@ -2063,14 +2072,15 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
             analysis: { ...result, assumptions: assumptions(dam, sharedNow(), CREST_VERSION, result.breach.startPool) },
             work: handoff.work,
             dem: handoff.dem,
-            depth: path === "/api/classify" ? handoff.depth : undefined,
-            velocity: path === "/api/classify" ? handoff.velocity : undefined,
-            dv: path === "/api/classify" ? handoff.dv : undefined,
-            wse: path === "/api/classify" ? handoff.wse : undefined,
-            nonbreach: path === "/api/classify" ? handoff.nonbreach : undefined,
-            arrival: path === "/api/classify" ? handoff.arrival : undefined,
-            railLookup: path === "/api/classify" ? handoff.railLookup : undefined,
+            depth: classifying ? handoff.depth : undefined,
+            velocity: classifying ? handoff.velocity : undefined,
+            dv: classifying ? handoff.dv : undefined,
+            wse: classifying ? handoff.wse : undefined,
+            nonbreach: classifying ? handoff.nonbreach : undefined,
+            arrival: classifying ? handoff.arrival : undefined,
+            railLookup: classifying ? handoff.railLookup : undefined,
             receptors,
+            review: review ?? undefined,
             model: handoff.model,
             source: handoff.source,
             files: path === "/api/layers" || path === "/api/check" ? undefined : files,
@@ -2098,6 +2108,13 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
             handoff.estimate = parseJobEstimate(found.estimate);
             if (found.done && found.partial && typeof found.warning === "string") handoff.warning = found.warning;
             if (found.done && screenFor && useDesk.getState().activeId === screenFor) update({ screeningResult: screeningOutcome(found) });
+            // A save that wrote nothing leaves no outcome, so the review screen says the save did not finish.
+            if (found.done && review && !found.review) useReviewOutcome.getState().set(null);
+            if (found.done && review && found.review) {
+              const outcome = parseOutcome(found.review);
+              if (outcome && (outcome.written || outcome.cleared)) clearReviewDrafts(review.gpkg);
+              if (outcome) useReviewOutcome.getState().set({ ...outcome, damId: dam.id });
+            }
             if (found.done && ran && found.ok && found.classification?.suggestedClass && useDesk.getState().activeId === ran.damId) {
               const c = found.classification as Record<string, unknown>;
               const str = (v: unknown) => (typeof v === "string" && v ? v : null);

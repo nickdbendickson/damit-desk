@@ -34,6 +34,10 @@ type Props = {
   hillshade: boolean;
   overlays: Overlay[];
   fit: Bounds | null;
+  /** The basemap shown first (basemap.ts id); the first one when absent. The Structure Review map opens on imagery. */
+  base?: string;
+  /** The map's focus zoom (receptor-focus.ts) goes this close; 17 by default. */
+  focusZoom?: number;
 };
 
 const ll = (b: Bounds) => L.latLngBounds([b.south, b.west], [b.north, b.east]);
@@ -51,13 +55,13 @@ function Fit({ fit }: { fit: Bounds | null }) {
 }
 
 /** Click-to-zoom from the classify receptor tables (receptor-focus.ts): zoom to the receptor and mark it. */
-function FocusReceptor() {
+function FocusReceptor({ maxZoom = 17 }: { maxZoom?: number }) {
   const map = useMap();
   const focus = useReceptorFocus((s) => s.focus);
   useEffect(() => {
     if (!focus) return;
     const b = focus.bounds;
-    map.fitBounds(ll(b), { padding: [24, 24], maxZoom: 17 });
+    map.fitBounds(ll(b), { padding: [24, 24], maxZoom });
     const at: [number, number] = focus.at ? [focus.at[1], focus.at[0]] : [(b.south + b.north) / 2, (b.west + b.east) / 2];
     const ring = L.circleMarker(at, { radius: 12, color: "#B91C1C", weight: 3, fill: false, interactive: false })
       .bindTooltip(escHtml(focus.name), { permanent: true, direction: "top", offset: [0, -10] })
@@ -65,7 +69,7 @@ function FocusReceptor() {
     return () => {
       ring.remove();
     };
-  }, [map, focus]);
+  }, [map, focus, maxZoom]);
   return null;
 }
 
@@ -125,13 +129,14 @@ function DepthLayer({ depth }: { depth: FloodStrip | null }) {
   return null;
 }
 
-export function DashboardMap({ depth, points, classify = [], arrival, hillshade, overlays, fit }: Props) {
+export function DashboardMap({ depth, points, classify = [], arrival, hillshade, overlays, fit, base, focusZoom }: Props) {
+  const first = base && LAYERS.some((b) => b.id === base) ? base : LAYERS[0].id;
   return (
     <MapContainer center={ND_CENTER} zoom={12} className="dash-leaflet" scrollWheelZoom preferCanvas>
       <LayersControl position="topright">
-        {LAYERS.map((b, i) => (
-          <LayersControl.BaseLayer key={b.id} name={b.name} checked={i === 0}>
-            <TileLayer url={b.url} attribution={b.attribution} maxZoom={b.maxZoom} />
+        {LAYERS.map((b) => (
+          <LayersControl.BaseLayer key={b.id} name={b.name} checked={b.id === first}>
+            <TileLayer url={b.url} attribution={b.attribution} maxZoom={b.maxZoom} maxNativeZoom={b.maxNativeZoom} />
           </LayersControl.BaseLayer>
         ))}
       </LayersControl>
@@ -213,7 +218,7 @@ export function DashboardMap({ depth, points, classify = [], arrival, hillshade,
         }}
       />
       <Fit fit={fit} />
-      <FocusReceptor />
+      <FocusReceptor maxZoom={focusZoom} />
     </MapContainer>
   );
 }
