@@ -6,6 +6,19 @@ import { datumFlags, floodFlags, warningKey, type Warning } from "@/lib/crest/wa
 import { locationProblem } from "@/lib/crest/guided";
 import { DEFAULT_ALGORITHMS, ND_ALGORITHMS, handoffDam } from "@/lib/crest/handoff";
 import { fillPlan, type Autofill, type FillField } from "@/lib/crest/handoff-fill";
+import {
+  BOANN_SOLVERS,
+  DEFAULT_BOANN_SOLVER,
+  DEFAULT_FLOOD_MODEL,
+  DEFAULT_SCREEN_ENGINE,
+  FLOOD_MODELS,
+  SCREEN_ENGINES,
+  boannSolverValue,
+  floodRoute,
+  floodRunSummary,
+  runSetting,
+  screenEngineValue,
+} from "@/lib/crest/flood-engines";
 import { choiceKey, choiceText, classifyReceptors, receptorKey, reportLead } from "@/lib/crest/classify-receptors";
 import { crestApiHeaders, hasDesktopServer, serverNotices, workFolderHint } from "@/lib/crest/desktop-server";
 import { ClassificationPanel } from "@/components/crest/ClassificationPanel";
@@ -1737,7 +1750,11 @@ function ScreeningState({ dam }: { dam: DamRecord }) {
       {figures ? <p className="text-muted">Screening flood so far: {figures}{hold?.kind === "partial" ? " (a lower bound: the flood had not finished spreading)" : ""}.</p> : null}
       {hold ? (
         <p className="mt-1 text-muted">
-          Stays open until a screening finishes with a class. Next: raise DAMIT_SCREENING_TIMEOUT_S, or import the model run on Results.
+          Stays open until a screening finishes with a class. Next: raise DAMIT_SCREENING_TIMEOUT_S,{" "}
+          {r.reason === "time limit"
+            ? "choose Boann as the screening flood engine (Export & Hand-off, Run the DamIT plugins in QGIS), "
+            : ""}
+          or import the model run on Results.
         </p>
       ) : null}
     </div>
@@ -1908,7 +1925,14 @@ const handoff = {
   dem: "",
   /** The DEM's elevation units for the flood model (qgis_run.DEM_UNITS): "auto" reads the raster's unit tag. */
   demUnits: "auto",
-  model: "lisflood",
+  model: DEFAULT_FLOOD_MODEL,
+  /** The screening flood's engine: the screener's built-in engine unless Boann is chosen (flood-engines.ts). */
+  screenEngine: DEFAULT_SCREEN_ENGINE,
+  /** Boann's solver when the flood model is Boann (flood-engines.ts BOANN_SOLVERS). */
+  boannSolver: DEFAULT_BOANN_SOLVER,
+  /** The flood model's run settings as typed (blank = the Runner's default): most runs, longest duration (h). */
+  maxRuns: "",
+  durationMaxHr: "",
   source: "data",
   log: "No DamIT plugin has been started.",
   /** What the desk filled in itself (handoff-fill.ts) and for which dam: cleared on another dam unless edited. */
@@ -2137,6 +2161,9 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
             receptors,
             review: review ?? undefined,
             model: handoff.model,
+            screenEngine: path === "/api/screen" ? screenEngineValue(handoff.screenEngine) : undefined,
+            boannSolver: path === "/api/model" && handoff.model === "boann" ? boannSolverValue(handoff.boannSolver) : undefined,
+            run: path === "/api/model" ? { maxRuns: runSetting(handoff.maxRuns), durationMaxHr: runSetting(handoff.durationMaxHr) } : undefined,
             source: handoff.source,
             files: path === "/api/layers" || path === "/api/check" ? undefined : files,
           }),
@@ -2373,21 +2400,61 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
           />
         </label>
         <label className="text-xs text-muted">
+          Screening flood engine
+          <select
+            className={field}
+            value={handoff.screenEngine}
+            data-testid="handoff-screen-engine"
+            onChange={(e) => {
+              handoff.screenEngine = e.target.value;
+              bump((n) => n + 1);
+            }}
+          >
+            {SCREEN_ENGINES.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="text-xs text-muted">
           Flood model
           <select
             className={field}
             value={handoff.model}
+            data-testid="handoff-flood-model"
             onChange={(e) => {
               handoff.model = e.target.value;
               bump((n) => n + 1);
             }}
           >
-            <option value="lisflood">LISFLOOD-FP only</option>
-            <option value="anuga">LISFLOOD-FP, then ANUGA</option>
-            <option value="hecras">LISFLOOD-FP, then HEC-RAS 2D</option>
-            <option value="builtin">Built-in screening engine (still needs a DEM)</option>
+            {FLOOD_MODELS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
           </select>
         </label>
+        {handoff.model === "boann" ? (
+          <label className="text-xs text-muted">
+            Boann solver
+            <select
+              className={field}
+              value={handoff.boannSolver}
+              data-testid="handoff-boann-solver"
+              onChange={(e) => {
+                handoff.boannSolver = e.target.value;
+                bump((n) => n + 1);
+              }}
+            >
+              {BOANN_SOLVERS.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
         <label className="text-xs text-muted">
           Layers
           <select
@@ -2403,6 +2470,55 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
           </select>
         </label>
       </div>
+      <p className="mt-2 text-xs text-muted" data-testid="handoff-run-summary">
+        Run the flood model:{" "}
+        {floodRunSummary({
+          model: handoff.model,
+          solver: handoff.boannSolver,
+          cellM: dam.lisflood?.cellSizeM,
+          maxRuns: runSetting(handoff.maxRuns),
+          maxHr: runSetting(handoff.durationMaxHr),
+          route: floodRoute({ profile, model: handoff.model, pointX: dam.lisflood?.pointX, pointY: dam.lisflood?.pointY }),
+        })}
+        .
+      </p>
+      <details className="mt-3" data-testid="handoff-run-settings">
+        <summary className="cursor-pointer text-sm text-water">Advanced: flood model run settings</summary>
+        <p className="mt-1 text-xs text-muted">
+          Blank uses the Runner&apos;s default. The cell size is the LISFLOOD cell size under Export (now{" "}
+          {dam.lisflood?.cellSizeM && dam.lisflood.cellSizeM > 0 ? dam.lisflood.cellSizeM : 10} m).
+        </p>
+        <div className="mt-2 grid gap-3 sm:grid-cols-2">
+          <label className="text-xs text-muted">
+            Most runs (the Runner grows the domain until the flood fits)
+            <input
+              className={field}
+              inputMode="numeric"
+              value={handoff.maxRuns}
+              placeholder="blank = 6"
+              data-testid="handoff-max-runs"
+              onChange={(e) => {
+                handoff.maxRuns = e.target.value;
+                bump((n) => n + 1);
+              }}
+            />
+          </label>
+          <label className="text-xs text-muted">
+            Longest run duration (h)
+            <input
+              className={field}
+              inputMode="decimal"
+              value={handoff.durationMaxHr}
+              placeholder="blank = 96"
+              data-testid="handoff-max-hours"
+              onChange={(e) => {
+                handoff.durationMaxHr = e.target.value;
+                bump((n) => n + 1);
+              }}
+            />
+          </label>
+        </div>
+      </details>
       <details className="mt-3" data-testid="handoff-advanced">
         <summary className="cursor-pointer text-sm text-water">Advanced: use my own model output</summary>
         <p className="mt-1 text-xs text-muted">
@@ -2538,7 +2654,11 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
         the DEM's coordinates). It does not start {algs.batch}. A failure mode that was not chosen is sent as piping.
         The drawn line stays longitude and latitude, so it is not sent as DAM_LINES. Download layers keeps the offline
         structure layers for the dam's state. Atlas 14 is a precipitation-frequency estimate, not a PMP study. Find
-        fills looks for embankments on the DEM; a candidate is not a listed dam.
+        fills looks for embankments on the DEM; a candidate is not a listed dam. Boann, the suite&apos;s own 2D flood engine
+        (LISFLOOD-FP&apos;s ACC scheme on a Mac&apos;s GPU, else its CPU build), runs only when you choose it as the screening
+        flood engine or the flood model; if it cannot run on this computer the job stops and says why, and no other
+        engine runs in its place.
+        {profile === "nd" ? "" : ` In the DamIT profile Boann always runs through ${algs.rundam}, so Point X and Point Y are not used for it.`}
       </p>
       </details>
       <ExportsFolder />

@@ -35,6 +35,7 @@ from damit_desktop import localdem
 from damit_desktop import nid
 from damit_desktop import profile as desk_profile
 from damit_desktop import qgis_run
+from damit_desktop.layers import screen_engine_choice
 from damit_desktop import structure_review
 from damit_desktop.qgis_run import (
     WorkFolderError,
@@ -258,11 +259,15 @@ def start_job(
     receptors: dict | None = None,
     profile: str = "us",
     review: dict | None = None,
+    screen_engine: str = "builtin",
 ) -> dict:
     """Write the dam folder, fetch layers, or call the plugins on a background thread. Returns immediately.
 
     profile: the page's desk profile; the job runs under it (profile.profile_scope), so "nd" hands off to the DWR
     DamSafety plugins and "us" (the default) to the DamIT plugins.
+
+    screen_engine: the screening flood engine chosen in the desk, "builtin" (the default) or "boann"; only the
+    screening reads it (qgis_run.run_screening).
 
     cancel_job(id) stops any job that runs qgis_process or the CLI (screening, model, classify, Download layers,
     Atlas 14, Find fills) and what it started; timeout (seconds) limits the screening chain (else
@@ -273,7 +278,8 @@ def start_job(
     times = job_times_path()
     dam_key = str((dam or {}).get("nid") or (dam or {}).get("id") or "")
     started = time.time()
-    est = jobtimes.estimate(times, kind, desk_profile.normalize(profile), dam_key)
+    timed = jobtimes.timed_kind(kind, model, screen_engine)
+    est = jobtimes.estimate(times, timed, desk_profile.normalize(profile), dam_key)
     if est:
         job["estimate"] = est
     job["startedAt"] = started
@@ -317,7 +323,7 @@ def start_job(
                 result = run_finder(dam or {}, analysis or {}, work, log, files, cancel=cancel)
             else:
                 result = run_screening(dam or {}, analysis or {}, work, log, files, timeout=timeout, cancel=cancel,
-                                       receptors=receptors)
+                                       receptors=receptors, screen_engine=screen_engine)
             with _jobs_lock:
                 job["ok"] = bool(result.get("ok"))
                 job["cancelled"] = bool(result.get("cancelled"))
@@ -349,7 +355,7 @@ def start_job(
                 _cancels.pop(job_id, None)
                 counted = job["ok"] and not job.get("cancelled") and not job.get("partial")
             if counted:
-                jobtimes.record(times, kind, desk_profile.normalize(profile), dam_key, time.time() - started)
+                jobtimes.record(times, timed, desk_profile.normalize(profile), dam_key, time.time() - started)
 
     threading.Thread(target=work_job, daemon=True).start()
     return {"id": job_id}
@@ -656,6 +662,18 @@ class _Handler(SimpleHTTPRequestHandler):
             if isinstance(payload.get(key), str) and payload[key].strip():
                 dam = dict(dam)
                 dam[field] = payload[key].strip()
+        # Boann's solver (qgis_run.BOANN_SOLVERS), read only when the flood model is Boann.
+        if isinstance(payload.get("boannSolver"), str) and payload["boannSolver"].strip():
+            dam = dict(dam)
+            dam["boannSolver"] = payload["boannSolver"].strip()
+        # The hand-off panel's run settings: they fill the dam record's lisflood box, which qgis_run.runner_settings
+        # reads first (cellSizeM is already there, from the export panel). Positive numbers only; blank = the default.
+        run = payload.get("run") if isinstance(payload.get("run"), dict) else {}
+        box = {k: run[k] for k in ("maxRuns", "durationMaxHr")
+               if isinstance(run.get(k), (int, float)) and not isinstance(run.get(k), bool) and run[k] > 0}
+        if box:
+            dam = dict(dam)
+            dam["lisflood"] = {**(dam.get("lisflood") if isinstance(dam.get("lisflood"), dict) else {}), **box}
         model = str(payload.get("model") or "lisflood")
         source = str(payload.get("source") or "data").lower()
         if source == "pack":  # the Crest desk's name for the shared data folder
@@ -678,7 +696,10 @@ class _Handler(SimpleHTTPRequestHandler):
         # The page's desk profile (Settings, or ?profile=nd): "nd" hands off to the DWR DamSafety plugins (profile.py).
         profile = desk_profile.normalize(payload.get("profile"))
         review = payload.get("review") if kind == "review" and isinstance(payload.get("review"), dict) else None
-        body = json.dumps(start_job(kind, dam, analysis, work, model, files, source, timeout, receptors, profile, review))
+        # The screening flood engine (hand-off panel): "boann" only when the page names it, else the built-in engine.
+        screen_engine = screen_engine_choice(payload.get("screenEngine"))
+        body = json.dumps(start_job(kind, dam, analysis, work, model, files, source, timeout, receptors, profile,
+                                    review, screen_engine=screen_engine))
         self._send(200, body.encode(), "application/json")
 
     def _json_body(self, limit: int) -> dict | None:
