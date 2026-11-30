@@ -78,6 +78,8 @@
   --flag-red: #B91C1C;
   --flag-amber: #B45309;
   --flag-green: #15803D;
+  /* Wet receptor pins on the flood diagram (charts.tsx): blue so they stand out on the teal water. */
+  --pin-wet: #1E4F8A;
 }
 
 body.field-mode {
@@ -99,6 +101,7 @@ body.field-mode {
   --flag-red: #FCA5A5;
   --flag-amber: #FCD34D;
   --flag-green: #86EFAC;
+  --pin-wet: #93C5FD;
   --hl-high-bg: #3A1F24;
   --hl-sig-bg: #3A2F14;
   --hl-low-bg: #17301F;
