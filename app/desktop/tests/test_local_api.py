@@ -328,6 +328,32 @@ class LocalApiTests(unittest.TestCase):
         self.assertEqual(snap["classification"], {"suggestedClass": "High", "ordinal": "3"})
         self.assertEqual(got["receptors"], {"format": "damit_crest/classify_receptors"})
 
+    def test_screen_engine_is_boann_only_when_the_page_names_it(self):
+        # Boann is a choice (2026-11-30): only "boann" asks for it; a missing or unknown value is the built-in engine.
+        for sent, want in ((None, "builtin"), ("builtin", "builtin"), ("boann", "boann"), ("gpu", "builtin"),
+                           (4, "builtin")):
+            body = {"dam": {"id": "x"}} if sent is None else {"dam": {"id": "x"}, "screenEngine": sent}
+            with mock.patch.object(m, "start_job", return_value={"id": "abc"}) as sj:
+                status, _ = self.req("POST", "/api/screen", body)
+            self.assertEqual(status, 200)
+            self.assertEqual(sj.call_args.kwargs["screen_engine"], want, sent)
+
+    def test_screen_job_hands_the_engine_to_the_screening(self):
+        got = {}
+
+        def fake(dam, analysis, work, log, files, timeout=None, cancel=None, receptors=None, screen_engine="builtin"):
+            got["screen_engine"] = screen_engine
+            return {"ok": True}
+
+        with mock.patch.object(m, "run_screening", side_effect=fake):
+            job = m.start_job("screen", {"id": "x"}, {}, None, screen_engine="boann")
+            for _ in range(100):
+                snap = m.job_snapshot(job["id"])
+                if snap and snap["done"]:
+                    break
+                time.sleep(0.02)
+        self.assertEqual(got["screen_engine"], "boann")
+
     def test_legacy_pack_source_is_the_data_folder(self):
         with mock.patch.object(m, "start_job", return_value={"id": "abc"}) as sj:
             self.req("POST", "/api/layers", {"dam": {"id": "x"}, "source": "pack"})

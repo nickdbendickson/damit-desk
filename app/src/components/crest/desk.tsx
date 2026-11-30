@@ -6,6 +6,7 @@ import { datumFlags, floodFlags, warningKey, type Warning } from "@/lib/crest/wa
 import { locationProblem } from "@/lib/crest/guided";
 import { DEFAULT_ALGORITHMS, ND_ALGORITHMS, handoffDam } from "@/lib/crest/handoff";
 import { fillPlan, type Autofill, type FillField } from "@/lib/crest/handoff-fill";
+import { DEFAULT_FLOOD_MODEL, DEFAULT_SCREEN_ENGINE, FLOOD_MODELS, SCREEN_ENGINES, screenEngineValue } from "@/lib/crest/flood-engines";
 import { choiceKey, choiceText, classifyReceptors, receptorKey, reportLead } from "@/lib/crest/classify-receptors";
 import { crestApiHeaders, hasDesktopServer, serverNotices, workFolderHint } from "@/lib/crest/desktop-server";
 import { ClassificationPanel } from "@/components/crest/ClassificationPanel";
@@ -1716,7 +1717,8 @@ function ScreeningState({ dam }: { dam: DamRecord }) {
       {figures ? <p className="text-muted">Screening flood so far: {figures}{hold?.kind === "partial" ? " (a lower bound: the flood had not finished spreading)" : ""}.</p> : null}
       {hold ? (
         <p className="mt-1 text-muted">
-          Stays open until a screening finishes with a class. Next: raise DAMIT_SCREENING_TIMEOUT_S, or import the model run on Results.
+          Stays open until a screening finishes with a class. Next: raise DAMIT_SCREENING_TIMEOUT_S, choose Boann as the
+          screening flood engine (Export &amp; Hand-off, Run the DamIT plugins in QGIS), or import the model run on Results.
         </p>
       ) : null}
     </div>
@@ -1884,7 +1886,9 @@ const handoff = {
   railLookup: "",
   work: "",
   dem: "",
-  model: "lisflood",
+  model: DEFAULT_FLOOD_MODEL,
+  /** The screening flood's engine: the screener's built-in engine unless Boann is chosen (flood-engines.ts). */
+  screenEngine: DEFAULT_SCREEN_ENGINE,
   source: "data",
   log: "No DamIT plugin has been started.",
   /** What the desk filled in itself (handoff-fill.ts) and for which dam: cleared on another dam unless edited. */
@@ -2072,6 +2076,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
             railLookup: path === "/api/classify" ? handoff.railLookup : undefined,
             receptors,
             model: handoff.model,
+            screenEngine: path === "/api/screen" ? screenEngineValue(handoff.screenEngine) : undefined,
             source: handoff.source,
             files: path === "/api/layers" || path === "/api/check" ? undefined : files,
           }),
@@ -2276,19 +2281,39 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
           />
         </label>
         <label className="text-xs text-muted">
+          Screening flood engine
+          <select
+            className={field}
+            value={handoff.screenEngine}
+            data-testid="handoff-screen-engine"
+            onChange={(e) => {
+              handoff.screenEngine = e.target.value;
+              bump((n) => n + 1);
+            }}
+          >
+            {SCREEN_ENGINES.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="text-xs text-muted">
           Flood model
           <select
             className={field}
             value={handoff.model}
+            data-testid="handoff-flood-model"
             onChange={(e) => {
               handoff.model = e.target.value;
               bump((n) => n + 1);
             }}
           >
-            <option value="lisflood">LISFLOOD-FP only</option>
-            <option value="anuga">LISFLOOD-FP, then ANUGA</option>
-            <option value="hecras">LISFLOOD-FP, then HEC-RAS 2D</option>
-            <option value="builtin">Built-in screening engine (still needs a DEM)</option>
+            {FLOOD_MODELS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
           </select>
         </label>
         <label className="text-xs text-muted">
@@ -2441,7 +2466,10 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
         the DEM's coordinates). It does not start {algs.batch}. A failure mode that was not chosen is sent as piping.
         The drawn line stays longitude and latitude, so it is not sent as DAM_LINES. Download layers keeps the offline
         structure layers for the dam's state. Atlas 14 is a precipitation-frequency estimate, not a PMP study. Find
-        fills looks for embankments on the DEM; a candidate is not a listed dam.
+        fills looks for embankments on the DEM; a candidate is not a listed dam. Boann, the suite&apos;s own 2D flood engine
+        (LISFLOOD-FP&apos;s ACC scheme on a Mac&apos;s GPU, else its CPU build), runs only when you choose it as the screening
+        flood engine or the flood model; if it cannot run on this computer the job stops and says why, and no other
+        engine runs in its place.
       </p>
       </details>
       <ExportsFolder />

@@ -35,6 +35,7 @@ from damit_desktop import localdem
 from damit_desktop import nid
 from damit_desktop import profile as desk_profile
 from damit_desktop import qgis_run
+from damit_desktop.layers import screen_engine_choice
 from damit_desktop.qgis_run import (
     WorkFolderError,
     handoff_config,
@@ -256,11 +257,15 @@ def start_job(
     timeout: float | None = None,
     receptors: dict | None = None,
     profile: str = "us",
+    screen_engine: str = "builtin",
 ) -> dict:
     """Write the dam folder, fetch layers, or call the plugins on a background thread. Returns immediately.
 
     profile: the page's desk profile; the job runs under it (profile.profile_scope), so "nd" hands off to the DWR
     DamSafety plugins and "us" (the default) to the DamIT plugins.
+
+    screen_engine: the screening flood engine chosen in the desk, "builtin" (the default) or "boann"; only the
+    screening reads it (qgis_run.run_screening).
 
     cancel_job(id) stops any job that runs qgis_process or the CLI (screening, model, classify, Download layers,
     Atlas 14, Find fills) and what it started; timeout (seconds) limits the screening chain (else
@@ -271,7 +276,8 @@ def start_job(
     times = job_times_path()
     dam_key = str((dam or {}).get("nid") or (dam or {}).get("id") or "")
     started = time.time()
-    est = jobtimes.estimate(times, kind, desk_profile.normalize(profile), dam_key)
+    timed = jobtimes.timed_kind(kind, model, screen_engine)
+    est = jobtimes.estimate(times, timed, desk_profile.normalize(profile), dam_key)
     if est:
         job["estimate"] = est
     job["startedAt"] = started
@@ -311,7 +317,7 @@ def start_job(
                 result = run_finder(dam or {}, analysis or {}, work, log, files, cancel=cancel)
             else:
                 result = run_screening(dam or {}, analysis or {}, work, log, files, timeout=timeout, cancel=cancel,
-                                       receptors=receptors)
+                                       receptors=receptors, screen_engine=screen_engine)
             with _jobs_lock:
                 job["ok"] = bool(result.get("ok"))
                 job["cancelled"] = bool(result.get("cancelled"))
@@ -341,7 +347,7 @@ def start_job(
                 _cancels.pop(job_id, None)
                 counted = job["ok"] and not job.get("cancelled") and not job.get("partial")
             if counted:
-                jobtimes.record(times, kind, desk_profile.normalize(profile), dam_key, time.time() - started)
+                jobtimes.record(times, timed, desk_profile.normalize(profile), dam_key, time.time() - started)
 
     threading.Thread(target=work_job, daemon=True).start()
     return {"id": job_id}
@@ -647,7 +653,10 @@ class _Handler(SimpleHTTPRequestHandler):
                      and isinstance(payload.get("receptors"), dict) else None)
         # The page's desk profile (Settings, or ?profile=nd): "nd" hands off to the DWR DamSafety plugins (profile.py).
         profile = desk_profile.normalize(payload.get("profile"))
-        body = json.dumps(start_job(kind, dam, analysis, work, model, files, source, timeout, receptors, profile))
+        # The screening flood engine (hand-off panel): "boann" only when the page names it, else the built-in engine.
+        screen_engine = screen_engine_choice(payload.get("screenEngine"))
+        body = json.dumps(start_job(kind, dam, analysis, work, model, files, source, timeout, receptors, profile,
+                                    screen_engine=screen_engine))
         self._send(200, body.encode(), "application/json")
 
     def _json_body(self, limit: int) -> dict | None:

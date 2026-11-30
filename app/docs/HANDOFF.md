@@ -128,6 +128,13 @@ Details:
 - **One dam.** `damit_settings.json` carries `dam_ids` (DamIT Screener's filter) and `only_ids`, so `runchain`
   screens this dam only. It also carries `data_folder` (and `suite_folder`), `terrain` / `local_dem` when a DEM is
   known, and `classification`.
+- **Screening flood engine.** A choice in the hand-off panel; the default is the screener's own built-in engine, and
+  then the settings name no engine (the file is what it was before the choice). Boann, when chosen, writes both
+  screeners' keys: `"engine": 4` (DamSafety Screening 0.21.0+: the index of `gpu` in its `core/runner.py` ENGINES; it
+  must be the number) and `"engine2d": "gpu"` (DamIT Screener 0.3.9+). Each screener ignores the other's key. Neither
+  falls back to another engine: if Boann cannot run, the DWR preflight refuses the chain, or DamIT Screener's flood
+  fails, and says why. (Install test 2026-11-30: Absaraka, DWR-2801, did not finish on the built-in engine inside the
+  2-hour per-dam limit and took about 3 minutes on Boann.)
 - **READY.** Read from the preflight's `READY:` output, else `FAILS:`, else the report's first line. Anything else
   stops before `runchain`.
 - **Read-back.** After the chain the app reads `screening` from this dam's `damit_handoff.json` (preliminary label,
@@ -143,7 +150,14 @@ Details:
   and the DamSafety Runner's run settings with its defaults: `CELL` 10, `MAX_RUNS` 6, `DURATION_HR` 0 (automatic),
   `DURATION_MAX_HR` 96 (the dam's `lisflood.cellSizeM` / `maxRuns` / `durationHr` / `durationMaxHr`, else
   `DAMIT_RUN_CELL` / `DAMIT_RUN_MAX_RUNS` / `DAMIT_RUN_DURATION_HR` / `DAMIT_RUN_DURATION_MAX_HR`, override them),
-  plus the hand-off package. A missing DEM stops before the runner; HEC-RAS 2D is not asked for. DamIT Runner 0.2.0
+  plus the hand-off package. A missing DEM stops before the runner; HEC-RAS 2D is not asked for. **Boann** (a flood
+  model choice; LISFLOOD-FP stays the default) is asked for only when chosen: `FLOOD_ENGINE` = the index of "Boann,
+  fast (LISFLOOD-FP's ACC scheme; Mac GPU or any CPU)" read from `qgis_process help` (DamSafety Runner 3.44.0+), else,
+  for DamIT Runner's rundam, which has no `FLOOD_ENGINE`, `LISFLOOD_EXE=gpu` (DamIT Runner 0.7.15+). A rundam that
+  cannot be asked for Boann that way (no `FLOOD_ENGINE` with that option, or for DamIT no `LISFLOOD_EXE` either) is
+  not started, and the log names the version that adds Boann. The DWR runner CLI gets
+  `model.lisflood_exe: "gpu"`; no DamIT runner CLI is published, so Boann in the US profile always goes through
+  rundam. Nothing falls back to another engine when Boann cannot run. DamIT Runner 0.2.0
   writes the run under `<work>/runs` and copies `Depth (Max).tif`, `Velocity (Max).tif`, `hmax_ft.tif` and the flood
   polygons into the dam folder; the app reports `RUN_FOLDER` and those paths.
 - **Rail trains per day.** When the dam has `railTrainsLookup` or `DAMIT_RAIL_TRAINS_LOOKUP` names a CSV (`field,

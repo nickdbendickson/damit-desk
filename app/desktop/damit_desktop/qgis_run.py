@@ -38,7 +38,14 @@ from damit_desktop.handoff import (
     write_dam_point,
     write_named_files,
 )
-from damit_desktop.layers import data_dem, download_aoi, find_data_folder, use_data_folder, write_settings
+from damit_desktop.layers import (
+    data_dem,
+    download_aoi,
+    find_data_folder,
+    screen_engine_choice,
+    use_data_folder,
+    write_settings,
+)
 from damit_desktop import localdem, progress, real_receptors
 from damit_desktop.receptors import LAYERS as RECEPTOR_LAYERS
 from damit_desktop.receptors import structure_points, write_receptor_layers
@@ -64,24 +71,36 @@ CLI_METHOD = {
     ("tr60", "overtopping"): "tr60",
 }
 
-# qgis_process enum text, then the CLI model.tier value.
+# qgis_process TIER enum text, the CLI model.tier value, then the engine word the run is asked for (None = the
+# Runner's own LISFLOOD-FP search). The word is what goes in the CLI's model.lisflood_exe.
 MODELS = {
-    "lisflood": ("LISFLOOD-FP only", "lisflood", False),
+    "lisflood": ("LISFLOOD-FP only", "lisflood", None),
     "anuga": (
         "LISFLOOD-FP for the extent, then ANUGA (final results from ANUGA)",
         "lisflood+anuga",
-        False,
+        None,
     ),
     "hecras": (
         "LISFLOOD-FP then HEC-RAS 2D (final results from HEC-RAS; needs HEC-RAS 6.6, see help)",
         "lisflood+hecras",
-        False,
+        None,
     ),
-    "builtin": ("LISFLOOD-FP only", "lisflood", True),
+    "builtin": ("LISFLOOD-FP only", "lisflood", "builtin"),
+    # Boann, the suite's own 2D flood engine: LISFLOOD-FP's ACC scheme on the Apple GPU through Metal, else its CPU
+    # build. Only when chosen (Nick, 2026-11-30); "lisflood" stays the default.
+    "boann": ("LISFLOOD-FP only", "lisflood", "gpu"),
 }
 
+# The Runners' Flood engine option for plain Boann ACC. DamSafety Runner: FLOOD_ENGINE since 3.29.0, this text since
+# 3.44.0 (before it the labels said "Apple GPU"). Matched as text, like TIER, so a reordered list is never misread.
+BOANN_FLOOD_ENGINE = "Boann, fast (LISFLOOD-FP's ACC scheme; Mac GPU or any CPU)"
+ND_RUNNER_BOANN = "DamSafety Runner 3.44.0"
+# DamIT Runner 0.19.0's damit_run:rundam has no FLOOD_ENGINE; LISFLOOD_EXE = gpu runs Boann since DamIT Runner 0.7.15.
+# Since 0.3.0 a LISFLOOD_EXE that names no file is an error, so an older Runner refuses "gpu" and runs nothing.
+US_RUNNER_BOANN = "DamIT Runner 0.7.15"
 
-def model_choice(name: str | None) -> tuple[str, str, bool]:
+
+def model_choice(name: str | None) -> tuple[str, str, str | None]:
     return MODELS.get(str(name or "lisflood"), MODELS["lisflood"])
 
 
@@ -1006,23 +1025,37 @@ def _log_config(log, cfg: HandoffConfig, roles: tuple[str, ...]) -> None:
 
 
 def _settings_path(root: Path, log, only_ids: str | None = None, classification: dict | None = None,
-                   dem: str | None = None) -> Path:
+                   dem: str | None = None, screen_engine: str = "builtin", profile: str = "us") -> Path:
     """damit_settings.json for --SETTINGS (always written: it carries dam_ids, so the chain screens this dam only).
 
     dem: the DEM this run hands the screener as TERRAIN (dem_path). It also goes into the settings (terrain,
     local_dem, larger_clips 2) so every larger clip of the screening flood reads it too. Before 2026-11-20 only the
     data folder's DEM or <work>/dem.tif went there, so with a DEM typed or chosen in the desk the first clip used it
-    and every larger clip downloaded USGS 3DEP afresh (Absaraka: 3 -> 6 -> 12 km of downloads, then the time limit)."""
+    and every larger clip downloaded USGS 3DEP afresh (Absaraka: 3 -> 6 -> 12 km of downloads, then the time limit).
+
+    screen_engine: "boann" asks the screener for Boann (layers.write_settings writes its keys); "builtin", the
+    default, writes no engine key, so the screener runs its own default, the built-in engine."""
     data = find_data_folder()
     local_dem = str(root / "dem.tif") if (root / "dem.tif").is_file() else None
     terrain = dem or data_dem(data) or local_dem
-    path = write_settings(root, data, terrain, only_ids, classification)
+    engine = screen_engine_choice(screen_engine)
+    path = write_settings(root, data, terrain, only_ids, classification, screen_engine=engine)
     if data:
         log(f"Screening settings use the DamIT data folder: {data}")
     if terrain:
         log(f"Screening terrain: {terrain} (the larger clips read it too, not a USGS 3DEP download).")
     else:
         log("Screening terrain: none given, so the screener downloads USGS 3DEP for each clip.")
+    if engine == "boann" and profile == "nd":
+        log('Screening flood engine: Boann, chosen in the desk (settings "engine": 4, DamSafety Screening 0.21.0 or '
+            "later). It runs on the Apple GPU through Metal on a Mac, else on its CPU build. If Boann cannot run "
+            "here, the DWR preflight refuses the chain and says why; the built-in engine is not run in its place.")
+    elif engine == "boann":
+        log('Screening flood engine: Boann, chosen in the desk (settings "engine2d": "gpu", DamIT Screener 0.3.9 or '
+            "later). It runs on the Apple GPU through Metal on a Mac, else on its CPU build. If Boann cannot run "
+            "here, the screening flood fails and says why; the built-in engine is not run in its place.")
+    else:
+        log("Screening flood engine: the screener's built-in engine (its default; the settings name no engine).")
     return path
 
 
@@ -1218,12 +1251,16 @@ def run_screening(
     cancel: threading.Event | None = None,
     config: HandoffConfig | None = None,
     receptors=None,
+    screen_engine: str = "builtin",
 ) -> dict:
     """The preflight algorithm, then the screening chain for this dam only if the preflight is READY.
 
     receptors: the desk's classify-receptors payload (or None: the record's mapped seeds). The structures go to the
     chain as one point layer (RECEPTORS), so DamIT Screener's 2D screening flood can sample them and suggest a
     preliminary class.
+
+    screen_engine: the screening flood engine chosen in the desk, "builtin" (the default: no engine key in the
+    settings) or "boann" (the screeners' Boann keys, layers.write_settings).
 
     timeout: seconds for the chain (else DAMIT_SCREENING_TIMEOUT_S, else no limit). cancel: an Event;
     setting it stops qgis_process. After the chain the dam's hand-off package (DamIT Screener) or its
@@ -1263,7 +1300,8 @@ def run_screening(
         known = [n for n in chain_names(root, dam_id) if n.upper() != dam_id.upper()]
         only = ",".join([dam_id, *known])
     dem = dem_path(root, dam, "data")
-    settings = _settings_path(root, log, only, _classification(dam), dem)
+    engine = screen_engine_choice(screen_engine)
+    settings = _settings_path(root, log, only, _classification(dam), dem, screen_engine=engine, profile=cfg.profile)
     point = write_dam_point(folder, dam, analysis or {})
     if point:
         log(f"Wrote {point} (this dam as a point layer for DAMS; DamIT field names, EPSG:4326).")
@@ -1315,6 +1353,9 @@ def run_screening(
             log("Could not read READY from the preflight output.")
         log(f"Preflight did not pass. {chain_alg} was not started.")
         log("A new DamITDams folder fails here until the screening has its catalog preset, DEM and layers. That stop is intended.")
+        if engine == "boann":
+            log("The screening flood engine is Boann, chosen in the desk. If the preflight's flood engine check failed, "
+                "Boann cannot run on this computer; choose the built-in screening engine to screen without it.")
         return {"ok": False, "stopped": True, "folder": str(folder), "work": str(root)}
     chain_log = root / "chain_log.txt"
     log(f"Preflight passed. Starting {chain_alg} for {only or dam_id}.")
@@ -1358,14 +1399,19 @@ def run_screening(
     # Either way this run's package and steps.json say so, so this is checked after a successful chain too.
     partial = screening_partial(root, folder, dam_id, started, desk_timeout=code == STOPPED_TIMEOUT)
     if partial is not None:
-        return _partial_result(out, partial, dam_id, log, chain_failed=code != 0)
+        return _partial_result(out, partial, dam_id, log, chain_failed=code != 0, screen_engine=engine)
     if code == STOPPED_TIMEOUT:
         log("The screening chain was stopped at its time limit before it wrote a preliminary result. Its outputs so "
             "far stay in the work folder; chain_log.txt has the steps that ran. Raise DAMIT_SCREENING_TIMEOUT_S, or "
             "give the screening a local DEM so its larger clips do not download USGS 3DEP.")
+        if engine != "boann":
+            log(BOANN_SCREEN_HINT)
         return {**out, "ok": False, "stopped": True, "cancelled": False, "timedOut": True}
     if code != 0:
         log("The screening chain failed. The flood model was not started.")
+        if engine == "boann":
+            written = chain_log.read_text(encoding="utf-8", errors="replace") if chain_log.is_file() else ""
+            _boann_screen_failed(text + "\n" + written, cfg.profile, log)
         return {**out, "ok": False, "stopped": True}
     package = handoff_package(root, dam_id)
     screening = read_package_screening(package) if package.is_file() else None
@@ -1429,7 +1475,27 @@ def screening_partial(root: Path, folder: Path, dam_id: str, since: float, desk_
             "otherGaps": [g for g in gaps if g.get("step") != "engine2d"]}
 
 
-def _partial_result(out: dict, partial: dict, dam_id: str, log, chain_failed: bool = True) -> dict:
+# Install test 2026-11-30: Absaraka's screening flood (DWR-2801) ran past the 2-hour per-dam limit on the built-in
+# engine and finished in about 3 minutes on Boann. Logged when a screening on the built-in engine runs out of time.
+BOANN_SCREEN_HINT = ("Or choose Boann as the screening flood engine in the hand-off panel: in the 2026-11-30 install "
+                     "test it finished Absaraka's screening flood in about 3 minutes, where the built-in engine ran "
+                     "past the 2-hour limit.")
+
+
+def _boann_screen_failed(text: str, profile: str, log) -> None:
+    """Why a screening chain on Boann may have failed, when its output says so."""
+    if "unknown engine2d setting" in text or "unknown screening engine" in text:
+        log('The installed DamIT Screener (or the DamIT Runner it uses) does not know Boann: "engine2d": "gpu" needs '
+            "DamIT Screener 0.3.9 or later. Update the DamIT plugins, or choose the built-in screening engine.")
+        return
+    added = "DamSafety Screening 0.21.0" if profile == "nd" else "DamIT Screener 0.3.9"
+    log("The screening flood engine was Boann, chosen in the desk. If the log above says Boann cannot run on this "
+        f"computer, or the screener does not know it ({added} added it), choose the built-in screening engine or "
+        "update the plugins.")
+
+
+def _partial_result(out: dict, partial: dict, dam_id: str, log, chain_failed: bool = True,
+                    screen_engine: str = "builtin") -> dict:
     flood = partial["flood"]
     label = partial["screening"].get("suggested_label")
     bits = []
@@ -1467,6 +1533,8 @@ def _partial_result(out: dict, partial: dict, dam_id: str, log, chain_failed: bo
     log(f"Hand-off package: {partial['handoff']}")
     log(_package_line(dam_id, partial["screening"]))
     log("Raise DAMIT_SCREENING_TIMEOUT_S, or run the flood model (LISFLOOD-FP) for a finished flood.")
+    if screen_engine != "boann":
+        log(BOANN_SCREEN_HINT)
     log("Screening chain finished with a PARTIAL (preliminary) result.")
     return {**out, "ok": True, "partial": True, "stopped": False, "timedOut": True, "warning": warning,
             "handoff": partial["handoff"], "screening": partial["screening"], "flood": flood, "chainResult": []}
@@ -1515,16 +1583,29 @@ def run_model(
     dams = root / "dams"
     ids = handoff_ids(dam)
     dam_id = ids["dam_id"]
-    label, cli_tier, builtin = model_choice(model)
+    label, cli_tier, engine = model_choice(model)
+    builtin, boann = engine == "builtin", engine == "gpu"
     dem = dem_path(root, dam, source)
     point = _dem_point(dam)
     datum = (analysis or {}).get("datum") if isinstance((analysis or {}).get("datum"), dict) else {}
     key = _method_key(dam)
     _log_config(log, cfg, ("rundam",))
-    log(f"Flood model: {label}" + (" with the built-in screening engine (not LISFLOOD-FP)." if builtin else "."))
+    if boann:
+        log("Flood model: Boann, the suite's own 2D flood engine (LISFLOOD-FP's ACC scheme, on the Apple GPU through "
+            "Metal on a Mac, else on its CPU build), chosen in the desk instead of LISFLOOD-FP. If Boann cannot run "
+            "here, the run stops and says why; no other engine is run in its place.")
+    else:
+        log(f"Flood model: {label}" + (" with the built-in screening engine (not LISFLOOD-FP)." if builtin else "."))
     log(f"Failure mode: {key[1]}" + (" (the default; none was chosen)" if not dam.get("failureMode") else "") + ".")
     log(f"{cfg.alg('batch')} was not started. Batch runs many dams; this button runs one dam.")
     cli = find_damit_cli(cfg)
+    if cli and point and boann and cfg.profile != "nd":
+        # Boann through a DamIT runner CLI: none is published (damit 0.19.0's INSTALL.txt: "none published yet"), so
+        # the desk cannot know which key, if any, asks one for Boann. damit_run:rundam (below) is the one route whose
+        # Boann switch is known (LISFLOOD_EXE = gpu, DamIT Runner 0.7.15 or later), so Boann goes there.
+        log(f"{Path(cli).name} is not used for Boann: no DamIT runner CLI is published, so the desk does not know how "
+            f"to ask one for Boann. Boann runs through {rundam} instead (the Point X / Point Y pair is not used there).")
+        cli = None
     if cli and point:
         if not dem:
             _no_dem(log)
@@ -1540,7 +1621,10 @@ def run_model(
                 "point": point,
             },
             "breach": {"method": CLI_METHOD[key], "failure_mode": key[1]},
-            "model": {"tier": cli_tier, **({"lisflood_exe": "builtin"} if builtin else {})},
+            # An engine word in model.lisflood_exe: "builtin", or "gpu" for Boann (ndbreach_cli.py 3.29.0 or later
+            # resolves it to Boann's ACC engine). An older ndbreach_cli.py reads "gpu" as a path beside this file,
+            # finds no file and stops ("no LISFLOOD-FP executable"), so it never runs LISFLOOD-FP in Boann's place.
+            "model": {"tier": cli_tier, **({"lisflood_exe": engine} if engine else {})},
             "output": {"folder": str(dams)},
         }
         cls = _classification(dam)
@@ -1556,8 +1640,14 @@ def run_model(
         path.write_text(json.dumps(config_json, indent=2) + "\n", encoding="utf-8")
         log(f"One dam, no QGIS window: {cli} run")
         log("The point is the DEM-coordinate pair from the export fields, not longitude and latitude.")
+        if boann:
+            log('Boann: model.lisflood_exe "gpu" (ndbreach_cli.py 3.29.0 or later). An older runner CLI stops with '
+                '"no LISFLOOD-FP executable" and runs nothing.')
         code, text = _run_logged([_python_for(cli), cli, "run", str(path)], log, timeout=None, cancel=cancel)
         log("Runner finished." if code == 0 else "The runner failed.")
+        if code != 0 and boann and "Found: '" in text and "gpu'" in text:
+            log("This runner CLI does not know Boann: model.lisflood_exe \"gpu\" needs ndbreach_cli.py 3.29.0 or later "
+                "(DamSafety Runner). Update the DWR plugins, or choose another flood model.")
         return {"ok": code == 0, "stopped": code != 0, "folder": str(folder), "work": str(root)}
     if cli and not point:
         log(f"{Path(cli).name} needs the dam point in the DEM's coordinates. Longitude and latitude were not sent as that point.")
@@ -1585,10 +1675,20 @@ def run_model(
         log(f"HEC-RAS 2D is not run by {rundam} (DamIT never starts HEC-RAS or Wine). Choose LISFLOOD-FP, ANUGA or "
             "the built-in engine. The flood model was not started.")
         return {"ok": False, "stopped": True, "folder": str(folder), "work": str(root)}
+    boann_arg = _boann_arg(exe, rundam, accepted, cfg.profile, log) if boann else None
+    if boann and boann_arg is None:
+        return {"ok": False, "stopped": True, "folder": str(folder), "work": str(root)}
     model_settings = runner_settings(dam)
     log("Runner settings: CELL {CELL:g} m, MAX_RUNS {MAX_RUNS}, DURATION_HR {DURATION_HR:g} (0 = automatic), "
         "DURATION_MAX_HR {DURATION_MAX_HR:g} ({how}).".format(how=model_settings["how"], **{
             k: model_settings[k] for k in ("CELL", "MAX_RUNS", "DURATION_HR", "DURATION_MAX_HR")}))
+    if builtin:
+        lisflood_exe = "builtin"
+    elif boann:
+        # FLOOD_ENGINE names Boann on its own, so no LISFLOOD-FP path from the record or environment goes with it.
+        lisflood_exe = boann_arg[1] if boann_arg[0] == "LISFLOOD_EXE" else None
+    else:
+        lisflood_exe = model_settings["LISFLOOD_EXE"]
     values = {
         # DamIT Runner 0.2.0 (damit_run:rundam): the screener's package when there is one, else the dam as parameters.
         "HANDOFF": str(package) if package.is_file() else None,
@@ -1614,7 +1714,9 @@ def run_model(
         "DEM": dem,
         "METHOD": enum_value(exe, rundam, "METHOD", METHOD_LABEL[key]) if "METHOD" in accepted else None,
         "TIER": enum_value(exe, rundam, "TIER", label) if "TIER" in accepted else None,
-        "LISFLOOD_EXE": "builtin" if builtin else model_settings["LISFLOOD_EXE"],
+        # Only for Boann (_boann_arg): the other models never send it, so the Runner keeps its default, LISFLOOD-FP.
+        "FLOOD_ENGINE": boann_arg[1] if boann_arg and boann_arg[0] == "FLOOD_ENGINE" else None,
+        "LISFLOOD_EXE": lisflood_exe,
         # the DamSafety Runner's run knobs, with its defaults unless the dam record or the environment sets them
         "CELL": model_settings["CELL"],
         "MAX_RUNS": model_settings["MAX_RUNS"],
@@ -1641,6 +1743,12 @@ def run_model(
             "or fall back to the lowest ground within 150 m of the dam point.")
     if builtin:
         log("LISFLOOD_EXE=builtin: the built-in numpy engine (a screening approximation, not LISFLOOD-FP).")
+    elif boann_arg and boann_arg[0] == "FLOOD_ENGINE":
+        log(f"FLOOD_ENGINE={values['FLOOD_ENGINE']} ({BOANN_FLOOD_ENGINE}): the Runner runs Boann, not LISFLOOD-FP. "
+            "No LISFLOOD-FP executable is sent.")
+    elif boann_arg:
+        log(f"LISFLOOD_EXE=gpu: the Runner runs Boann, not LISFLOOD-FP ({US_RUNNER_BOANN} or later). An older DamIT "
+            "Runner stops with \"LISFLOOD-FP executable not found: gpu\" and runs nothing.")
     elif model_settings["LISFLOOD_EXE"]:
         log(f"LISFLOOD_EXE={model_settings['LISFLOOD_EXE']} ({model_settings['exe_how']}).")
     else:
@@ -1666,7 +1774,38 @@ def run_model(
     elif code == 0:
         log(f"{rundam} did not launch a model (it prepared and recorded the run only).")
     log("Runner finished." if code == 0 else "The runner failed.")
+    if code != 0 and boann_arg and boann_arg[0] == "LISFLOOD_EXE" and "executable not found: gpu" in text:
+        log(f"The installed DamIT Runner does not know Boann: LISFLOOD_EXE = gpu needs {US_RUNNER_BOANN} or later. "
+            "Update the DamIT plugins, or choose another flood model.")
     return out
+
+
+def _boann_arg(exe: str, rundam: str, accepted: set[str], profile: str, log) -> tuple[str, str] | None:
+    """The one argument that asks the installed rundam for Boann: ("FLOOD_ENGINE", index of BOANN_FLOOD_ENGINE) when
+    it has a Flood engine choice (DamSafety Runner), else ("LISFLOOD_EXE", "gpu") for DamIT Runner's rundam, which has
+    none. None after logging why the installed Runner cannot be asked for Boann: the flood model is then not started,
+    never run on another engine in Boann's place."""
+    if "FLOOD_ENGINE" in accepted:
+        index = enum_match(exe, rundam, "FLOOD_ENGINE", lambda text: text == BOANN_FLOOD_ENGINE)
+        if index is not None:
+            return ("FLOOD_ENGINE", index)
+        log(f"The installed {rundam} has a Flood engine choice but no \"{BOANN_FLOOD_ENGINE}\" option (the "
+            f"DamSafety Runner names it so since 3.44.0), so the desk cannot ask it for Boann. Update the plugins, or "
+            "choose another flood model. The flood model was not started.")
+        return None
+    if profile != "nd" and "LISFLOOD_EXE" in accepted:
+        return ("LISFLOOD_EXE", "gpu")
+    if not accepted:
+        log(f"Could not read the parameter list of {rundam}, so the desk cannot tell whether it runs Boann. The flood "
+            "model was not started. Run Check QGIS hand-off, or choose another flood model.")
+        return None
+    if profile == "nd":
+        why, newer = "it has no Flood engine choice", ND_RUNNER_BOANN
+    else:
+        why, newer = "it has neither a Flood engine choice nor a LISFLOOD_EXE field", US_RUNNER_BOANN
+    log(f"The installed {rundam} is too old for Boann: {why}. {newer} or later runs Boann. Update the plugins, or "
+        "choose another flood model. The flood model was not started.")
+    return None
 
 
 # The DamSafety Runner's defaults (DWR_Plugins main, DamSafety Runner algorithms.py RunDamAlgorithm): CELL 10 m,
