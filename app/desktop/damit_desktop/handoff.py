@@ -1,8 +1,10 @@
 """Write the dam folder the DamIT plugins read. Does not start QGIS.
 
-<work>/dams/<id>/dam.json is a "damit/dam_record". A folder first written by the North Dakota suite
-("nd_dam_suite/dam_record", same layout) is merged the same way and keeps its format string, so an existing ND
-work folder can be reused as an example. Any other file is left untouched."""
+<work>/dams/<id>/dam.json is a "damit/dam_record" in the United States profile and an "nd_dam_suite/dam_record" in
+the North Dakota profile (same layout): the DWR DamSafety plugins read only their own format, so a "damit/dam_record"
+left them without the dam's location, crest or ids (install test 2026-11-30). A folder first written by the North
+Dakota suite keeps its format string in the US profile, so an existing ND work folder can be reused as an example; in
+the ND profile a "damit/dam_record" the desk wrote earlier is relabelled. Any other file is left untouched."""
 
 from __future__ import annotations
 
@@ -15,6 +17,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from damit_desktop import profile as desk_profile
 from damit_desktop.hazard_class import class_ordinal
 from damit_desktop.nid_rule import NID_ID_RE, OTHER_INVENTORY_RE, is_nid_id, nid_rule  # noqa: F401 (DamIT Catalog's rule)
 
@@ -37,8 +40,16 @@ def _folder_lock(folder: Path) -> threading.Lock:
 PHRASE = "proposed — embankment inserted from the drawn line"
 FT = 0.3048
 FORMAT = "damit/dam_record"
+#: The DWR DamSafety suite's record (DamSafety_Core/damsuite/dam_record.py): same layout, and the only format its
+#: plugins load (any other "format" is refused, so the Runner and Hazard saw no record at all).
+ND_FORMAT = "nd_dam_suite/dam_record"
 #: Formats merged in place (same fields/sources/status layout). The ND suite's is accepted so ND example folders work.
-ACCEPTED_FORMATS = (FORMAT, "nd_dam_suite/dam_record")
+ACCEPTED_FORMATS = (FORMAT, ND_FORMAT)
+
+
+def record_format() -> str:
+    """The format a new dam.json gets: the ND suite's in the North Dakota profile, else DamIT's."""
+    return ND_FORMAT if desk_profile.is_nd() else FORMAT
 TOOL = "damit_crest"
 VERSION = "0.1"
 
@@ -396,9 +407,16 @@ def write_dam_folder(work: Path, dam: dict, analysis: dict, append_status: bool 
                 raise HandoffError(f"{path} is not valid JSON. It was not overwritten.") from exc
             if not isinstance(record, dict) or record.get("format") not in ACCEPTED_FORMATS:
                 raise HandoffError(f"{path} is not a DamIT dam record. It was not overwritten.")
+            if record.get("format") == FORMAT and record_format() == ND_FORMAT:
+                # Same layout: only the label changes, so the DWR plugins read the record the desk already wrote.
+                record["format"] = ND_FORMAT
+                notes.append(
+                    f"dam.json relabelled {ND_FORMAT} (was {FORMAT}) so the DWR DamSafety plugins read it. "
+                    "Its fields, sources and status are unchanged."
+                )
         else:
             record = {
-                "format": FORMAT,
+                "format": record_format(),
                 "format_version": 1,
                 "fields": {},
                 "sources": {},

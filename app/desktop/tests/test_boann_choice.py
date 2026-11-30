@@ -488,11 +488,11 @@ class NdFloodModelTests(Base):
             result = self.model("boann", dam)
             self.assertTrue(result["ok"], self.lines)
             config = json.loads((Path(result["folder"]) / "runner_config.json").read_text(encoding="utf-8"))
-            self.assertEqual(config["model"], {"tier": "lisflood", "lisflood_exe": "gpu"})
+            self.assertEqual(config["model"], {"tier": "lisflood", "lisflood_exe": "gpu", "elev_datum": "NAVD88"})
             self.assertIn('Boann: model.lisflood_exe "gpu"', self.text())
             result = self.model("lisflood", dam)
             config = json.loads((Path(result["folder"]) / "runner_config.json").read_text(encoding="utf-8"))
-            self.assertEqual(config["model"], {"tier": "lisflood"})
+            self.assertEqual(config["model"], {"tier": "lisflood", "elev_datum": "NAVD88"})
         self.assertEqual(self.runs("rundam"), [])
 
     def test_a_runner_cli_that_does_not_know_boann_is_named(self):
@@ -548,7 +548,7 @@ class SolverTests(Base):
                                   model="boann")
         self.assertTrue(result["ok"], self.lines)
         config = json.loads((Path(result["folder"]) / "runner_config.json").read_text(encoding="utf-8"))
-        self.assertEqual(config["model"], {"tier": "lisflood", "lisflood_exe": "gpu-sgc"})
+        self.assertEqual(config["model"], {"tier": "lisflood", "lisflood_exe": "gpu-sgc", "elev_datum": "NAVD88"})
 
     def test_a_solver_the_runner_does_not_list_is_not_started(self):
         # A Runner before 3.44.0's labels: the shock-capturing option is not found, so nothing runs in its place.

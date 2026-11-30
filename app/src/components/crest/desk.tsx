@@ -148,6 +148,8 @@ import { stepChecklist, type CheckItem } from "@/lib/crest/checklist";
 import { ProgressRing, RailChecklist } from "./RailChecklist";
 import { ReviewSummary } from "./ReviewSummary";
 import { ClassifyReceptorsPanel } from "./ClassifyReceptors";
+import { StructureReview } from "./StructureReview";
+import { clearReviewDrafts, parseOutcome, takePendingReview, useReviewOutcome } from "@/lib/crest/structure-review";
 import { useRulingBackfill } from "./use-classify-receptors";
 
 // Leaflet touches `window` when it loads, so the map is a client-only chunk.
@@ -1815,6 +1817,7 @@ function ReportStep({ dam, result: deskResult }: { dam: DamRecord; result: Retur
     <section ref={view} className="space-y-4">
       <ReviewSummary dam={dam} result={result} where="report" />
       <ClassifyReceptorsPanel dam={dam} result={result} where="report" />
+      <StructureReview dam={dam} result={result} />
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <p className="text-xs tracking-widest text-muted uppercase">Read from this desk</p>
@@ -1900,6 +1903,8 @@ const handoff = {
   railLookup: "",
   work: "",
   dem: "",
+  /** The DEM's elevation units for the flood model (qgis_run.DEM_UNITS): "auto" reads the raster's unit tag. */
+  demUnits: "auto",
   model: DEFAULT_FLOOD_MODEL,
   /** The screening flood's engine: the screener's built-in engine unless Boann is chosen (flood-engines.ts). */
   screenEngine: DEFAULT_SCREEN_ENGINE,
@@ -1930,6 +1935,36 @@ const handoff = {
 };
 let handoffTimer = 0;
 
+/** The work folder, DEM and DEM units the user typed or chose, kept in this browser so a desk restart does not
+ * lose them (install test 2026-11-30: the flood model then said "No DEM"). Only what the user entered is saved, never
+ * what the desk filled in itself. */
+const HANDOFF_PATHS_KEY = "damit-desk-handoff-paths";
+const DEM_UNIT_WORDS = ["auto", "meters", "feet", "us_feet"] as const;
+
+function restoreHandoffPaths(): void {
+  try {
+    const raw = window.localStorage.getItem(HANDOFF_PATHS_KEY);
+    const saved: unknown = raw ? JSON.parse(raw) : null;
+    if (!saved || typeof saved !== "object") return;
+    const v = saved as Record<string, unknown>;
+    if (typeof v.work === "string") handoff.work = v.work;
+    if (typeof v.dem === "string") handoff.dem = v.dem;
+    if (typeof v.demUnits === "string" && (DEM_UNIT_WORDS as readonly string[]).includes(v.demUnits)) handoff.demUnits = v.demUnits;
+  } catch {
+    /* no storage here (private window, blocked site data): the fields start blank */
+  }
+}
+
+function saveHandoffPaths(): void {
+  try {
+    window.localStorage.setItem(HANDOFF_PATHS_KEY, JSON.stringify({ work: handoff.work, dem: handoff.dem, demUnits: handoff.demUnits }));
+  } catch {
+    /* storage full or blocked: the values last for this window only */
+  }
+}
+
+restoreHandoffPaths();
+
 type JobPath =
   | "/api/screen"
   | "/api/model"
@@ -1939,7 +1974,8 @@ type JobPath =
   | "/api/check"
   | "/api/data"
   | "/api/pmp"
-  | "/api/finder";
+  | "/api/finder"
+  | "/api/review";
 
 /** The algorithm ids the desktop server will call (GET /api/handoff): DamIT defaults or the user's overrides. */
 type HandoffInfo = {
@@ -2053,6 +2089,11 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
 
   const start = useCallback(
     async (path: JobPath) => {
+      // Structure Review's Save and re-run: the decisions the review screen left for this dam (structure-review.ts).
+      const review = path === "/api/review" ? takePendingReview(dam.id) : null;
+      if (path === "/api/review" && !review) return;
+      // Save and re-run classifies again, with the same rasters and receptors as Classify.
+      const classifying = path === "/api/classify" || path === "/api/review";
       if (handoffTimer) window.clearInterval(handoffTimer);
       handoff.busy = true;
       handoff.log = "Starting…\n";
@@ -2066,7 +2107,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
       bump((n) => n + 1);
       // Classify: the downstream receptors (and drawn area) go to damit:classify, so the chosen preset or custom
       // methods judge them. The keys tie the result to this choice and these receptors.
-      const receptors = path === "/api/classify" ? classifyReceptors(dam, result) : undefined;
+      const receptors = classifying ? classifyReceptors(dam, result) : undefined;
       // The screening's outcome is kept with the dam it ran for (rail, status bar and Screen step).
       const screenFor = path === "/api/screen" ? dam.id : null;
       const ran = receptors
@@ -2086,14 +2127,16 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
             analysis: { ...result, assumptions: assumptions(dam, sharedNow(), CREST_VERSION, result.breach.startPool) },
             work: handoff.work,
             dem: handoff.dem,
-            depth: path === "/api/classify" ? handoff.depth : undefined,
-            velocity: path === "/api/classify" ? handoff.velocity : undefined,
-            dv: path === "/api/classify" ? handoff.dv : undefined,
-            wse: path === "/api/classify" ? handoff.wse : undefined,
-            nonbreach: path === "/api/classify" ? handoff.nonbreach : undefined,
-            arrival: path === "/api/classify" ? handoff.arrival : undefined,
-            railLookup: path === "/api/classify" ? handoff.railLookup : undefined,
+            demUnits: handoff.demUnits,
+            depth: classifying ? handoff.depth : undefined,
+            velocity: classifying ? handoff.velocity : undefined,
+            dv: classifying ? handoff.dv : undefined,
+            wse: classifying ? handoff.wse : undefined,
+            nonbreach: classifying ? handoff.nonbreach : undefined,
+            arrival: classifying ? handoff.arrival : undefined,
+            railLookup: classifying ? handoff.railLookup : undefined,
             receptors,
+            review: review ?? undefined,
             model: handoff.model,
             screenEngine: path === "/api/screen" ? screenEngineValue(handoff.screenEngine) : undefined,
             boannSolver: path === "/api/model" && handoff.model === "boann" ? boannSolverValue(handoff.boannSolver) : undefined,
@@ -2124,6 +2167,13 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
             handoff.estimate = parseJobEstimate(found.estimate);
             if (found.done && found.partial && typeof found.warning === "string") handoff.warning = found.warning;
             if (found.done && screenFor && useDesk.getState().activeId === screenFor) update({ screeningResult: screeningOutcome(found) });
+            // A save that wrote nothing leaves no outcome, so the review screen says the save did not finish.
+            if (found.done && review && !found.review) useReviewOutcome.getState().set(null);
+            if (found.done && review && found.review) {
+              const outcome = parseOutcome(found.review);
+              if (outcome && (outcome.written || outcome.cleared)) clearReviewDrafts(review.gpkg);
+              if (outcome) useReviewOutcome.getState().set({ ...outcome, damId: dam.id });
+            }
             if (found.done && ran && found.ok && found.classification?.suggestedClass && useDesk.getState().activeId === ran.damId) {
               const c = found.classification as Record<string, unknown>;
               const str = (v: unknown) => (typeof v === "string" && v ? v : null);
@@ -2270,6 +2320,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
             data-testid="handoff-work"
             onChange={(e) => {
               handoff.work = e.target.value;
+              saveHandoffPaths();
               bump((n) => n + 1);
             }}
           />
@@ -2277,18 +2328,41 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
             {(handoff.work ?? "").trim() ? "" : workFolderHint(handoffInfo?.work).replace(/^blank = /, "Used when blank: ")}
           </span>
         </label>
-        <label className="text-xs text-muted">
-          DEM <ChooseFile what="the DEM" onPick={(p) => ((handoff.dem = p), bump((n) => n + 1))} />
-          <input
-            className={field}
-            value={handoff.dem}
-            placeholder="blank = dem.tif, the data folder DEM, or DAMIT_DEM"
-            onChange={(e) => {
-              handoff.dem = e.target.value;
-              bump((n) => n + 1);
-            }}
-          />
-        </label>
+        <div className="text-xs text-muted">
+          <label>
+            DEM <ChooseFile what="the DEM" onPick={(p) => ((handoff.dem = p), saveHandoffPaths(), bump((n) => n + 1))} />
+            <input
+              className={field}
+              value={handoff.dem}
+              placeholder="blank = dem.tif, the data folder DEM, or DAMIT_DEM"
+              data-testid="handoff-dem"
+              onChange={(e) => {
+                handoff.dem = e.target.value;
+                saveHandoffPaths();
+                bump((n) => n + 1);
+              }}
+            />
+          </label>
+          <label className="mt-1 flex items-center gap-2">
+            Elevation units
+            <select
+              className="h-8 rounded-sm border border-line bg-paper px-2 text-xs text-ink"
+              value={handoff.demUnits}
+              data-testid="handoff-dem-units"
+              title="The flood model needs the DEM's elevation units. A VRT mosaic often has no unit tag, so choose them here."
+              onChange={(e) => {
+                handoff.demUnits = e.target.value;
+                saveHandoffPaths();
+                bump((n) => n + 1);
+              }}
+            >
+              <option value="auto">Read from the DEM</option>
+              <option value="meters">Meters</option>
+              <option value="feet">Feet</option>
+              <option value="us_feet">US survey feet</option>
+            </select>
+          </label>
+        </div>
         <label className="text-xs text-muted">
           Depth raster (Classify) <ChooseFile what="the depth raster" onPick={(p) => ((handoff.depth = p), bump((n) => n + 1))} />
           <input
@@ -2440,7 +2514,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
             />
           </label>
           <label className="text-xs text-muted">
-            Depth × velocity raster
+            Depth × velocity raster <ChooseFile what="the depth × velocity raster" onPick={(p) => ((handoff.dv = p), bump((n) => n + 1))} />
             <input
               className={field}
               value={handoff.dv}
@@ -2452,7 +2526,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
             />
           </label>
           <label className="text-xs text-muted">
-            Water-surface elevation raster
+            Water-surface elevation raster <ChooseFile what="the water-surface elevation raster" onPick={(p) => ((handoff.wse = p), bump((n) => n + 1))} />
             <input
               className={field}
               value={handoff.wse}
@@ -2464,7 +2538,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
             />
           </label>
           <label className="text-xs text-muted">
-            Non-breach depth raster
+            Non-breach depth raster <ChooseFile what="the non-breach depth raster" onPick={(p) => ((handoff.nonbreach = p), bump((n) => n + 1))} />
             <input
               className={field}
               value={handoff.nonbreach}
