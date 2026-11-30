@@ -103,6 +103,7 @@ dam-suite launcher's `profiles/default` link points), and whether each algorithm
 qgis_process loads every plugin first, which took up to 516 s on a PC busy with another model run (install test
 2026-11-30). An algorithm that gets no answer in time is shown as **NO ANSWER**, not missing, and the job says to
 check again; a timed-out help is asked again after a minute rather than kept until the desk restarts.
+Cancel stops a help that is still waiting, and the job ends as cancelled, not as a missing plugin.
 
 ## What each button sends
 

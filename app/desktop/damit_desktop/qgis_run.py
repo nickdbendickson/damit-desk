@@ -759,29 +759,64 @@ def _help_fail_reason(exe: str, alg: str, out: subprocess.CompletedProcess | Non
     return f"qgis_process help {alg} failed (exit {code}).{detail}"
 
 
-def help_text(exe: str, alg: str) -> str | None:
+def _ask_help(exe: str, alg: str, limit: float, cancel: threading.Event | None):
+    """Run `qgis_process help alg` once: (CompletedProcess, None), (None, the exception), or (None, None) when Cancel
+    was pressed. A timeout or a cancel stops qgis_process and what it started, like _run, and the cancel is seen within
+    a fraction of a second, so Cancel works while qgis_process is still loading plugins (up to HELP_TIMEOUT_S)."""
+    argv = _argv([exe, "help", alg])
+    kwargs = {"start_new_session": True} if os.name == "posix" else {}
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    try:
+        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                                text=True, errors="replace", **kwargs)
+    except OSError as exc:
+        return None, exc
+    start = time.monotonic()
+    while True:
+        try:
+            stdout, stderr = proc.communicate(timeout=0.2)
+            return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr), None
+        except subprocess.TimeoutExpired:
+            pass
+        cancelled = cancel is not None and cancel.is_set()
+        if cancelled or time.monotonic() - start > limit:
+            _stop(proc)
+            try:
+                proc.communicate(timeout=5)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
+            return (None, None) if cancelled else (None, subprocess.TimeoutExpired(argv, limit))
+
+
+def help_text(exe: str, alg: str, cancel: threading.Event | None = None) -> str | None:
     """`qgis_process help alg` (cached per exe/alg), or None when help did not succeed.
 
-    help_failure(exe, alg) is the reason (crash, exit code, or not installed) when this is None.
+    help_failure(exe, alg) is the reason (crash, exit code, or not installed) when this is None. cancel stops a help
+    still running; nothing is cached then (the caller checks cancel before calling a None a missing algorithm).
     """
     key = (exe, alg)
     timed_out = _HELP_TIMED_OUT.get(key)
     if key not in _ENUM_HELP or (timed_out is not None and time.monotonic() - timed_out > HELP_RETRY_S):
-        _HELP_TIMED_OUT.pop(key, None)
-        try:
-            out = subprocess.run(_argv([exe, "help", alg]), capture_output=True, text=True, timeout=help_timeout(),
-                                 stdin=subprocess.DEVNULL)
-            if out.returncode == 0 and out.stdout.strip():
-                _ENUM_HELP[key] = out.stdout
-                _HELP_FAIL.pop(key, None)
-            else:
-                _ENUM_HELP[key] = None
-                _HELP_FAIL[key] = _help_fail_reason(exe, alg, out, None)
-        except (OSError, subprocess.SubprocessError) as exc:
+        if timed_out is not None:
+            # Still "no answer" while the retry runs: another job reading the cached None now must see a timeout,
+            # not a missing plugin (and must not start a second retry).
+            _HELP_TIMED_OUT[key] = time.monotonic()
+        out, exc = _ask_help(exe, alg, help_timeout(), cancel)
+        if out is None and exc is None:                  # cancelled: nothing was learned
+            if timed_out is not None:
+                _HELP_TIMED_OUT[key] = timed_out
+            return _ENUM_HELP.get(key)
+        if out is not None and out.returncode == 0 and out.stdout.strip():
+            _ENUM_HELP[key] = out.stdout
+            _HELP_FAIL.pop(key, None)
+        else:
             _ENUM_HELP[key] = None
-            _HELP_FAIL[key] = _help_fail_reason(exe, alg, None, exc)
-            if isinstance(exc, subprocess.TimeoutExpired):
-                _HELP_TIMED_OUT[key] = time.monotonic()
+            _HELP_FAIL[key] = _help_fail_reason(exe, alg, out, exc)
+        if isinstance(exc, subprocess.TimeoutExpired):
+            _HELP_TIMED_OUT[key] = time.monotonic()
+        else:
+            _HELP_TIMED_OUT.pop(key, None)
     return _ENUM_HELP[key]
 
 
@@ -790,14 +825,23 @@ def help_timed_out(exe: str, alg: str) -> bool:
     return (exe, alg) in _HELP_TIMED_OUT
 
 
-def help_failure(exe: str, alg: str) -> str | None:
+def help_failure(exe: str, alg: str, cancel: threading.Event | None = None) -> str | None:
     """The reason help_text is None, else None. Populates the same cache as help_text."""
-    help_text(exe, alg)
+    help_text(exe, alg, cancel)
     return _HELP_FAIL.get((exe, alg))
 
 
-def algorithm_available(exe: str, alg: str) -> bool:
-    return help_text(exe, alg) is not None
+def algorithm_available(exe: str, alg: str, cancel: threading.Event | None = None) -> bool:
+    return help_text(exe, alg, cancel) is not None
+
+
+def _cancelled(cancel: threading.Event | None, log, what: str = "") -> bool:
+    """True, after logging it, when Cancel was pressed (e.g. while qgis_process help was still loading plugins), so
+    the caller stops instead of reporting an algorithm as missing."""
+    if cancel is not None and cancel.is_set():
+        log(f"Cancelled. {what} was not started." if what else "Cancelled.")
+        return True
+    return False
 
 
 def help_params(exe: str, alg: str) -> set[str]:
@@ -1353,10 +1397,14 @@ def run_screening(
         log("qgis_process was not found. The screening chain was not started.")
         log(_no_qgis_hint())
         return {"ok": False, "stopped": True, "folder": str(folder), "work": str(root)}
-    if not algorithm_available(exe, preflight_alg):
+    if not algorithm_available(exe, preflight_alg, cancel):
+        if _cancelled(cancel, log, "The screening"):
+            return {"ok": False, "stopped": True, "cancelled": True, "folder": str(folder), "work": str(root)}
         _missing_alg(log, exe, cfg, "preflight", "The screening")
         return {"ok": False, "stopped": True, "missingAlgorithm": preflight_alg, "folder": str(folder), "work": str(root)}
-    if not algorithm_available(exe, chain_alg):
+    if not algorithm_available(exe, chain_alg, cancel):
+        if _cancelled(cancel, log, "The screening"):
+            return {"ok": False, "stopped": True, "cancelled": True, "folder": str(folder), "work": str(root)}
         _missing_alg(log, exe, cfg, "runchain", "The screening")
         return {"ok": False, "stopped": True, "missingAlgorithm": chain_alg, "folder": str(folder), "work": str(root)}
     report = root / "preflight.txt"
@@ -1827,7 +1875,9 @@ def run_model(
             log("Enter both Point X and Point Y (DEM CRS) on the export panel to use the "
                 + ("DWR runner CLI (ndbreach_cli.py)" if cfg.profile == "nd" else "DamIT runner CLI") + " instead.")
         return {"ok": False, "stopped": True, "folder": str(folder), "work": str(root)}
-    if not algorithm_available(exe, rundam):
+    if not algorithm_available(exe, rundam, cancel):
+        if _cancelled(cancel, log, "The flood model"):
+            return {"ok": False, "stopped": True, "cancelled": True, "folder": str(folder), "work": str(root)}
         _missing_alg(log, exe, cfg, "rundam", "The flood model")
         return {"ok": False, "stopped": True, "missingAlgorithm": rundam, "folder": str(folder), "work": str(root)}
     accepted = help_params(exe, rundam)
@@ -2146,7 +2196,9 @@ def _run_classify_nd(dam: dict, folder: Path, cfg: HandoffConfig, log, base: dic
     if not exe:
         log("qgis_process was not found. The classification was not started. " + _no_qgis_hint())
         return {**base, "ok": False, "stopped": True}
-    if not algorithm_available(exe, alg):
+    if not algorithm_available(exe, alg, cancel):
+        if _cancelled(cancel, log, "The classification"):
+            return {**base, "ok": False, "stopped": True, "cancelled": True}
         _missing_alg(log, exe, cfg, "classify", "The classification")
         return {**base, "ok": False, "stopped": True, "missingAlgorithm": alg}
     depth = _raster(dam.get("depthRaster"))
@@ -2413,7 +2465,9 @@ def run_classify(
     if not exe:
         log("qgis_process was not found. The classification was not started.")
         return {**base, "ok": False, "stopped": True}
-    if not algorithm_available(exe, alg):
+    if not algorithm_available(exe, alg, cancel):
+        if _cancelled(cancel, log, "The classification"):
+            return {**base, "ok": False, "stopped": True, "cancelled": True}
         _missing_alg(log, exe, cfg, "classify", "The classification")
         return {**base, "ok": False, "stopped": True, "missingAlgorithm": alg}
     depth = _raster(dam.get("depthRaster"))
@@ -2595,7 +2649,9 @@ def _plugin(
         log(f"qgis_process was not found. {what} was not started.")
         log(_no_qgis_hint())
         return {"ok": False, "stopped": True, "folder": folder, "work": work}
-    if not algorithm_available(exe, alg):
+    if not algorithm_available(exe, alg, cancel):
+        if _cancelled(cancel, log, what):
+            return {"ok": False, "stopped": True, "cancelled": True, "folder": folder, "work": work}
         _missing_alg(log, exe, cfg, role, what)
         return {"ok": False, "stopped": True, "missingAlgorithm": alg, "folder": folder, "work": work}
     limit = plugin_timeout(role)

@@ -6,6 +6,8 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -114,6 +116,73 @@ class CheckTests(unittest.TestCase):
             os.environ.pop("SLOW_ALGS", None)
             qgis_run._ENUM_HELP.pop((exe, "damit_run:rundam"), None)
             qgis_run._HELP_TIMED_OUT.pop((exe, "damit_run:rundam"), None)
+
+    def test_a_help_timeout_gives_no_install_advice(self):
+        # A button's job (screening, flood model, classify) stops on the same help: "no answer in time" must not read
+        # as "install the plugin".
+        exe = str(self.exe)
+        os.environ["KNOWN_ALGS"] = "damit_run:rundam"
+        os.environ["SLOW_ALGS"] = "damit_run:rundam"
+        try:
+            with mock.patch.dict(os.environ, {"DAMIT_HELP_TIMEOUT_S": "1"}):
+                qgis_run._missing_alg(self.lines.append, exe, self.cfg, "rundam", "The flood model")
+        finally:
+            os.environ.pop("SLOW_ALGS", None)
+            qgis_run._ENUM_HELP.pop((exe, "damit_run:rundam"), None)
+            qgis_run._HELP_TIMED_OUT.pop((exe, "damit_run:rundam"), None)
+        text = " ".join(self.lines)
+        self.assertIn("did not answer within 1 s", text)
+        self.assertIn("may well be installed", text)
+        self.assertIn("The flood model was not started.", text)
+        self.assertNotIn("Install", text)
+        self.assertNotIn("not installed", text)
+
+    def test_a_retry_in_progress_still_reads_as_no_answer(self):
+        # While one job asks qgis_process again after a timeout, another job reading the cache must see "no answer",
+        # not a missing plugin, and must not start a second help of its own.
+        exe, alg = str(self.exe), "damit_run:rundam"
+        os.environ["KNOWN_ALGS"] = alg
+        os.environ["SLOW_ALGS"] = alg
+        cancel = threading.Event()
+        try:
+            qgis_run._ENUM_HELP[(exe, alg)] = None
+            qgis_run._HELP_FAIL[(exe, alg)] = "qgis_process help did not answer"
+            qgis_run._HELP_TIMED_OUT[(exe, alg)] = time.monotonic() - qgis_run.HELP_RETRY_S - 1
+            first = threading.Thread(target=qgis_run.algorithm_available, args=(exe, alg, cancel))
+            first.start()
+            time.sleep(0.5)                              # the retry is running (help sleeps 30 s)
+            start = time.monotonic()
+            self.assertFalse(qgis_run.algorithm_available(exe, alg))
+            self.assertLess(time.monotonic() - start, 1)
+            self.assertTrue(qgis_run.help_timed_out(exe, alg))
+            cancel.set()
+            first.join(10)
+            self.assertFalse(first.is_alive())
+            self.assertTrue(qgis_run.help_timed_out(exe, alg))   # a cancelled retry learned nothing
+        finally:
+            cancel.set()
+            os.environ.pop("SLOW_ALGS", None)
+            qgis_run._ENUM_HELP.pop((exe, alg), None)
+            qgis_run._HELP_FAIL.pop((exe, alg), None)
+            qgis_run._HELP_TIMED_OUT.pop((exe, alg), None)
+
+    def test_a_cancel_during_help_adds_no_missing_row(self):
+        os.environ["KNOWN_ALGS"] = ",".join(a for a, _ in ALGS)
+        os.environ["SLOW_ALGS"] = "damit_screen:preflight"
+        cancel = threading.Event()
+        timer = threading.Timer(0.5, cancel.set)
+        start = time.monotonic()
+        timer.start()
+        try:
+            r = qgis_run.run_check(self.lines.append, cancel=cancel, config=self.cfg)
+        finally:
+            timer.cancel()
+            os.environ.pop("SLOW_ALGS", None)
+        self.assertLess(time.monotonic() - start, 15)
+        self.assertTrue(r.get("cancelled"), r)
+        self.assertEqual(r["check"], [])
+        self.assertIn("Cancelled.", self.lines)
+        self.assertNotIn("MISSING", " ".join(self.lines))
 
     def test_the_profile_link_is_reported(self):
         os.environ["KNOWN_ALGS"] = ""

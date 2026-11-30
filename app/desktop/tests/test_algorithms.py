@@ -10,6 +10,8 @@ import json
 import os
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -34,7 +36,7 @@ from fakeproc import pin_home, write_exe  # noqa: E402
 # model with the DamSafety Runner's parameters) and damit_hazard's damit:classify. FAKE_STYLE=nd gives rundam an
 # ND-style port's METHOD / TIER enums only.
 FAKE_QGIS = r"""#!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, time
 from pathlib import Path
 args = sys.argv[1:]
 Path(os.environ["CALLS"]).open("a").write(" ".join(args) + "\n")
@@ -69,6 +71,8 @@ ENUMS = {"MODE": ["preset", "custom"],
          "PRESET@classify": ["Custom (methods ticked below)", "FEMA P-333 baseline", "Nebraska (unverified)", "North Dakota"],
          "STATE@download": ["(none - use the extent)", "ND - North Dakota", "MN - Minnesota"]}
 if args[:1] == ["help"]:
+    if args[1] in os.environ.get("QGIS_SLOW", "").split(","):
+        time.sleep(30)   # a busy PC: qgis_process still loading plugins
     crash = [x for x in os.environ.get("QGIS_CRASH", "").split(",") if x]
     if args[1] in crash:
         sys.stderr.write("Segmentation fault\n")
@@ -264,6 +268,8 @@ class Base(unittest.TestCase):
                 "NDSUITE_DATA": "",
                 "DAMIT_DEM": "",
                 "QGIS_MISSING": "",
+                "QGIS_SLOW": "",
+                "DAMIT_HELP_TIMEOUT_S": "",
                 "FAKE_STYLE": "",
                 "FAKE_PACKAGE": "",
                 "FAKE_CLASSIFY": "",
@@ -430,6 +436,45 @@ class HandoffRunTests(Base):
         self.assertNotIn("run ", self.calls_text())
         self.assertTrue(any("not installed" in line and "DAMIT_ALG_RUNCHAIN" in line + " ".join(self.lines) for line in self.lines))
         self.assertTrue(any("ND suite ids are not used as a fallback" in line for line in self.lines))
+
+    def test_cancel_while_qgis_loads_plugins_is_a_cancel_not_a_missing_plugin(self):
+        # qgis_process help can take minutes on a busy PC (HELP_TIMEOUT_S is 600 s). Cancel stops it at once, and the
+        # job ends as cancelled: no "install the plugin" advice, and nothing about the algorithm is remembered.
+        cancel = threading.Event()
+        timer = threading.Timer(0.5, cancel.set)
+        start = time.monotonic()
+        with mock.patch.dict(os.environ, {"QGIS_SLOW": "damit_screen:preflight"}):
+            timer.start()
+            try:
+                result = qr.run_screening(DAM, ANALYSIS, str(self.root / "work"), self.log, cancel=cancel)
+            finally:
+                timer.cancel()
+        self.assertLess(time.monotonic() - start, 15)
+        self.assertTrue(result.get("cancelled"), (result, self.lines))
+        self.assertNotIn("missingAlgorithm", result)
+        self.assertIn("Cancelled. The screening was not started.", self.lines)
+        text = " ".join(self.lines)
+        self.assertNotIn("Install", text)
+        self.assertNotIn("not installed", text)
+        self.assertNotIn("run ", self.calls_text())
+        exe = qr.find_qgis_process()
+        self.assertNotIn((exe, "damit_screen:preflight"), qr._ENUM_HELP)
+        self.assertFalse(qr.help_timed_out(exe, "damit_screen:preflight"))
+
+    def test_the_preflight_waits_as_long_as_help(self):
+        # The preflight loads every plugin too, so it gets the same limit as qgis_process help (DAMIT_HELP_TIMEOUT_S).
+        seen = []
+        real = qr._run_logged
+
+        def spy(cmd, log, timeout=None, **kw):
+            seen.append((cmd, timeout))
+            return real(cmd, log, timeout=timeout, **kw)
+
+        with mock.patch.dict(os.environ, {"DAMIT_HELP_TIMEOUT_S": "777"}), mock.patch.object(qr, "_run_logged", spy):
+            result = qr.run_screening(DAM, ANALYSIS, str(self.root / "work"), self.log)
+        self.assertTrue(result["ok"], self.lines)
+        pre = [t for cmd, t in seen if any(a.endswith(":preflight") for a in cmd)]
+        self.assertEqual(pre, [777.0])
 
     def test_a_crashed_qgis_process_is_not_reported_as_not_installed(self):
         with mock.patch.dict(os.environ, {"QGIS_CRASH": "damit_screen:preflight"}):
