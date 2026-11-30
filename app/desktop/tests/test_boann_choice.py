@@ -550,6 +550,37 @@ class SolverTests(Base):
         config = json.loads((Path(result["folder"]) / "runner_config.json").read_text(encoding="utf-8"))
         self.assertEqual(config["model"], {"tier": "lisflood", "lisflood_exe": "gpu-sgc", "elev_datum": "NAVD88"})
 
+    def test_the_runner_cli_gets_the_run_settings_it_has_keys_for(self):
+        # ndbreach_cli.py takes cell_size_m and max_iterations; it has no longest-duration key, so that one is
+        # named in the log as not sent. Values equal to its defaults are not written.
+        dem = self.root / "dem.tif"
+        dem.write_bytes(b"x")
+        cases = (({"cellSizeM": 5, "maxRuns": 3, "durationMaxHr": 48}, {"cell_size_m": 5.0, "max_iterations": 3}),
+                 ({"cellSizeM": 10, "maxRuns": 6}, {}))
+        for box, extra in cases:
+            self.lines.clear()
+            dam = {**DAM, "demPath": str(dem), "lisflood": {"pointX": 600000, "pointY": 5200000, **box}}
+            with mock.patch.dict(os.environ, {"DAMIT_ND_CLI": str(self.cli)}), profile_scope("nd"):
+                result = qr.run_model(dam, ANALYSIS, str(self.root / "work"), self.log, model="boann")
+            self.assertTrue(result["ok"], self.lines)
+            config = json.loads((Path(result["folder"]) / "runner_config.json").read_text(encoding="utf-8"))
+            self.assertEqual(config["model"],
+                             {"tier": "lisflood", "lisflood_exe": "gpu", "elev_datum": "NAVD88", **extra})
+            self.assertEqual("Longest duration 48 h was not sent" in self.text(), "durationMaxHr" in box)
+
+    def test_the_damit_runner_cli_gets_no_run_settings_and_says_so(self):
+        dem = self.root / "dem.tif"
+        dem.write_bytes(b"x")
+        cli = self.root / "damit_cli.py"
+        cli.write_text(self.cli.read_text(encoding="utf-8"), encoding="utf-8")
+        dam = {**DAM, "demPath": str(dem), "lisflood": {"pointX": 600000, "pointY": 5200000, "maxRuns": 3}}
+        with mock.patch.dict(os.environ, {"DAMIT_CLI": str(cli)}):
+            result = qr.run_model(dam, ANALYSIS, str(self.root / "work"), self.log, model="lisflood")
+        self.assertTrue(result["ok"], self.lines)
+        config = json.loads((Path(result["folder"]) / "runner_config.json").read_text(encoding="utf-8"))
+        self.assertNotIn("max_iterations", config["model"])
+        self.assertIn("are not sent to the DamIT runner CLI", self.text())
+
     def test_a_solver_the_runner_does_not_list_is_not_started(self):
         # A Runner before 3.44.0's labels: the shock-capturing option is not found, so nothing runs in its place.
         dem = self.root / "dem.tif"

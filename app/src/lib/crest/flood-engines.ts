@@ -66,12 +66,38 @@ export function runSetting(text: string): number | undefined {
 /**
  * One line of what "Run the flood model" will run, shown under the selects before Run. The Runner's own defaults
  * (desktop/damit_desktop/qgis_run.py RUNNER_DEFAULTS) fill what is blank: 10 m cells, up to 6 runs, 96 h at most.
+ * route: "rundam" (the default), "nd-cli" when Point X and Point Y send the run to the DWR runner CLI, which takes the
+ * cell size and the most runs but has no longest-duration setting, or "us-cli" for the DamIT runner CLI, which takes
+ * none of them (qgis_run._cli_run_settings).
  */
-export function floodRunSummary(o: { model: string; solver: string; cellM?: number; maxRuns?: number; maxHr?: number }): string {
+export function floodRunSummary(o: {
+  model: string;
+  solver: string;
+  cellM?: number;
+  maxRuns?: number;
+  maxHr?: number;
+  route?: "rundam" | "nd-cli" | "us-cli";
+}): string {
   const model = FLOOD_MODELS.find((m) => m.value === o.model) ?? FLOOD_MODELS[0];
   const engine = model.value === "boann" ? `Boann, ${SOLVER_SHORT[boannSolverValue(o.solver)]}` : model.label;
+  if (o.route === "us-cli") return `${engine} · through the DamIT runner CLI (Point X and Point Y), with its own run settings`;
   const cell = o.cellM && o.cellM > 0 ? o.cellM : 10;
   const runs = o.maxRuns && o.maxRuns > 0 ? o.maxRuns : 6;
+  if (o.route === "nd-cli") {
+    return `${engine} · ${cell} m cells · up to ${runs} runs · through the DWR runner CLI (Point X and Point Y), which sets its own longest duration`;
+  }
   const hr = o.maxHr && o.maxHr > 0 ? o.maxHr : 96;
   return `${engine} · ${cell} m cells · up to ${runs} runs · ${hr} h at most`;
+}
+
+/**
+ * Which way "Run the flood model" goes, as the desk can tell before Run: both Point X and Point Y send it to the
+ * runner CLI, except Boann in the DamIT profile, which always runs through rundam (qgis_run.run_model). The server
+ * still falls back to rundam when it finds no runner CLI.
+ */
+export function floodRoute(o: { profile: string; model: string; pointX?: number; pointY?: number }): "rundam" | "nd-cli" | "us-cli" {
+  const point = Number.isFinite(o.pointX) && Number.isFinite(o.pointY);
+  if (!point) return "rundam";
+  if (o.profile === "nd") return "nd-cli";
+  return o.model === "boann" ? "rundam" : "us-cli";
 }

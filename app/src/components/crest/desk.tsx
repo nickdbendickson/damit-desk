@@ -14,6 +14,7 @@ import {
   FLOOD_MODELS,
   SCREEN_ENGINES,
   boannSolverValue,
+  floodRoute,
   floodRunSummary,
   runSetting,
   screenEngineValue,
@@ -2454,6 +2455,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
           cellM: dam.lisflood?.cellSizeM,
           maxRuns: runSetting(handoff.maxRuns),
           maxHr: runSetting(handoff.durationMaxHr),
+          route: floodRoute({ profile, model: handoff.model, pointX: dam.lisflood?.pointX, pointY: dam.lisflood?.pointY }),
         })}
         .
       </p>

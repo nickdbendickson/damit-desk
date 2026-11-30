@@ -11,6 +11,7 @@ import {
   FLOOD_MODELS,
   SCREEN_ENGINES,
   boannSolverValue,
+  floodRoute,
   floodRunSummary,
   runSetting,
   screenEngineValue,
@@ -95,6 +96,19 @@ describe("Boann solver and run settings", () => {
       "Boann, shock-capturing (FV1) · 4 m cells · up to 3 runs · 48 h at most",
     );
     assert.match(floodRunSummary({ model: "boann", solver: "dg2" }), /^Boann, fast \(ACC\) · /);
+  });
+
+  it("the summary names the runner CLI route and what it does not take", () => {
+    assert.equal(floodRoute({ profile: "nd", model: "boann" }), "rundam");
+    assert.equal(floodRoute({ profile: "nd", model: "boann", pointX: 1, pointY: 2 }), "nd-cli");
+    assert.equal(floodRoute({ profile: "nd", model: "lisflood", pointX: 1 }), "rundam");
+    assert.equal(floodRoute({ profile: "us", model: "lisflood", pointX: 1, pointY: 2 }), "us-cli");
+    assert.equal(floodRoute({ profile: "us", model: "boann", pointX: 1, pointY: 2 }), "rundam");
+    assert.equal(
+      floodRunSummary({ model: "boann", solver: "fast", cellM: 5, maxRuns: 3, maxHr: 48, route: "nd-cli" }),
+      "Boann, fast (ACC) · 5 m cells · up to 3 runs · through the DWR runner CLI (Point X and Point Y), which sets its own longest duration",
+    );
+    assert.doesNotMatch(floodRunSummary({ model: "lisflood", solver: "fast", maxHr: 48, route: "us-cli" }), /48|runs/);
   });
 
   it("the panel sends the solver only with a Boann model job, and the run settings only with a model job", () => {

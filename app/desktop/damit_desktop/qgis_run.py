@@ -1757,6 +1757,7 @@ def run_model(
                 config_json["model"]["elev_datum"] = crest_datum
         elif line:
             config_json["dam"]["dam_line"] = str(line)
+        _cli_run_settings(config_json, dam, cfg.profile, log)
         path = folder / "runner_config.json"
         path.write_text(json.dumps(config_json, indent=2) + "\n", encoding="utf-8")
         log(f"One dam, no QGIS window: {cli} run")
@@ -1992,6 +1993,36 @@ def runner_settings(dam: dict, environ=None) -> dict:
     out["exe_how"] = exe_how
     out["how"] = "; ".join(how) if how else "DamSafety Runner defaults"
     return out
+
+
+# The DWR runner CLI's names (ndbreach_cli.py MODEL_KEYS) for the desk's run settings, with its own defaults: a value
+# equal to the default is not written, so a run with no settings typed writes the same runner_config.json as before.
+ND_CLI_RUN_KEYS = {"CELL": ("cell_size_m", 10.0), "MAX_RUNS": ("max_iterations", 6)}
+
+
+def _cli_run_settings(config_json: dict, dam: dict, profile: str, log, environ=None) -> None:
+    """The flood model run settings typed in the desk (or set by DAMIT_RUN_*), on the runner CLI route. The DWR
+    runner CLI takes the cell size and the most runs; it has no key for the longest duration (its automatic clock
+    stops at its own limit), so that one is named in the log as not sent. No DamIT runner CLI is published, so
+    nothing is added for one and the log says so."""
+    run = runner_settings(dam, environ)
+    named = [n for n in ("CELL", "MAX_RUNS", "DURATION_MAX_HR") if f"{n} from" in run["how"]]
+    if not named:
+        return
+    if profile != "nd":
+        log("Run settings (" + ", ".join(named) + ") are not sent to the DamIT runner CLI, which has no published "
+            "keys for them. Clear Point X and Point Y to run through rundam, which takes them.")
+        return
+    sent = []
+    for name, (key, default) in ND_CLI_RUN_KEYS.items():
+        if name in named and run[name] != default:
+            config_json["model"][key] = run[name]
+            sent.append(f"model.{key} {run[name]:g}")
+    if sent:
+        log("Run settings for the runner CLI: " + ", ".join(sent) + ".")
+    if "DURATION_MAX_HR" in named:
+        log(f"Longest duration {run['DURATION_MAX_HR']:g} h was not sent: ndbreach_cli.py has no setting for it, so "
+            "its own limit applies. Clear Point X and Point Y to run through rundam (DURATION_MAX_HR) instead.")
 
 
 def _no_dem(log) -> None:

@@ -182,7 +182,10 @@ Details:
   `LISFLOOD_EXE` or the CLI's `model.lisflood_exe`; a Runner that does not list the option is not started. The
   research solvers (MUSCL, DG2, sub-grid FV) stay in QGIS. **Run settings** (`run.maxRuns`, `run.durationMaxHr`
   from the panel's Advanced fold) fill the dam's `lisflood` box when positive; a line under the selects summarises
-  engine, solver, cell size, runs and hours before Run. DamIT Runner 0.2.0
+  engine, solver, cell size, runs and hours before Run. On the runner CLI route (Point X and Point Y) the DWR CLI
+  gets `model.cell_size_m` and `model.max_iterations` when they differ from its defaults (10 m, 6); it has no
+  longest-duration key, so a typed one is named in the log as not sent, and the summary says the CLI sets it. The
+  DamIT runner CLI gets none of them, and the log says so. DamIT Runner 0.2.0
   writes the run under `<work>/runs` and copies `Depth (Max).tif`, `Velocity (Max).tif`, `hmax_ft.tif` and the flood
   polygons into the dam folder; the app reports `RUN_FOLDER` and those paths.
 - **Rail trains per day.** When the dam has `railTrainsLookup` or `DAMIT_RAIL_TRAINS_LOOKUP` names a CSV (`field,
