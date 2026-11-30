@@ -112,7 +112,7 @@ export function StructureReview({ dam, result }: { dam: DamRecord; result: Pick<
             {us
               ? " Decisions go into the dam folder's habitable_review.json through DamIT Hazard's own review code (the file damit:reviewhabitable writes), and every Classify run applies them."
               : " Decisions go into the dam's Structure_Review_Decisions.csv, the file QGIS's Review tab uses, and every Classify run applies them."}{" "}
-            Roads, rail, moving points and merging reviews stay in QGIS.
+            Roads and rail show as a reference layer; reviewing them, moving points and merging reviews stay in QGIS.
           </p>
         </div>
         <button
@@ -501,7 +501,7 @@ function Review({ dam, list }: { dam: DamRecord; list: ReviewList }) {
         <div className="sr-map relative h-[22rem] min-w-0 @4xl:h-auto @4xl:min-h-[30rem] @4xl:[grid-area:map] overflow-hidden rounded-sm border border-line" data-testid="structure-review-map">
           <ClientOnly fallback={<p className="p-4 text-sm text-muted">Loading the map…</p>}>
             <Suspense fallback={<p className="p-4 text-sm text-muted">Loading the map…</p>}>
-              <DashboardMap depth={null} points={points} arrival={[]} hillshade={false} overlays={depth.overlays} fit={fit} base="usgs-imagery" focusZoom={17} />
+              <DashboardMap depth={null} points={points} arrival={[]} hillshade={false} overlays={depth.overlays} outline={dam.outline?.outline ?? null} fit={fit} base="esri-imagery" focusZoom={17} />
             </Suspense>
           </ClientOnly>
           <div className="absolute bottom-6 left-2 z-[500] max-w-[calc(100%-1rem)] rounded-sm border border-line bg-card/95 px-2 py-1 text-xs shadow-sm" data-testid="structure-review-depth">
