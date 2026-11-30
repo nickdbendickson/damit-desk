@@ -21,7 +21,8 @@ overridable (below) in case review renames them.
 One-dam runner CLI: `damit_cli.py` (or `damit_runner_cli.py`), searched in DamIT plugin folders (`damit_runner`,
 `damit_*`, `damit`, each in `scripts/` or at the plugin root) under the QGIS profiles on macOS
 (`~/Library/Application Support/QGIS/QGIS3/profiles/*/python/plugins`), Linux (`~/.local/share/QGIS/QGIS3/...`) and
-Windows (`%APPDATA%\QGIS\QGIS3\...`). ND analog: `ndbreach_cli.py`, which is never searched for or called.
+Windows (`%APPDATA%\QGIS\QGIS3\...`); when the `qgis_process` launcher sets `QGIS_CUSTOM_CONFIG_PATH`, only its
+`profiles` folder. ND analog: `ndbreach_cli.py` (North Dakota profile, below).
 
 The compiled-in defaults live in `desktop/damit_desktop/algorithms.py` (`DEFAULT_ALGORITHMS`) and, for what the page
 shows before the desktop server answers, `src/lib/crest/handoff.ts`. Tests pin both.
@@ -54,6 +55,19 @@ did (Nick, 2026-11-22: damit-desk is the one desk). The US profile above is unch
 - **Data folder.** `NDSUITE_DATA`, else `ndsuite/data_folder` in `~/.ndsuite/config.json`, else the DamIT data folder.
 - **Overrides.** `DAMIT_ND_ALG_<ROLE>` and `DAMIT_ND_CLI`, or an `"nd"` section in `damit-handoff.json` with the same
   `algorithms` / `cli` / `cliNames` keys. A DamIT id is refused there (the two suites live in separate QGIS profiles).
+- **dam.json.** Written as `nd_dam_suite/dam_record` (the DWR plugins load no other format; same layout as
+  `damit/dam_record`). A `damit/dam_record` the desk wrote earlier is relabelled, its contents unchanged.
+- **Flood model (`ndbreach:rundam`).** Besides the dam values it gets `DAM_POINT=<lon>,<lat> [EPSG:4326]` (the drawn
+  breach point, else the dam's location; never the reservoir point), `ELEV_DATUM` for `TOP_FT` (the datum of the
+  desk's tied crest: NAVD88, or NGVD29 / local when the tie did not shift it) and `DEM_Z` when the DEM's elevation
+  units are chosen under the DEM field (a VRT mosaic has no unit tag, and "Read from the DEM" then stops the Runner).
+  Each is sent by option text, only when the installed Runner lists it.
+- **Runner CLI (`ndbreach_cli.py`).** Searched only under `<QGIS_CUSTOM_CONFIG_PATH>/profiles` when the `qgis_process`
+  launcher sets one (a suite or sandbox install), so it is the same Runner `qgis_process` loads; else the usual QGIS
+  profile folders. Run with the desk's own Python when the desk runs in a QGIS conda env (the suite's `ndqgis`). Its
+  config gets `dem.z_units` and `model.elev_datum`, and no dam line (its one-dam run takes none).
+- **Classify (`ndhazard:classify`).** Also gets `SUBJECT_NID` (so the dam is not listed as a dam in series below
+  itself) and, when the depth raster is the flood model's own, its `Velocity (Max).tif` and `Arrival Time.tif`.
 
 ## Overriding
 

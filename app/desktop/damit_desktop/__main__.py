@@ -633,6 +633,10 @@ class _Handler(SimpleHTTPRequestHandler):
         if payload.get("dem"):
             dam = dict(dam)
             dam["demPath"] = payload.get("dem")
+        # The DEM's elevation units chosen under the DEM field (qgis_run.DEM_UNITS); "auto" reads the raster's tag.
+        if isinstance(payload.get("demUnits"), str) and payload["demUnits"].strip():
+            dam = dict(dam)
+            dam["demUnits"] = payload["demUnits"].strip()
         # Classify: the model run's rasters (paths on this computer), for damit:classify's DEPTH / VELOCITY / DV / WSE /
         # NONBREACH / ARRIVAL.
         for key, field in (("depth", "depthRaster"), ("velocity", "velocityRaster"), ("dv", "dvRaster"),
