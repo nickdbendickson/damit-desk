@@ -30,3 +30,48 @@ export const DEFAULT_SCREEN_ENGINE = "builtin";
 export function screenEngineValue(value: string): string {
   return value === "boann" ? "boann" : DEFAULT_SCREEN_ENGINE;
 }
+
+/**
+ * Boann's solvers when the flood model is Boann (Nick, 2026-11-30: "should there also be a solver options?"). The value
+ * is what the page sends as `boannSolver` (desktop/damit_desktop/qgis_run.py BOANN_SOLVERS). Fast stays the default;
+ * the research solvers (MUSCL, DG2, sub-grid FV) stay in QGIS.
+ */
+export const BOANN_SOLVERS: readonly EngineOption[] = [
+  { value: "fast", label: "Fast (ACC, LISFLOOD-FP's scheme)" },
+  { value: "shock", label: "Shock-capturing (FV1): steep, winding valleys; final and EAP runs" },
+  { value: "subgrid", label: "Sub-grid channels: rivers narrower than a cell" },
+  { value: "auto", label: "Recommended for this computer (Boann on a Mac GPU, else LISFLOOD-FP when installed)" },
+];
+export const DEFAULT_BOANN_SOLVER = "fast";
+
+/** What the model job sends: a listed solver, else the default (the server reads it the same way). */
+export function boannSolverValue(value: string): string {
+  return BOANN_SOLVERS.some((o) => o.value === value) ? value : DEFAULT_BOANN_SOLVER;
+}
+
+/** The solvers' short names for the run summary. */
+const SOLVER_SHORT: Record<string, string> = {
+  fast: "fast (ACC)",
+  shock: "shock-capturing (FV1)",
+  subgrid: "sub-grid channels",
+  auto: "recommended for this computer",
+};
+
+/** A positive number typed in a run-settings box, else undefined (blank or anything else = the Runner's default). */
+export function runSetting(text: string): number | undefined {
+  const n = Number(text.trim());
+  return text.trim() !== "" && Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
+/**
+ * One line of what "Run the flood model" will run, shown under the selects before Run. The Runner's own defaults
+ * (desktop/damit_desktop/qgis_run.py RUNNER_DEFAULTS) fill what is blank: 10 m cells, up to 6 runs, 96 h at most.
+ */
+export function floodRunSummary(o: { model: string; solver: string; cellM?: number; maxRuns?: number; maxHr?: number }): string {
+  const model = FLOOD_MODELS.find((m) => m.value === o.model) ?? FLOOD_MODELS[0];
+  const engine = model.value === "boann" ? `Boann, ${SOLVER_SHORT[boannSolverValue(o.solver)]}` : model.label;
+  const cell = o.cellM && o.cellM > 0 ? o.cellM : 10;
+  const runs = o.maxRuns && o.maxRuns > 0 ? o.maxRuns : 6;
+  const hr = o.maxHr && o.maxHr > 0 ? o.maxHr : 96;
+  return `${engine} · ${cell} m cells · up to ${runs} runs · ${hr} h at most`;
+}

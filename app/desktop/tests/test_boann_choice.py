@@ -506,6 +506,77 @@ class NdFloodModelTests(Base):
                       "later", self.text())
 
 
+class SolverTests(Base):
+    """Boann's solver (qgis_run.BOANN_SOLVERS; Nick, 2026-11-30): fast stays the default, each other solver is asked
+    for by its option text (ND) or engine word (DamIT rundam, the runner CLI), never guessed."""
+
+    def nd_model(self, dam: dict) -> dict:
+        dem = self.root / "dem.tif"
+        dem.write_bytes(b"x")
+        with mock.patch.dict(os.environ, {"FAKE_FLOOD_ENGINE": "new"}), profile_scope("nd"):
+            return qr.run_model({**dam, "demPath": str(dem)}, ANALYSIS, str(self.root / "work"), self.log,
+                                model="boann")
+
+    def test_each_solver_sends_its_own_flood_engine_option(self):
+        for solver, index in (("fast", "1"), ("shock", "2"), ("subgrid", "5"), ("auto", "7")):
+            result = self.nd_model({**DAM, "boannSolver": solver})
+            self.assertTrue(result["ok"], self.lines)
+            self.assertIn(f"--FLOOD_ENGINE={index}", self.runs("ndbreach:rundam")[-1], solver)
+
+    def test_an_unknown_or_missing_solver_is_fast(self):
+        self.assertEqual(qr.boann_solver({}), "fast")
+        self.assertEqual(qr.boann_solver({"boannSolver": "dg2"}), "fast")
+        self.assertEqual(qr.boann_solver({"boannSolver": " Shock "}), "shock")
+        result = self.nd_model({**DAM, "boannSolver": "dg2"})
+        self.assertTrue(result["ok"], self.lines)
+        self.assertIn("--FLOOD_ENGINE=1", self.runs("ndbreach:rundam")[-1])
+        self.assertIn("Boann solver: fast (LISFLOOD-FP's ACC scheme) (the default).", self.text())
+
+    def test_damit_rundam_gets_the_solver_word(self):
+        result = qr.run_model({**DAM, "boannSolver": "shock"}, ANALYSIS, str(self.work_with_dem()), self.log,
+                              model="boann")
+        self.assertTrue(result["ok"], self.lines)
+        self.assertIn("--LISFLOOD_EXE=gpu-fv", self.runs("damit_run:rundam")[-1])
+        self.assertIn("LISFLOOD_EXE=gpu-fv: the Runner runs Boann", self.text())
+
+    def test_the_runner_cli_gets_the_solver_word(self):
+        dam = {**DAM, "boannSolver": "subgrid", "lisflood": {"pointX": 600000, "pointY": 5200000}}
+        dem = self.root / "dem.tif"
+        dem.write_bytes(b"x")
+        with mock.patch.dict(os.environ, {"DAMIT_ND_CLI": str(self.cli)}), profile_scope("nd"):
+            result = qr.run_model({**dam, "demPath": str(dem)}, ANALYSIS, str(self.root / "work"), self.log,
+                                  model="boann")
+        self.assertTrue(result["ok"], self.lines)
+        config = json.loads((Path(result["folder"]) / "runner_config.json").read_text(encoding="utf-8"))
+        self.assertEqual(config["model"], {"tier": "lisflood", "lisflood_exe": "gpu-sgc"})
+
+    def test_a_solver_the_runner_does_not_list_is_not_started(self):
+        # A Runner before 3.44.0's labels: the shock-capturing option is not found, so nothing runs in its place.
+        dem = self.root / "dem.tif"
+        dem.write_bytes(b"x")
+        with mock.patch.dict(os.environ, {"FAKE_FLOOD_ENGINE": "old"}), profile_scope("nd"):
+            result = qr.run_model({**DAM, "boannSolver": "shock", "demPath": str(dem)}, ANALYSIS,
+                                  str(self.root / "work"), self.log, model="boann")
+        self.assertFalse(result["ok"])
+        self.assertEqual(self.runs("rundam"), [])
+        self.assertIn('no "Boann, shock-capturing (HLLC; sharp dam-break fronts and jumps)" option', self.text())
+
+    def test_the_solver_is_ignored_for_the_other_models(self):
+        result = qr.run_model({**DAM, "boannSolver": "shock"}, ANALYSIS, str(self.work_with_dem()), self.log)
+        self.assertTrue(result["ok"], self.lines)
+        run = self.runs("damit_run:rundam")[-1]
+        self.assertNotIn("--LISFLOOD_EXE=", run)
+        self.assertNotIn("Boann", self.text())
+
+    def test_run_settings_from_the_panel_reach_the_runner(self):
+        dam = {**DAM, "lisflood": {"maxRuns": 3, "durationMaxHr": 48}}
+        result = qr.run_model(dam, ANALYSIS, str(self.work_with_dem()), self.log)
+        self.assertTrue(result["ok"], self.lines)
+        run = self.runs("damit_run:rundam")[-1]
+        self.assertIn("--MAX_RUNS=3", run)
+        self.assertIn("--DURATION_MAX_HR=48.0", run)
+
+
 class NdScreeningTests(Base):
     def test_boann_screening_writes_engine_4(self):
         with profile_scope("nd"):

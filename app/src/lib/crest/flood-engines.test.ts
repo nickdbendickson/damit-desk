@@ -3,7 +3,18 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
-import { DEFAULT_FLOOD_MODEL, DEFAULT_SCREEN_ENGINE, FLOOD_MODELS, SCREEN_ENGINES, screenEngineValue } from "./flood-engines.ts";
+import {
+  BOANN_SOLVERS,
+  DEFAULT_BOANN_SOLVER,
+  DEFAULT_FLOOD_MODEL,
+  DEFAULT_SCREEN_ENGINE,
+  FLOOD_MODELS,
+  SCREEN_ENGINES,
+  boannSolverValue,
+  floodRunSummary,
+  runSetting,
+  screenEngineValue,
+} from "./flood-engines.ts";
 
 describe("hand-off engine choices", () => {
   it("keeps LISFLOOD-FP the flood model default and appends Boann after the old choices", () => {
@@ -53,5 +64,45 @@ describe("hand-off engine choices", () => {
     const card = desk.slice(desk.indexOf("function ScreeningState("), desk.indexOf("function ScreenStep("));
     assert.match(card, /r\.reason === "time limit"\s*\?\s*"choose Boann as the screening flood engine/);
     assert.equal(card.match(/choose Boann/g)?.length, 1);
+  });
+});
+
+describe("Boann solver and run settings", () => {
+  it("offers the server's Boann solvers with fast the default", () => {
+    assert.equal(DEFAULT_BOANN_SOLVER, "fast");
+    assert.equal(BOANN_SOLVERS[0].value, DEFAULT_BOANN_SOLVER);
+    const py = readFileSync(new URL("../../../desktop/damit_desktop/qgis_run.py", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+    const block = py.slice(py.indexOf("BOANN_SOLVERS = {"), py.indexOf("\n}\n", py.indexOf("BOANN_SOLVERS = {")));
+    const keys = [...block.matchAll(/^ {4}"([a-z]+)": \(/gm)].map((m) => m[1]);
+    assert.deepEqual(keys, BOANN_SOLVERS.map((o) => o.value));
+  });
+
+  it("sends a listed solver, else fast", () => {
+    for (const v of ["fast", "shock", "subgrid", "auto"]) assert.equal(boannSolverValue(v), v);
+    for (const v of ["", "dg2", "Shock"]) assert.equal(boannSolverValue(v), "fast");
+  });
+
+  it("reads only positive numbers from the run-settings boxes", () => {
+    assert.equal(runSetting("3"), 3);
+    assert.equal(runSetting(" 48.5 "), 48.5);
+    for (const v of ["", " ", "0", "-2", "abc"]) assert.equal(runSetting(v), undefined);
+  });
+
+  it("summarises what Run the flood model will run, with the Runner's defaults for blanks", () => {
+    assert.equal(floodRunSummary({ model: "lisflood", solver: "fast" }), "LISFLOOD-FP only · 10 m cells · up to 6 runs · 96 h at most");
+    assert.equal(
+      floodRunSummary({ model: "boann", solver: "shock", cellM: 4, maxRuns: 3, maxHr: 48 }),
+      "Boann, shock-capturing (FV1) · 4 m cells · up to 3 runs · 48 h at most",
+    );
+    assert.match(floodRunSummary({ model: "boann", solver: "dg2" }), /^Boann, fast \(ACC\) · /);
+  });
+
+  it("the panel sends the solver only with a Boann model job, and the run settings only with a model job", () => {
+    const desk = readFileSync(new URL("../../components/crest/desk.tsx", import.meta.url), "utf8");
+    const state = desk.slice(desk.indexOf("const handoff = {"), desk.indexOf("let handoffTimer"));
+    assert.match(state, /boannSolver: DEFAULT_BOANN_SOLVER,/);
+    assert.match(desk, /boannSolver: path === "\/api\/model" && handoff\.model === "boann" \? boannSolverValue\(handoff\.boannSolver\) : undefined,/);
+    assert.match(desk, /run: path === "\/api\/model" \? \{ maxRuns: runSetting\(handoff\.maxRuns\), durationMaxHr: runSetting\(handoff\.durationMaxHr\) \} : undefined,/);
+    assert.match(desk, /\{handoff\.model === "boann" \? \(/);
   });
 });

@@ -99,6 +99,28 @@ ND_RUNNER_BOANN = "DamSafety Runner 3.44.0"
 # Since 0.3.0 a LISFLOOD_EXE that names no file is an error, so an older Runner refuses "gpu" and runs nothing.
 US_RUNNER_BOANN = "DamIT Runner 0.7.15"
 
+#: Boann's solvers the desk offers (Nick, 2026-11-30: "should there also be a solver options?"), "fast" the default.
+#: key -> (the DamSafety Runner's FLOOD_ENGINE option text, 3.44.0 or later; the engine word both Runners read in
+#: LISFLOOD_EXE / model.lisflood_exe (core/lisflood.py GPU_WORDS, GPU_FV_WORDS, GPU_SGC_WORDS, AUTO_WORDS); a plain
+#: name for the log). The research solvers (MUSCL, DG2, sub-grid FV, sub-grid local inertial) stay in QGIS.
+BOANN_SOLVERS = {
+    "fast": (BOANN_FLOOD_ENGINE, "gpu", "fast (LISFLOOD-FP's ACC scheme)"),
+    "shock": ("Boann, shock-capturing (HLLC; sharp dam-break fronts and jumps)", "gpu-fv",
+              "shock-capturing (FV1, HLLC)"),
+    "subgrid": ("Boann, sub-grid channels (narrow rivers the grid cannot resolve)", "gpu-sgc", "sub-grid channels"),
+    # The Runner's own pick: Boann on a Mac's GPU (sub-grid local inertial at 3 m cells or finer), else LISFLOOD-FP
+    # when one is installed, else Boann on the CPU. The run report names the engine that ran.
+    "auto": ("Recommended (auto): picks for this computer", "auto",
+             "recommended for this computer (Boann on a Mac GPU, else LISFLOOD-FP when installed)"),
+}
+DEFAULT_BOANN_SOLVER = "fast"
+
+
+def boann_solver(dam: dict | None) -> str:
+    """The Boann solver chosen in the desk (a BOANN_SOLVERS key); "fast" when none or unknown."""
+    word = str((dam or {}).get("boannSolver") or "").strip().lower()
+    return word if word in BOANN_SOLVERS else DEFAULT_BOANN_SOLVER
+
 
 def model_choice(name: str | None) -> tuple[str, str, str | None]:
     return MODELS.get(str(name or "lisflood"), MODELS["lisflood"])
@@ -1626,6 +1648,10 @@ def run_model(
     dam_id = ids["dam_id"]
     label, cli_tier, engine = model_choice(model)
     builtin, boann = engine == "builtin", engine == "gpu"
+    solver = boann_solver(dam)
+    solver_text, solver_word, solver_name = BOANN_SOLVERS[solver]
+    if boann:
+        engine = solver_word
     dem = dem_path(root, dam, source)
     point = _dem_point(dam)
     datum = (analysis or {}).get("datum") if isinstance((analysis or {}).get("datum"), dict) else {}
@@ -1635,6 +1661,7 @@ def run_model(
         log("Flood model: Boann, the suite's own 2D flood engine (LISFLOOD-FP's ACC scheme, on the Apple GPU through "
             "Metal on a Mac, else on its CPU build), chosen in the desk instead of LISFLOOD-FP. If Boann cannot run "
             "here, the run stops and says why; no other engine is run in its place.")
+        log(f"Boann solver: {solver_name}" + (" (the default)." if solver == DEFAULT_BOANN_SOLVER else ", chosen in the desk."))
     else:
         log(f"Flood model: {label}" + (" with the built-in screening engine (not LISFLOOD-FP)." if builtin else "."))
     log(f"Failure mode: {key[1]}" + (" (the default; none was chosen)" if not dam.get("failureMode") else "") + ".")
@@ -1682,13 +1709,13 @@ def run_model(
         log(f"One dam, no QGIS window: {cli} run")
         log("The point is the DEM-coordinate pair from the export fields, not longitude and latitude.")
         if boann:
-            log('Boann: model.lisflood_exe "gpu" (ndbreach_cli.py 3.29.0 or later). An older runner CLI stops with '
-                '"no LISFLOOD-FP executable" and runs nothing.')
+            log(f'Boann: model.lisflood_exe "{solver_word}" (ndbreach_cli.py 3.29.0 or later). An older runner CLI '
+                'stops with "no LISFLOOD-FP executable" and runs nothing.')
         code, text = _run_logged([_python_for(cli), cli, "run", str(path)], log, timeout=None, cancel=cancel)
         log("Runner finished." if code == 0 else "The runner failed.")
-        if code != 0 and boann and "Found: '" in text and "gpu'" in text:
-            log("This runner CLI does not know Boann: model.lisflood_exe \"gpu\" needs ndbreach_cli.py 3.29.0 or later "
-                "(DamSafety Runner). Update the DWR plugins, or choose another flood model.")
+        if code != 0 and boann and "Found: '" in text and f"{solver_word}'" in text:
+            log(f"This runner CLI does not know Boann: model.lisflood_exe \"{solver_word}\" needs ndbreach_cli.py "
+                "3.29.0 or later (DamSafety Runner). Update the DWR plugins, or choose another flood model.")
         return {"ok": code == 0, "stopped": code != 0, "folder": str(folder), "work": str(root)}
     if cli and not point:
         log(f"{Path(cli).name} needs the dam point in the DEM's coordinates. Longitude and latitude were not sent as that point.")
@@ -1716,7 +1743,7 @@ def run_model(
         log(f"HEC-RAS 2D is not run by {rundam} (DamIT never starts HEC-RAS or Wine). Choose LISFLOOD-FP, ANUGA or "
             "the built-in engine. The flood model was not started.")
         return {"ok": False, "stopped": True, "folder": str(folder), "work": str(root)}
-    boann_arg = _boann_arg(exe, rundam, accepted, cfg.profile, log) if boann else None
+    boann_arg = _boann_arg(exe, rundam, accepted, cfg.profile, log, solver) if boann else None
     if boann and boann_arg is None:
         return {"ok": False, "stopped": True, "folder": str(folder), "work": str(root)}
     model_settings = runner_settings(dam)
@@ -1785,11 +1812,14 @@ def run_model(
     if builtin:
         log("LISFLOOD_EXE=builtin: the built-in numpy engine (a screening approximation, not LISFLOOD-FP).")
     elif boann_arg and boann_arg[0] == "FLOOD_ENGINE":
-        log(f"FLOOD_ENGINE={values['FLOOD_ENGINE']} ({BOANN_FLOOD_ENGINE}): the Runner runs Boann, not LISFLOOD-FP. "
-            "No LISFLOOD-FP executable is sent.")
+        log(f"FLOOD_ENGINE={values['FLOOD_ENGINE']} ({solver_text}): the Runner runs "
+            + ("its own pick for this computer, named in its run report." if solver == "auto" else
+               "Boann, not LISFLOOD-FP.") + " No LISFLOOD-FP executable is sent.")
     elif boann_arg:
-        log(f"LISFLOOD_EXE=gpu: the Runner runs Boann, not LISFLOOD-FP ({US_RUNNER_BOANN} or later). An older DamIT "
-            "Runner stops with \"LISFLOOD-FP executable not found: gpu\" and runs nothing.")
+        log(f"LISFLOOD_EXE={solver_word}: the Runner runs "
+            + ("its own pick for this computer" if solver == "auto" else "Boann, not LISFLOOD-FP")
+            + f" ({US_RUNNER_BOANN} or later). An older DamIT Runner stops with \"LISFLOOD-FP executable not found: "
+            f"{solver_word}\" and runs nothing.")
     elif model_settings["LISFLOOD_EXE"]:
         log(f"LISFLOOD_EXE={model_settings['LISFLOOD_EXE']} ({model_settings['exe_how']}).")
     else:
@@ -1821,21 +1851,24 @@ def run_model(
     return out
 
 
-def _boann_arg(exe: str, rundam: str, accepted: set[str], profile: str, log) -> tuple[str, str] | None:
-    """The one argument that asks the installed rundam for Boann: ("FLOOD_ENGINE", index of BOANN_FLOOD_ENGINE) when
-    it has a Flood engine choice (DamSafety Runner), else ("LISFLOOD_EXE", "gpu") for DamIT Runner's rundam, which has
-    none. None after logging why the installed Runner cannot be asked for Boann: the flood model is then not started,
-    never run on another engine in Boann's place."""
+def _boann_arg(exe: str, rundam: str, accepted: set[str], profile: str, log,
+               solver: str = DEFAULT_BOANN_SOLVER) -> tuple[str, str] | None:
+    """The one argument that asks the installed rundam for Boann with `solver` (BOANN_SOLVERS): ("FLOOD_ENGINE", index
+    of the solver's option text) when it has a Flood engine choice (DamSafety Runner), else ("LISFLOOD_EXE", the
+    solver's engine word, "gpu" for fast) for DamIT Runner's rundam, which has none. None after logging why the
+    installed Runner cannot be asked for it: the flood model is then not started, never run on another engine or
+    solver in its place."""
+    text, word, _name = BOANN_SOLVERS.get(solver, BOANN_SOLVERS[DEFAULT_BOANN_SOLVER])
     if "FLOOD_ENGINE" in accepted:
-        index = enum_match(exe, rundam, "FLOOD_ENGINE", lambda text: text == BOANN_FLOOD_ENGINE)
+        index = enum_match(exe, rundam, "FLOOD_ENGINE", lambda option: option == text)
         if index is not None:
             return ("FLOOD_ENGINE", index)
-        log(f"The installed {rundam} has a Flood engine choice but no \"{BOANN_FLOOD_ENGINE}\" option (the "
+        log(f"The installed {rundam} has a Flood engine choice but no \"{text}\" option (the "
             f"DamSafety Runner names it so since 3.44.0), so the desk cannot ask it for Boann. Update the plugins, or "
             "choose another flood model. The flood model was not started.")
         return None
     if profile != "nd" and "LISFLOOD_EXE" in accepted:
-        return ("LISFLOOD_EXE", "gpu")
+        return ("LISFLOOD_EXE", word)
     if not accepted:
         log(f"Could not read the parameter list of {rundam}, so the desk cannot tell whether it runs Boann. The flood "
             "model was not started. Run Check QGIS hand-off, or choose another flood model.")

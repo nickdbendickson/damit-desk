@@ -338,6 +338,23 @@ class LocalApiTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(sj.call_args.kwargs["screen_engine"], want, sent)
 
+    def test_model_job_gets_the_boann_solver_and_run_settings(self):
+        # The hand-off panel's Boann solver and run settings (2026-11-30): they reach the dam the model job runs, and
+        # only positive numbers fill the dam record's lisflood box (blank = the Runner's default).
+        body = {"dam": {"id": "x", "lisflood": {"cellSizeM": 5}}, "model": "boann", "boannSolver": "shock",
+                "run": {"maxRuns": 3, "durationMaxHr": 48, "bogus": 1}}
+        with mock.patch.object(m, "start_job", return_value={"id": "abc"}) as sj:
+            status, _ = self.req("POST", "/api/model", body)
+        self.assertEqual(status, 200)
+        dam = sj.call_args.args[1]
+        self.assertEqual(dam["boannSolver"], "shock")
+        self.assertEqual(dam["lisflood"], {"cellSizeM": 5, "maxRuns": 3, "durationMaxHr": 48})
+        body = {"dam": {"id": "x"}, "run": {"maxRuns": 0, "durationMaxHr": True}}
+        with mock.patch.object(m, "start_job", return_value={"id": "abc"}) as sj:
+            self.req("POST", "/api/model", body)
+        self.assertNotIn("lisflood", sj.call_args.args[1])
+        self.assertNotIn("boannSolver", sj.call_args.args[1])
+
     def test_screen_job_hands_the_engine_to_the_screening(self):
         got = {}
 

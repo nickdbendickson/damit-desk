@@ -160,7 +160,15 @@ Details:
   cannot be asked for Boann that way (no `FLOOD_ENGINE` with that option, or for DamIT no `LISFLOOD_EXE` either) is
   not started, and the log names the version that adds Boann. The DWR runner CLI gets
   `model.lisflood_exe: "gpu"`; no DamIT runner CLI is published, so Boann in the US profile always goes through
-  rundam. Nothing falls back to another engine when Boann cannot run. DamIT Runner 0.2.0
+  rundam. Nothing falls back to another engine when Boann cannot run. **Boann solver** (`boannSolver`, shown when
+  the flood model is Boann; `fast` the default): `fast` (the option above, word `gpu`), `shock` ("Boann,
+  shock-capturing (HLLC; sharp dam-break fronts and jumps)", `gpu-fv`), `subgrid` ("Boann, sub-grid channels (narrow
+  rivers the grid cannot resolve)", `gpu-sgc`) or `auto` ("Recommended (auto): picks for this computer", `auto`: Boann
+  on a Mac GPU, else LISFLOOD-FP when installed). The option text goes to `FLOOD_ENGINE`, the word to DamIT's
+  `LISFLOOD_EXE` or the CLI's `model.lisflood_exe`; a Runner that does not list the option is not started. The
+  research solvers (MUSCL, DG2, sub-grid FV) stay in QGIS. **Run settings** (`run.maxRuns`, `run.durationMaxHr`
+  from the panel's Advanced fold) fill the dam's `lisflood` box when positive; a line under the selects summarises
+  engine, solver, cell size, runs and hours before Run. DamIT Runner 0.2.0
   writes the run under `<work>/runs` and copies `Depth (Max).tif`, `Velocity (Max).tif`, `hmax_ft.tif` and the flood
   polygons into the dam folder; the app reports `RUN_FOLDER` and those paths.
 - **Rail trains per day.** When the dam has `railTrainsLookup` or `DAMIT_RAIL_TRAINS_LOOKUP` names a CSV (`field,

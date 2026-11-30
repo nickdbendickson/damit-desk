@@ -632,6 +632,18 @@ class _Handler(SimpleHTTPRequestHandler):
             if isinstance(payload.get(key), str) and payload[key].strip():
                 dam = dict(dam)
                 dam[field] = payload[key].strip()
+        # Boann's solver (qgis_run.BOANN_SOLVERS), read only when the flood model is Boann.
+        if isinstance(payload.get("boannSolver"), str) and payload["boannSolver"].strip():
+            dam = dict(dam)
+            dam["boannSolver"] = payload["boannSolver"].strip()
+        # The hand-off panel's run settings: they fill the dam record's lisflood box, which qgis_run.runner_settings
+        # reads first (cellSizeM is already there, from the export panel). Positive numbers only; blank = the default.
+        run = payload.get("run") if isinstance(payload.get("run"), dict) else {}
+        box = {k: run[k] for k in ("maxRuns", "durationMaxHr")
+               if isinstance(run.get(k), (int, float)) and not isinstance(run.get(k), bool) and run[k] > 0}
+        if box:
+            dam = dict(dam)
+            dam["lisflood"] = {**(dam.get("lisflood") if isinstance(dam.get("lisflood"), dict) else {}), **box}
         model = str(payload.get("model") or "lisflood")
         source = str(payload.get("source") or "data").lower()
         if source == "pack":  # the Crest desk's name for the shared data folder
