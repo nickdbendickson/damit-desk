@@ -19,7 +19,9 @@
  *   node scripts/check-engine-sync.mjs [--other ../damit] [--ref main]      (run from dwr_crest/ or damit_crest/)
  *
  * Exit 0 when every file matches; 1 on a difference that is not allowed, a missing file, or a stale allow entry
- * (one whose line is no longer in the file, so the list cannot rot).
+ * (one whose line is no longer in the file, so the list cannot rot). A `pending` entry in engine-sync-allow.json
+ * skips a differing file (CI stays green while a paired DWR_Plugins PR is still open); a pending file that already
+ * matches is reported as OK.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -98,7 +100,8 @@ export async function main() {
   const self = selfRepo();
   const other = self === "crest" ? "damit" : "crest"; // damit and the desk both compare with crest
   const root = resolve(__dirname, "../..");
-  const { files, allow } = loadAllowList();
+  const { files, allow, pending = [] } = loadAllowList();
+  const pendingWhy = new Map((pending || []).map((p) => [p.file, p.why || ""]));
   const otherDir = arg("--other");
   const ref = arg("--ref") ?? "main";
   console.log(
@@ -117,7 +120,9 @@ export async function main() {
     const [crestText, damitText] = self === "crest" ? [selfText, otherText] : [otherText, selfText];
     const res = compareFile(file, crestText, damitText, allow);
     if (res.ok) console.log(`OK: ${file}`);
-    else {
+    else if (pendingWhy.has(file)) {
+      console.log(`PENDING: ${file} differs; skipped until the paired DWR_Plugins change lands. ${pendingWhy.get(file)}`);
+    } else {
       bad++;
       for (const p of res.problems) console.error(`DIFF: ${p}`);
     }

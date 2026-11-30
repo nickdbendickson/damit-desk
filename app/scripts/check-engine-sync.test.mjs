@@ -57,5 +57,10 @@ describe("engine sync compare", () => {
     assert.equal(selfRepo("/x/DWR_Plugins/dwr_crest/scripts"), "crest");
     assert.equal(selfRepo("/x/damit/damit_crest/scripts"), "damit");
     assert.equal(selfRepo(dirname(fileURLToPath(import.meta.url))), "desk", "this checkout is damit-desk");
+    const pending = loadAllowList().pending || [];
+    for (const p of pending) {
+      assert.ok(p.file && p.why, "pending engine-sync entry needs a file and a reason");
+      assert.ok(files.includes(p.file), p.file);
+    }
   });
 });
