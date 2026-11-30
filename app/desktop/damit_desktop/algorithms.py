@@ -266,12 +266,16 @@ def qgis_profile_roots(home: Path | None = None) -> list[Path]:
     return roots
 
 
-def find_damit_cli(config: HandoffConfig, home: Path | None = None) -> str | None:
+def find_damit_cli(config: HandoffConfig, home: Path | None = None, profiles: list[Path] | None = None) -> str | None:
     """The one-dam runner CLI: DAMIT_CLI / DAMIT_ND_CLI / the config's ``cli``, else a search of the profile's plugin
-    folders (DamIT's damit_cli.py, or the DWR Runner's ndbreach_cli.py in the ND profile)."""
+    folders (DamIT's damit_cli.py, or the DWR Runner's ndbreach_cli.py in the ND profile).
+
+    ``profiles``: the QGIS profiles folder(s) qgis_process reads (qgis_run.plugin_profiles). When given, only they are
+    searched, so the CLI is the same plugin version qgis_process runs and never an older copy in the user's own QGIS
+    profiles (install test 2026-11-30). Otherwise the usual QGIS profile folders (qgis_profile_roots)."""
     if config.cli:
         return config.cli if Path(config.cli).is_file() else None
-    for root in qgis_profile_roots(home):
+    for root in (profiles if profiles is not None else qgis_profile_roots(home)):
         if not root.is_dir():
             continue
         for plugin_glob in config.cli_globs:
