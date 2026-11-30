@@ -1,0 +1,103 @@
+/**
+ * The hand-off panel's engine choices (Nick, 2026-11-30: Boann is a choice; the defaults do not change). The values
+ * are what the page sends: `model` for Run the flood model (desktop/damit_desktop/qgis_run.py MODELS) and
+ * `screenEngine` for the screening (desktop/damit_desktop/layers.py screen_engine_choice). Boann is the suite's own
+ * 2D flood engine: LISFLOOD-FP's ACC scheme on the Apple GPU through Metal on a Mac, else its CPU build.
+ *
+ * Install test 2026-11-30: the screening's built-in engine could not finish Absaraka (DWR-2801, a 12.9 km clip, 27 h of
+ * flood) inside its 2-hour per-dam limit; the same screening on Boann finished in about 3 minutes.
+ */
+export type EngineOption = { value: string; label: string };
+
+/** Run the flood model. LISFLOOD-FP stays first and the default; Boann is appended. */
+export const FLOOD_MODELS: readonly EngineOption[] = [
+  { value: "lisflood", label: "LISFLOOD-FP only" },
+  { value: "anuga", label: "LISFLOOD-FP, then ANUGA" },
+  { value: "hecras", label: "LISFLOOD-FP, then HEC-RAS 2D" },
+  { value: "builtin", label: "Built-in screening engine (still needs a DEM)" },
+  { value: "boann", label: "Boann (LISFLOOD-FP's ACC scheme; Mac GPU or any CPU)" },
+];
+export const DEFAULT_FLOOD_MODEL = "lisflood";
+
+/** Write folder and run screening: the screening flood's engine. The built-in engine stays the default. */
+export const SCREEN_ENGINES: readonly EngineOption[] = [
+  { value: "builtin", label: "Built-in engine (the screener's default)" },
+  { value: "boann", label: "Boann (Mac GPU or any CPU)" },
+];
+export const DEFAULT_SCREEN_ENGINE = "builtin";
+
+/** What the screen job sends: "boann" only when Boann is chosen, else the default (the server reads it the same way). */
+export function screenEngineValue(value: string): string {
+  return value === "boann" ? "boann" : DEFAULT_SCREEN_ENGINE;
+}
+
+/**
+ * Boann's solvers when the flood model is Boann (Nick, 2026-11-30: "should there also be a solver options?"). The value
+ * is what the page sends as `boannSolver` (desktop/damit_desktop/qgis_run.py BOANN_SOLVERS). Fast stays the default;
+ * the research solvers (MUSCL, DG2, sub-grid FV) stay in QGIS.
+ */
+export const BOANN_SOLVERS: readonly EngineOption[] = [
+  { value: "fast", label: "Fast (ACC, LISFLOOD-FP's scheme)" },
+  { value: "shock", label: "Shock-capturing (FV1): steep, winding valleys; final and EAP runs" },
+  { value: "subgrid", label: "Sub-grid channels: rivers narrower than a cell" },
+  { value: "auto", label: "Recommended for this computer (Boann on a Mac GPU, else LISFLOOD-FP when installed)" },
+];
+export const DEFAULT_BOANN_SOLVER = "fast";
+
+/** What the model job sends: a listed solver, else the default (the server reads it the same way). */
+export function boannSolverValue(value: string): string {
+  return BOANN_SOLVERS.some((o) => o.value === value) ? value : DEFAULT_BOANN_SOLVER;
+}
+
+/** The solvers' short names for the run summary. */
+const SOLVER_SHORT: Record<string, string> = {
+  fast: "fast (ACC)",
+  shock: "shock-capturing (FV1)",
+  subgrid: "sub-grid channels",
+  auto: "recommended for this computer",
+};
+
+/** A positive number typed in a run-settings box, else undefined (blank or anything else = the Runner's default). */
+export function runSetting(text: string): number | undefined {
+  const n = Number(text.trim());
+  return text.trim() !== "" && Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
+/**
+ * One line of what "Run the flood model" will run, shown under the selects before Run. The Runner's own defaults
+ * (desktop/damit_desktop/qgis_run.py RUNNER_DEFAULTS) fill what is blank: 10 m cells, up to 6 runs, 96 h at most.
+ * route: "rundam" (the default), "nd-cli" when Point X and Point Y send the run to the DWR runner CLI, which takes the
+ * cell size and the most runs but has no longest-duration setting, or "us-cli" for the DamIT runner CLI, which takes
+ * none of them (qgis_run._cli_run_settings).
+ */
+export function floodRunSummary(o: {
+  model: string;
+  solver: string;
+  cellM?: number;
+  maxRuns?: number;
+  maxHr?: number;
+  route?: "rundam" | "nd-cli" | "us-cli";
+}): string {
+  const model = FLOOD_MODELS.find((m) => m.value === o.model) ?? FLOOD_MODELS[0];
+  const engine = model.value === "boann" ? `Boann, ${SOLVER_SHORT[boannSolverValue(o.solver)]}` : model.label;
+  if (o.route === "us-cli") return `${engine} · through the DamIT runner CLI (Point X and Point Y), with its own run settings`;
+  const cell = o.cellM && o.cellM > 0 ? o.cellM : 10;
+  const runs = o.maxRuns && o.maxRuns > 0 ? o.maxRuns : 6;
+  if (o.route === "nd-cli") {
+    return `${engine} · ${cell} m cells · up to ${runs} runs · through the DWR runner CLI (Point X and Point Y), which sets its own longest duration`;
+  }
+  const hr = o.maxHr && o.maxHr > 0 ? o.maxHr : 96;
+  return `${engine} · ${cell} m cells · up to ${runs} runs · ${hr} h at most`;
+}
+
+/**
+ * Which way "Run the flood model" goes, as the desk can tell before Run: both Point X and Point Y send it to the
+ * runner CLI, except Boann in the DamIT profile, which always runs through rundam (qgis_run.run_model). The server
+ * still falls back to rundam when it finds no runner CLI.
+ */
+export function floodRoute(o: { profile: string; model: string; pointX?: number; pointY?: number }): "rundam" | "nd-cli" | "us-cli" {
+  const point = Number.isFinite(o.pointX) && Number.isFinite(o.pointY);
+  if (!point) return "rundam";
+  if (o.profile === "nd") return "nd-cli";
+  return o.model === "boann" ? "rundam" : "us-cli";
+}

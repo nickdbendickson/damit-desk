@@ -17,9 +17,20 @@ import time
 from pathlib import Path
 
 MAX_ROWS = 300
-#: Job kinds worth an estimate (the quick ones, check and folder, are not).
-TIMED = ("screen", "model", "classify", "data", "pmp", "finder", "layers")
+#: Job kinds worth an estimate (the quick ones, check and folder, are not). A screening or flood model on Boann is
+#: timed apart (timed_kind): install test 2026-11-30, Absaraka's screening took about 3 minutes on Boann and ran past
+#: 2 hours on the built-in engine, so one estimate for both would be wrong for either.
+TIMED = ("screen", "model", "classify", "data", "pmp", "finder", "layers", "screen-boann", "model-boann")
 _lock = threading.Lock()
+
+
+def timed_kind(kind: str, model: str = "lisflood", screen_engine: str = "builtin") -> str:
+    """The kind a job is timed under: "screen-boann" / "model-boann" when it runs Boann, else the job's own kind."""
+    if kind == "screen" and screen_engine == "boann":
+        return "screen-boann"
+    if kind == "model" and model == "boann":
+        return "model-boann"
+    return kind
 
 
 def _read(path: Path) -> list[dict]:

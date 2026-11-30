@@ -328,6 +328,80 @@ class LocalApiTests(unittest.TestCase):
         self.assertEqual(snap["classification"], {"suggestedClass": "High", "ordinal": "3"})
         self.assertEqual(got["receptors"], {"format": "damit_crest/classify_receptors"})
 
+    def test_screen_engine_is_boann_only_when_the_page_names_it(self):
+        # Boann is a choice (2026-11-30): only "boann" asks for it; a missing or unknown value is the built-in engine.
+        for sent, want in ((None, "builtin"), ("builtin", "builtin"), ("boann", "boann"), ("gpu", "builtin"),
+                           (4, "builtin")):
+            body = {"dam": {"id": "x"}} if sent is None else {"dam": {"id": "x"}, "screenEngine": sent}
+            with mock.patch.object(m, "start_job", return_value={"id": "abc"}) as sj:
+                status, _ = self.req("POST", "/api/screen", body)
+            self.assertEqual(status, 200)
+            self.assertEqual(sj.call_args.kwargs["screen_engine"], want, sent)
+
+    def test_model_job_gets_the_boann_solver_and_run_settings(self):
+        # The hand-off panel's Boann solver and run settings (2026-11-30): they reach the dam the model job runs, and
+        # only positive numbers fill the dam record's lisflood box (blank = the Runner's default).
+        body = {"dam": {"id": "x", "lisflood": {"cellSizeM": 5}}, "model": "boann", "boannSolver": "shock",
+                "run": {"maxRuns": 3, "durationMaxHr": 48, "bogus": 1}}
+        with mock.patch.object(m, "start_job", return_value={"id": "abc"}) as sj:
+            status, _ = self.req("POST", "/api/model", body)
+        self.assertEqual(status, 200)
+        dam = sj.call_args.args[1]
+        self.assertEqual(dam["boannSolver"], "shock")
+        self.assertEqual(dam["lisflood"], {"cellSizeM": 5, "maxRuns": 3, "durationMaxHr": 48})
+        body = {"dam": {"id": "x"}, "run": {"maxRuns": 0, "durationMaxHr": True}}
+        with mock.patch.object(m, "start_job", return_value={"id": "abc"}) as sj:
+            self.req("POST", "/api/model", body)
+        self.assertNotIn("lisflood", sj.call_args.args[1])
+        self.assertNotIn("boannSolver", sj.call_args.args[1])
+
+    def test_screen_job_hands_the_engine_to_the_screening(self):
+        got = {}
+
+        def fake(dam, analysis, work, log, files, timeout=None, cancel=None, receptors=None, screen_engine="builtin"):
+            got["screen_engine"] = screen_engine
+            return {"ok": True}
+
+        with mock.patch.object(m, "run_screening", side_effect=fake):
+            job = m.start_job("screen", {"id": "x"}, {}, None, screen_engine="boann")
+            for _ in range(100):
+                snap = m.job_snapshot(job["id"])
+                if snap and snap["done"]:
+                    break
+                time.sleep(0.02)
+        self.assertEqual(got["screen_engine"], "boann")
+
+    def test_boann_jobs_are_timed_under_their_own_kind(self):
+        # jobtimes.timed_kind: a 3-minute Boann screening and a 2-hour built-in one (install test 2026-11-30) must not
+        # share one estimate. start_job records each finished job under the kind it was timed as.
+        def wait_rows(path: Path, count: int) -> list[dict]:
+            for _ in range(250):
+                if path.is_file():
+                    rows = json.loads(path.read_text(encoding="utf-8"))
+                    if len(rows) >= count:
+                        return rows
+                time.sleep(0.02)
+            self.fail(f"{path} did not get {count} row(s)")
+
+        def slow_ok(*_args, **_kw):
+            time.sleep(0.05)                    # a job is timed only when it took some time
+            return {"ok": True}
+
+        with tempfile.TemporaryDirectory() as d:
+            times = Path(d) / "job_times.json"
+            with mock.patch.object(m, "SETTINGS_FILE", Path(d) / "settings.json"), \
+                    mock.patch.object(m, "run_screening", side_effect=slow_ok), \
+                    mock.patch.object(m, "run_model", side_effect=slow_ok):
+                m.start_job("screen", {"id": "x"}, {}, None, screen_engine="boann")
+                wait_rows(times, 1)
+                m.start_job("model", {"id": "x"}, {}, None, model="boann")
+                wait_rows(times, 2)
+                m.start_job("screen", {"id": "x"}, {}, None)
+                wait_rows(times, 3)
+                m.start_job("model", {"id": "x"}, {}, None)
+                rows = wait_rows(times, 4)
+        self.assertEqual([r["kind"] for r in rows], ["screen-boann", "model-boann", "screen", "model"])
+
     def test_legacy_pack_source_is_the_data_folder(self):
         with mock.patch.object(m, "start_job", return_value={"id": "abc"}) as sj:
             self.req("POST", "/api/layers", {"dam": {"id": "x"}, "source": "pack"})
