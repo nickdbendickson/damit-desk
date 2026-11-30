@@ -354,6 +354,37 @@ class LocalApiTests(unittest.TestCase):
                 time.sleep(0.02)
         self.assertEqual(got["screen_engine"], "boann")
 
+    def test_boann_jobs_are_timed_under_their_own_kind(self):
+        # jobtimes.timed_kind: a 3-minute Boann screening and a 2-hour built-in one (install test 2026-11-30) must not
+        # share one estimate. start_job records each finished job under the kind it was timed as.
+        def wait_rows(path: Path, count: int) -> list[dict]:
+            for _ in range(250):
+                if path.is_file():
+                    rows = json.loads(path.read_text(encoding="utf-8"))
+                    if len(rows) >= count:
+                        return rows
+                time.sleep(0.02)
+            self.fail(f"{path} did not get {count} row(s)")
+
+        def slow_ok(*_args, **_kw):
+            time.sleep(0.05)                    # a job is timed only when it took some time
+            return {"ok": True}
+
+        with tempfile.TemporaryDirectory() as d:
+            times = Path(d) / "job_times.json"
+            with mock.patch.object(m, "SETTINGS_FILE", Path(d) / "settings.json"), \
+                    mock.patch.object(m, "run_screening", side_effect=slow_ok), \
+                    mock.patch.object(m, "run_model", side_effect=slow_ok):
+                m.start_job("screen", {"id": "x"}, {}, None, screen_engine="boann")
+                wait_rows(times, 1)
+                m.start_job("model", {"id": "x"}, {}, None, model="boann")
+                wait_rows(times, 2)
+                m.start_job("screen", {"id": "x"}, {}, None)
+                wait_rows(times, 3)
+                m.start_job("model", {"id": "x"}, {}, None)
+                rows = wait_rows(times, 4)
+        self.assertEqual([r["kind"] for r in rows], ["screen-boann", "model-boann", "screen", "model"])
+
     def test_legacy_pack_source_is_the_data_folder(self):
         with mock.patch.object(m, "start_job", return_value={"id": "abc"}) as sj:
             self.req("POST", "/api/layers", {"dam": {"id": "x"}, "source": "pack"})

@@ -133,8 +133,11 @@ Details:
   screeners' keys: `"engine": 4` (DamSafety Screening 0.21.0+: the index of `gpu` in its `core/runner.py` ENGINES; it
   must be the number) and `"engine2d": "gpu"` (DamIT Screener 0.3.9+). Each screener ignores the other's key. Neither
   falls back to another engine: if Boann cannot run, the DWR preflight refuses the chain, or DamIT Screener's flood
-  fails, and says why. (Install test 2026-11-30: Absaraka, DWR-2801, did not finish on the built-in engine inside the
-  2-hour per-dam limit and took about 3 minutes on Boann.)
+  fails, and says why. DamIT Screener before 0.3.5 finishes the chain OK even when its flood failed, so after a Boann
+  screening that exits 0 the app also reads this run's `steps.json`: an `engine2d` step with status `fail` (or chain
+  output saying `unknown engine2d setting` / `unknown screening engine`) makes the screening a failure, not a result.
+  (Install test 2026-11-30: Absaraka, DWR-2801, did not finish on the built-in engine inside the 2-hour per-dam limit
+  and took about 3 minutes on Boann.)
 - **READY.** Read from the preflight's `READY:` output, else `FAILS:`, else the report's first line. Anything else
   stops before `runchain`.
 - **Read-back.** After the chain the app reads `screening` from this dam's `damit_handoff.json` (preliminary label,

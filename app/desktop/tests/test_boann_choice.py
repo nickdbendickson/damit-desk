@@ -2,7 +2,7 @@
 and the defaults (the screener's built-in engine, LISFLOOD-FP) write and send exactly what they did before. Both
 profiles, against a fake qgis_process and a fake runner CLI; nothing real is ever started.
 
-    python3 damit_crest/desktop/tests/test_boann_choice.py
+    python3 app/desktop/tests/test_boann_choice.py
 """
 
 from __future__ import annotations
@@ -28,7 +28,10 @@ from fakeproc import pin_home, write_exe  # noqa: E402
 # Both suites' parameter lists. FAKE_FLOOD_ENGINE gives rundam a Flood engine enum: "new" = DamSafety Runner 3.44.0+
 # (algorithms.py FLOOD_ENGINES_TEXT), "old" = a Runner before 3.44.0, whose labels said "Apple GPU". FAKE_RUNDAM=bare
 # takes LISFLOOD_EXE away too (an ND-style port behind the US profile). FAKE_CHAIN_OUT / FAKE_RUNDAM_OUT: what the
-# chain / rundam prints before it fails (exit 1).
+# chain / rundam prints before it fails (exit 1). FAKE_CHAIN_OK_OUT: what the chain prints before it exits 0, and
+# FAKE_CHAIN_STEPS the steps.json it writes into FAKE_STEPS_DIR (DamIT Screener before 0.3.5 exits 0 after a failed
+# flood). FAKE_CHAIN_SLEEP: seconds the chain sleeps (a time limit). FAKE_PREFLIGHT_READY=false: the preflight
+# refuses. FAKE_HELP_BARE=1: rundam's help lists no parameters.
 FAKE_QGIS = r"""#!/usr/bin/env python3
 import os, sys
 from pathlib import Path
@@ -69,6 +72,9 @@ if flood:
     ENUMS["FLOOD_ENGINE"] = FLOOD_ENGINES[flood]
 if os.environ.get("FAKE_RUNDAM") == "bare":
     LISTS["rundam"] = [p for p in LISTS["rundam"] if p != "LISFLOOD_EXE"]
+if args[:1] == ["help"] and os.environ.get("FAKE_HELP_BARE") and args[1].endswith(":rundam"):
+    print("Runs one dam.")
+    sys.exit(0)
 if args[:1] == ["help"]:
     for p in LISTS.get(args[1].split(":", 1)[1], ["WORK"]):
         print(p + ": " + p.title())
@@ -79,21 +85,34 @@ if args[:1] == ["help"]:
                 print("\t\t- %d: %s" % (i, o))
     sys.exit(0)
 if any(a.endswith(":preflight") for a in args):
-    print("READY:\ttrue")
+    print("READY:\t" + (os.environ.get("FAKE_PREFLIGHT_READY") or "true"))
     sys.exit(0)
+if any(a.endswith(":runchain") for a in args) and os.environ.get("FAKE_CHAIN_SLEEP"):
+    import time
+    time.sleep(float(os.environ["FAKE_CHAIN_SLEEP"]))
 if any(a.endswith(":runchain") for a in args) and os.environ.get("FAKE_CHAIN_OUT"):
     print(os.environ["FAKE_CHAIN_OUT"])
     sys.exit(1)
+if any(a.endswith(":runchain") for a in args) and os.environ.get("FAKE_CHAIN_STEPS"):
+    folder = Path(os.environ["FAKE_STEPS_DIR"])
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "steps.json").write_text(os.environ["FAKE_CHAIN_STEPS"], encoding="utf-8")
+if any(a.endswith(":runchain") for a in args) and os.environ.get("FAKE_CHAIN_OK_OUT"):
+    print(os.environ["FAKE_CHAIN_OK_OUT"])
 if any(a.endswith(":rundam") for a in args) and os.environ.get("FAKE_RUNDAM_OUT"):
     print(os.environ["FAKE_RUNDAM_OUT"])
     sys.exit(1)
 sys.exit(0)
 """
 
+# FAKE_CLI_OUT: what the runner CLI prints before it fails (exit 1).
 FAKE_CLI = r"""#!/usr/bin/env python3
 import os, sys
 from pathlib import Path
 Path(os.environ["CALLS"]).open("a").write("CLI " + " ".join(sys.argv[1:]) + "\n")
+if os.environ.get("FAKE_CLI_OUT"):
+    print(os.environ["FAKE_CLI_OUT"])
+    sys.exit(1)
 """
 
 DAM = {"nid": "ND00199", "name": "Absaraka", "heightFt": 27.5, "storageAcFt": 1615.5, "statedDatum": "NAVD88",
@@ -131,6 +150,13 @@ class Base(unittest.TestCase):
             "FAKE_RUNDAM": "",
             "FAKE_CHAIN_OUT": "",
             "FAKE_RUNDAM_OUT": "",
+            "FAKE_CHAIN_OK_OUT": "",
+            "FAKE_CHAIN_STEPS": "",
+            "FAKE_STEPS_DIR": "",
+            "FAKE_CHAIN_SLEEP": "",
+            "FAKE_PREFLIGHT_READY": "",
+            "FAKE_HELP_BARE": "",
+            "FAKE_CLI_OUT": "",
             "DAMIT_OFFLINE": "1",
             "DAMSUITE_PREFIX": str(self.root / "no-dam-suite"),
             "DAMSAFETY_PREFIX": str(self.root / "no-dwr-suite"),
@@ -287,6 +313,14 @@ class UsFloodModelTests(Base):
         self.assertFalse(result["ok"])
         self.assertIn("does not know Boann: LISFLOOD_EXE = gpu needs DamIT Runner 0.7.15 or later", self.text())
 
+    def test_a_rundam_whose_parameters_cannot_be_read_is_not_started_for_boann(self):
+        with mock.patch.dict(os.environ, {"FAKE_HELP_BARE": "1"}):
+            result = qr.run_model(DAM, ANALYSIS, str(self.work_with_dem()), self.log, model="boann")
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["stopped"])
+        self.assertEqual(self.runs("rundam"), [])
+        self.assertIn("Could not read the parameter list of damit_run:rundam", self.text())
+
     def test_boann_does_not_go_to_an_unpublished_damit_cli(self):
         dam = {**DAM, "lisflood": {"pointX": 500000, "pointY": 5200000}}
         with mock.patch.dict(os.environ, {"DAMIT_CLI": str(self.cli)}):
@@ -334,6 +368,75 @@ class UsScreeningTests(Base):
         self.assertFalse(result["ok"])
         self.assertIn("needs DamIT Screener 0.3.9 or later", self.text())
 
+    def test_an_older_damit_runner_under_the_screener_is_named_not_the_screener(self):
+        # DamIT Runner's launcher (flood/screen.py choose_engine) says this when the Screener knows "gpu" but the
+        # Runner that starts its flood is older than 0.7.15.
+        out = "ND00199 engine2d FAIL unknown screening engine 'gpu' (one of builtin, lisflood)"
+        with mock.patch.dict(os.environ, {"FAKE_CHAIN_OUT": out}):
+            result = qr.run_screening(DAM, ANALYSIS, str(self.root / "work"), self.log, screen_engine="boann")
+        self.assertFalse(result["ok"])
+        self.assertIn("The installed DamIT Runner, which runs DamIT Screener's screening flood, does not know Boann: "
+                      "it needs DamIT Runner 0.7.15 or later", self.text())
+        self.assertNotIn("needs DamIT Screener 0.3.9", self.text())
+
+    def old_screener_chain(self, status: str = "fail") -> dict:
+        """DamIT Screener 0.3.0-0.3.4: an engine2d step that failed, yet the chain exits 0 (fixed in 0.3.5)."""
+        detail = "unknown engine2d setting 'gpu' (one of builtin, lisflood, off)" if status == "fail" else "ok"
+        return {"FAKE_STEPS_DIR": str(self.root / "work" / "dams" / "ND00199"),
+                "FAKE_CHAIN_STEPS": json.dumps({"engine2d": {"status": status, "detail": detail}}),
+                "FAKE_CHAIN_OK_OUT": f"  ND00199 engine2d         {status.upper()} {detail}"}
+
+    def test_an_old_screener_that_reports_ok_after_a_failed_boann_flood_is_a_failure(self):
+        with mock.patch.dict(os.environ, self.old_screener_chain()):
+            result = qr.run_screening(DAM, ANALYSIS, str(self.root / "work"), self.log, screen_engine="boann")
+        self.assertFalse(result["ok"], self.lines)
+        self.assertTrue(result["stopped"])
+        self.assertIn("The screening flood did not run on Boann: unknown engine2d setting 'gpu'", self.text())
+        self.assertIn("needs DamIT Screener 0.3.9 or later", self.text())
+        self.assertNotIn("Screening chain finished.", self.lines)
+
+    def test_the_chain_output_alone_names_a_failed_boann_flood(self):
+        # No steps.json (or an older one): the chain's own engine2d line says the same.
+        env = {**self.old_screener_chain(), "FAKE_CHAIN_STEPS": ""}
+        with mock.patch.dict(os.environ, env):
+            result = qr.run_screening(DAM, ANALYSIS, str(self.root / "work"), self.log, screen_engine="boann")
+        self.assertFalse(result["ok"], self.lines)
+        self.assertIn("needs DamIT Screener 0.3.9 or later", self.text())
+
+    def test_a_finished_boann_flood_is_ok(self):
+        with mock.patch.dict(os.environ, self.old_screener_chain("ok")):
+            result = qr.run_screening(DAM, ANALYSIS, str(self.root / "work"), self.log, screen_engine="boann")
+        self.assertTrue(result["ok"], self.lines)
+        self.assertIn("Screening chain finished.", self.lines)
+
+    def test_the_default_engine_reads_a_zero_exit_chain_as_before(self):
+        # The check is for Boann only: the built-in engine's screening reads the chain exactly as origin/main did.
+        with mock.patch.dict(os.environ, self.old_screener_chain()):
+            result = qr.run_screening(DAM, ANALYSIS, str(self.root / "work"), self.log)
+        self.assertTrue(result["ok"], self.lines)
+        self.assertNotIn("Boann:", self.text())
+
+    def test_a_timed_out_screening_points_at_boann_only_on_the_builtin_engine(self):
+        with mock.patch.dict(os.environ, {"FAKE_CHAIN_SLEEP": "30"}):
+            result = qr.run_screening(DAM, ANALYSIS, str(self.root / "work"), self.log, timeout=1)
+            self.assertTrue(result["timedOut"], self.lines)
+            self.assertIn(qr.BOANN_SCREEN_HINT, self.lines)
+            self.lines.clear()
+            result = qr.run_screening(DAM, ANALYSIS, str(self.root / "work"), self.log, timeout=1,
+                                      screen_engine="boann")
+        self.assertTrue(result["timedOut"], self.lines)
+        self.assertNotIn(qr.BOANN_SCREEN_HINT, self.lines)
+
+    def test_a_preflight_that_refuses_a_boann_screening_says_how_to_screen_without_it(self):
+        with mock.patch.dict(os.environ, {"FAKE_PREFLIGHT_READY": "false"}):
+            result = qr.run_screening(DAM, ANALYSIS, str(self.root / "work"), self.log, screen_engine="boann")
+            self.assertFalse(result["ok"])
+            self.assertEqual(self.runs("runchain"), [])
+            self.assertIn("Boann cannot run on this computer; choose the built-in screening engine", self.text())
+            self.lines.clear()
+            qr.run_screening(DAM, ANALYSIS, str(self.root / "work"), self.log)
+        self.assertNotIn("Boann", self.text())
+
 
 class NdFloodModelTests(Base):
     """DamSafety Runner's ndbreach:rundam: FLOOD_ENGINE, Boann's option matched by its text (3.44.0+)."""
@@ -346,13 +449,14 @@ class NdFloodModelTests(Base):
                                 model=model)
 
     def test_boann_sends_the_flood_engine_index_read_from_help(self):
-        with mock.patch.dict(os.environ, {"FAKE_FLOOD_ENGINE": "new"}):
+        with mock.patch.dict(os.environ, {"FAKE_FLOOD_ENGINE": "new", "LISFLOOD_EXE": "/opt/lisflood/lisflood"}):
             result = self.model("boann")
         self.assertTrue(result["ok"], self.lines)
         run = self.runs("ndbreach:rundam")[-1]
         self.assertIn("--FLOOD_ENGINE=1", run)
         self.assertIn("--TIER=0", run)
         self.assertNotIn("--LISFLOOD_EXE=", run)
+        self.assertNotIn("/opt/lisflood", run)          # the environment's LISFLOOD-FP is not sent with Boann
         self.assertIn(f"FLOOD_ENGINE=1 ({BOANN_LABEL}): the Runner runs Boann", self.text())
 
     def test_the_default_sends_no_flood_engine(self):
@@ -390,6 +494,16 @@ class NdFloodModelTests(Base):
             config = json.loads((Path(result["folder"]) / "runner_config.json").read_text(encoding="utf-8"))
             self.assertEqual(config["model"], {"tier": "lisflood"})
         self.assertEqual(self.runs("rundam"), [])
+
+    def test_a_runner_cli_that_does_not_know_boann_is_named(self):
+        # ndbreach_cli.py before 3.29.0 reads "gpu" as a path beside itself and stops.
+        dam = {**DAM, "lisflood": {"pointX": 600000, "pointY": 5200000}}
+        out = "no LISFLOOD-FP executable: model.lisflood_exe names no file. Found: '/x/gpu'"
+        with mock.patch.dict(os.environ, {"DAMIT_ND_CLI": str(self.cli), "FAKE_CLI_OUT": out}):
+            result = self.model("boann", dam)
+        self.assertFalse(result["ok"])
+        self.assertIn('This runner CLI does not know Boann: model.lisflood_exe "gpu" needs ndbreach_cli.py 3.29.0 or '
+                      "later", self.text())
 
 
 class NdScreeningTests(Base):

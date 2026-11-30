@@ -1717,8 +1717,11 @@ function ScreeningState({ dam }: { dam: DamRecord }) {
       {figures ? <p className="text-muted">Screening flood so far: {figures}{hold?.kind === "partial" ? " (a lower bound: the flood had not finished spreading)" : ""}.</p> : null}
       {hold ? (
         <p className="mt-1 text-muted">
-          Stays open until a screening finishes with a class. Next: raise DAMIT_SCREENING_TIMEOUT_S, choose Boann as the
-          screening flood engine (Export &amp; Hand-off, Run the DamIT plugins in QGIS), or import the model run on Results.
+          Stays open until a screening finishes with a class. Next: raise DAMIT_SCREENING_TIMEOUT_S,{" "}
+          {r.reason === "time limit"
+            ? "choose Boann as the screening flood engine (Export & Hand-off, Run the DamIT plugins in QGIS), "
+            : ""}
+          or import the model run on Results.
         </p>
       ) : null}
     </div>
@@ -2470,6 +2473,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
         (LISFLOOD-FP&apos;s ACC scheme on a Mac&apos;s GPU, else its CPU build), runs only when you choose it as the screening
         flood engine or the flood model; if it cannot run on this computer the job stops and says why, and no other
         engine runs in its place.
+        {profile === "nd" ? "" : ` In the DamIT profile Boann always runs through ${algs.rundam}, so Point X and Point Y are not used for it.`}
       </p>
       </details>
       <ExportsFolder />

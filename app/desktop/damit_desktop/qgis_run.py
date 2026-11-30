@@ -1407,11 +1407,23 @@ def run_screening(
         if engine != "boann":
             log(BOANN_SCREEN_HINT)
         return {**out, "ok": False, "stopped": True, "cancelled": False, "timedOut": True}
+    written = ""
+    if engine == "boann" and chain_log.is_file():
+        written = chain_log.read_text(encoding="utf-8", errors="replace")
     if code != 0:
         log("The screening chain failed. The flood model was not started.")
         if engine == "boann":
-            written = chain_log.read_text(encoding="utf-8", errors="replace") if chain_log.is_file() else ""
             _boann_screen_failed(text + "\n" + written, cfg.profile, log)
+        return {**out, "ok": False, "stopped": True}
+    flood_failed = _boann_flood_failed(folder, started, text + "\n" + written) if engine == "boann" else None
+    if flood_failed is not None:
+        # DamIT Screener before 0.3.5 finishes the chain OK when its screening flood failed (0.3.5 changelog), so
+        # an old Screener that does not know "gpu" would read as a finished Boann screening. Its steps.json and log
+        # say the flood failed: that is a failed screening, and its package (if any) holds no flood to read back.
+        log(f"The screening flood did not run on Boann: {flood_failed}")
+        log("The screening chain itself reported OK (DamIT Screener before 0.3.5 does so when its flood step "
+            "fails), but this screening has no Boann flood, so it is not read back as a result.")
+        _boann_screen_failed(text + "\n" + written + "\n" + flood_failed, cfg.profile, log)
         return {**out, "ok": False, "stopped": True}
     package = handoff_package(root, dam_id)
     screening = read_package_screening(package) if package.is_file() else None
@@ -1482,11 +1494,40 @@ BOANN_SCREEN_HINT = ("Or choose Boann as the screening flood engine in the hand-
                      "past the 2-hour limit.")
 
 
+# What an engine that does not know "gpu" says. The Screener checks engine2d itself (damit_screener core/steps.py,
+# "gpu" since 0.3.9); its flood is then started by DamIT Runner's launcher (damit_runner flood/screen.py
+# choose_engine, "gpu" since 0.7.15), which says the second when only the Runner is older.
+UNKNOWN_SCREENER_ENGINE = "unknown engine2d setting"
+UNKNOWN_RUNNER_ENGINE = "unknown screening engine"
+
+
+def _boann_flood_failed(folder: Path, since: float, text: str) -> str | None:
+    """Why this run's screening flood failed on Boann although the chain exited 0, else None.
+
+    Reads this run's <dam folder>/steps.json (DamIT Screener): an engine2d step with status "fail" is a flood that
+    failed. Without one, the chain's output naming an engine that does not know "gpu" says the same."""
+    steps = _fresh_json(Path(folder) / "steps.json", since) or {}
+    step = steps.get("engine2d") if isinstance(steps.get("engine2d"), dict) else {}
+    if step.get("status") == "fail":
+        return str(step.get("detail") or "") or "the engine2d step failed (steps.json)"
+    if step.get("status") == "ok":
+        return None
+    for marker in (UNKNOWN_SCREENER_ENGINE, UNKNOWN_RUNNER_ENGINE):
+        line = next((ln.strip() for ln in text.splitlines() if marker in ln), None)
+        if line:
+            return line
+    return None
+
+
 def _boann_screen_failed(text: str, profile: str, log) -> None:
     """Why a screening chain on Boann may have failed, when its output says so."""
-    if "unknown engine2d setting" in text or "unknown screening engine" in text:
-        log('The installed DamIT Screener (or the DamIT Runner it uses) does not know Boann: "engine2d": "gpu" needs '
-            "DamIT Screener 0.3.9 or later. Update the DamIT plugins, or choose the built-in screening engine.")
+    if UNKNOWN_SCREENER_ENGINE in text:
+        log('The installed DamIT Screener does not know Boann: "engine2d": "gpu" needs DamIT Screener 0.3.9 or '
+            "later. Update the DamIT plugins, or choose the built-in screening engine.")
+        return
+    if UNKNOWN_RUNNER_ENGINE in text:
+        log("The installed DamIT Runner, which runs DamIT Screener's screening flood, does not know Boann: it needs "
+            f"{US_RUNNER_BOANN} or later. Update the DamIT plugins, or choose the built-in screening engine.")
         return
     added = "DamSafety Screening 0.21.0" if profile == "nd" else "DamIT Screener 0.3.9"
     log("The screening flood engine was Boann, chosen in the desk. If the log above says Boann cannot run on this "

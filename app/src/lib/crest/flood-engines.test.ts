@@ -46,4 +46,12 @@ describe("hand-off engine choices", () => {
     assert.match(desk, /FLOOD_MODELS\.map\(/);
     assert.match(desk, /SCREEN_ENGINES\.map\(/);
   });
+
+  it("suggests Boann on the screening hold card only after a time limit", () => {
+    // A failed screening (possibly a Boann one that could not run) is not told to choose Boann.
+    const desk = readFileSync(new URL("../../components/crest/desk.tsx", import.meta.url), "utf8");
+    const card = desk.slice(desk.indexOf("function ScreeningState("), desk.indexOf("function ScreenStep("));
+    assert.match(card, /r\.reason === "time limit"\s*\?\s*"choose Boann as the screening flood engine/);
+    assert.equal(card.match(/choose Boann/g)?.length, 1);
+  });
 });
