@@ -1933,8 +1933,11 @@ function restoreHandoffPaths(): void {
 }
 
 function saveHandoffPaths(): void {
+  // Only what the user entered: a DEM the desk filled in itself for this dam (handoff.auto) and left as it was is
+  // not kept. After a reload it would come back as if typed and stay for the next dam, whose terrain it isn't.
+  const dem = handoff.dem && handoff.dem === handoff.auto.dem ? "" : handoff.dem;
   try {
-    window.localStorage.setItem(HANDOFF_PATHS_KEY, JSON.stringify({ work: handoff.work, dem: handoff.dem, demUnits: handoff.demUnits }));
+    window.localStorage.setItem(HANDOFF_PATHS_KEY, JSON.stringify({ work: handoff.work, dem, demUnits: handoff.demUnits }));
   } catch {
     /* storage full or blocked: the values last for this window only */
   }
