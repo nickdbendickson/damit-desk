@@ -605,6 +605,7 @@ tr.hl-low td:first-child, tr.hl-low th:first-child { border-left: 4px solid var(
 .wf-map { min-height: 320px; }
 .wf-map .wf-map-canvas { position: relative; height: 52vh; min-height: 320px; }
 .wf-map .dash-leaflet { position: absolute; inset: 0; }
+.sr-map .dash-leaflet { position: absolute; inset: 0; }
 .wf-map-header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--border); background: var(--panel); }
 .wf-callouts { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; flex: 1 1 auto; min-width: 0; }
 .wf-callout { background: var(--card, var(--panel)); color: var(--ink); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; }

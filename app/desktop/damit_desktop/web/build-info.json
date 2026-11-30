@@ -12,8 +12,8 @@
     "src/components/crest/ClientOnly.tsx": "07f2a891b51d428f39f0d4e48f1a74a96935deaccdadeb39724951d37c3ddb57",
     "src/components/crest/CommandPalette.tsx": "507373219085cc33fd94f66b922d650f6e392402f5c3b29c6f1bc35fc850b0ab",
     "src/components/crest/Dashboard.tsx": "d348396dbc9a442e4a5edecc172ce4717b83f57a4a4d7b9a38548820e5202f4e",
-    "src/components/crest/DashboardMap.tsx": "bbfdbbfc3d6af54170ce581633fd965271552ebf412b1143ea0713cb5064b1cc",
-    "src/components/crest/desk.tsx": "a2ccc1dd3d3baa077b2851531da24386cc9c6ba3be7a781233e41e8b794e1438",
+    "src/components/crest/DashboardMap.tsx": "70d0c5124d742dbd01c88dc539649c291165cb183cce683a848cc16e78a55228",
+    "src/components/crest/desk.tsx": "28914447afff92ffe1c9db6645d4f0a86cc5d2a9b137e9dce6683c1e7434fee3",
     "src/components/crest/DeskChrome.tsx": "d81cc688f0f84a01f2a57cac94f5488770c49be728b6e47242ae14c05e6c14ce",
     "src/components/crest/DeskFiles.tsx": "09879c37af386ff0953faa96a5ec9b7910681343eeab1a991b56477eb0bb97b5",
     "src/components/crest/extent-layer.ts": "6f804a5472bd631557bc544451ad19ceb5b1944da36f3f2607ba52caa8490d1d",
@@ -32,6 +32,7 @@
     "src/components/crest/ServerFilePicker.tsx": "4c7d4ce1d1f1d05dc4bbde2b241511456f3dc331a8599db3ed3622086482772c",
     "src/components/crest/SettingsPanel.tsx": "c620e87f68ead42d3f05e1baf5365515e7729780c7fc2761654663a1c7339a01",
     "src/components/crest/StructurePicker.tsx": "62f1c4dd330f002ca3f3602f926237055d8ccdb952d711ae607346ca4e3137ef",
+    "src/components/crest/StructureReview.tsx": "b01c912c0901351146559e68a0681173501ab655f0fced7aeb2eefac3bd6acb2",
     "src/components/crest/TerrainSource.tsx": "f29cc9b880f39213201e38f48d163a1082f540982d9d02f04af9037e25ffca53",
     "src/components/crest/use-classify-alg.ts": "df646cf3fe43fb8b17919d6f8f7a0b8d434b3ce5acb7c8c53400d5ff2c5d9824",
     "src/components/crest/use-classify-receptors.ts": "c4043020b4b3aab0079247567487f991831aa590797241da2885008700d9d252",
@@ -43,7 +44,7 @@
     "src/desktop/main.tsx": "270572f5a6d589927d38163e8f0c66063b1b5b0d3d63bc4cb97c4c3efa752969",
     "src/lib/crest/acer.ts": "28fc318c29bc48e2608dd44a8bb107d4f1b1ed972b0b7b0bd23c7febc1f970c8",
     "src/lib/crest/aoi.ts": "724bb00049ce932ad689228a664ee2f879620673bc77031af73b1e644ce3d604",
-    "src/lib/crest/basemap.ts": "906546631c8a05c597943dad7a6c90b26e647802db65e4c283dd17fb6032afda",
+    "src/lib/crest/basemap.ts": "48a0fc4063c90b17ee76b53fc0f962d89a3740142e3b722b5eb3f840a6f25c42",
     "src/lib/crest/batch-job.ts": "2b8ea21f2aafef04e5810f967f9aacebb559f2423f607d658230e57528d00802",
     "src/lib/crest/batch-store.ts": "06b1baf58002beddd4db4c5d8433397f13828f7ed9d692c73086f22e17dc2b46",
     "src/lib/crest/batch.ts": "6ee40142d861ea4969745e9463d1045cd2b103fcc11b9cbfd08fb5bb0c78a93c",
@@ -82,7 +83,7 @@
     "src/lib/crest/inundation.ts": "368daa1d82c914d66c13250bd1c6d29c9aee82a8045ba85234523bd4cf418d1f",
     "src/lib/crest/inundation.worker.ts": "fdba768df4282714b6a26cfc366adc3f8b8bdd0f1b3d71055421fc894a8cdae0",
     "src/lib/crest/job-progress.ts": "c776888d6135f808c2b40edff827473ce2c8517cdcf0152075a153f31864d7ee",
-    "src/lib/crest/job-status.ts": "daf1d4f77aeb400e96ed19c2d7b1ef84613afcf2c8512887b564b235d0135862",
+    "src/lib/crest/job-status.ts": "9a5fd3e58f3f111c7256f43dc1a7d363737dc4f8cf8f080520619a6ca6f71d24",
     "src/lib/crest/jurisdiction.ts": "a28552fda3ef6e63f24e291fbccb33558c3b38440c67a8e2f94307149f559b4f",
     "src/lib/crest/layer-of-record.ts": "38d4dae8df0edfaf24205196a96cfcfa9e56464e7ad085ce027a34a7af387eab",
     "src/lib/crest/legend-open.ts": "7fac21cacb31eda07e266a1cfb37b2e39bf985aa7b3de027057a529704149bad",
@@ -123,6 +124,7 @@
     "src/lib/crest/settings.ts": "34a1bec050c91601b85a2102f0fadf2f7ba6bbbc56896422034d73c83e58eb75",
     "src/lib/crest/spread.ts": "8cceacf64e2f8a690e5e316c653075c4a36fb1a5f3559fa8762a5bcce171acfd",
     "src/lib/crest/store.ts": "26c0229670d48f6f54202d0c45de2687f565975db2c6fc4735c5c4af4f30c4d6",
+    "src/lib/crest/structure-review.ts": "c70d788da23f0c545f9d5fbea66be760734e23390fffd37a243c2789e337f25a",
     "src/lib/crest/triage.ts": "2761dbe6c6caa6e1ba53ff91d62631c3f2b25020edbd490954eb4007b108bcd1",
     "src/lib/crest/use-nid-data.ts": "b0674569e3a40b2290473018c8dd5af522005d21bdc7696a7273950da742d465",
     "src/lib/crest/valley-layout.ts": "e8cb8e86a8cabee5dcb1e0f62ccde47d9c3c56cc706dd39093ff82eb9aec2535",
@@ -131,6 +133,6 @@
     "src/lib/crest/vertcon.ts": "23af97394096a8ba0c6ac02c74e5d15398e6359c770fac31ee5e28b009d83dd2",
     "src/lib/crest/viewexport.ts": "3c5221ec6e78aae43a7c6deedd27f86abfe309bf848c08ca8d067c7246c61da7",
     "src/lib/crest/warnings.ts": "409483c146ec8d2e09eed8af980d36fcb6ab35b8e8cabdc7476537a819edb5ea",
-    "src/styles.css": "7a4fb4aa1a0270cdf431c5a108217ff8674d77af44c9f93db6f89aaaa022f271"
+    "src/styles.css": "574e97a7d8d5f5d3dc4e02a3e5a205157dcd6941b5998f3cee688dfee0a228ef"
   }
 }

@@ -35,6 +35,7 @@ from damit_desktop import localdem
 from damit_desktop import nid
 from damit_desktop import profile as desk_profile
 from damit_desktop import qgis_run
+from damit_desktop import structure_review
 from damit_desktop.qgis_run import (
     WorkFolderError,
     handoff_config,
@@ -256,6 +257,7 @@ def start_job(
     timeout: float | None = None,
     receptors: dict | None = None,
     profile: str = "us",
+    review: dict | None = None,
 ) -> dict:
     """Write the dam folder, fetch layers, or call the plugins on a background thread. Returns immediately.
 
@@ -303,6 +305,10 @@ def start_job(
                 result = run_model(dam or {}, analysis or {}, work, log, model, files, source, cancel=cancel)
             elif kind == "classify":
                 result = run_classify(dam or {}, analysis or {}, work, log, files, cancel=cancel, receptors=receptors)
+            elif kind == "review":
+                # Structure Review's Save and re-run: decisions through DamSafety Hazard's review code, then Classify.
+                result = structure_review.run_review(dam or {}, analysis or {}, work, log, files, cancel=cancel,
+                                                     review=review, receptors=receptors)
             elif kind == "data":
                 result = run_data(dam or {}, analysis or {}, work, log, files, cancel=cancel)
             elif kind == "pmp":
@@ -326,6 +332,8 @@ def start_job(
                 if isinstance(result.get("classification"), dict):
                     # damit:classify's class for the chosen jurisdiction; the Report step stores and leads with it.
                     job["classification"] = dict(result["classification"])
+                if isinstance(result.get("review"), dict):
+                    job["review"] = dict(result["review"])
                 for flag in ("noReceptors", "noDepth", "incomplete", "timedOut", "partial"):
                     if result.get(flag):
                         job[flag] = True
@@ -528,6 +536,12 @@ class _Handler(SimpleHTTPRequestHandler):
             self._reply(lambda: classify_receptors.read_receptors(
                 classify_receptors.gpkg_path((parse_qs(parsed.query).get("gpkg") or [""])[0])))
             return
+        if parsed.path == "/api/review/structures":
+            # Structure Review: the wet structures of an ndhazard:classify result to review, worst first, with the
+            # decisions already saved in Structure_Review_Decisions.csv.
+            self._reply(lambda: structure_review.review_list(
+                structure_review.structures_gpkg((parse_qs(parsed.query).get("gpkg") or [""])[0])))
+            return
         if parsed.path == "/api/handoff/autofill":
             # Paths for the hand-off form: the chosen DEM, the imported run's rasters found by name, a rail lookup CSV.
             q = parse_qs(parsed.query)
@@ -568,6 +582,7 @@ class _Handler(SimpleHTTPRequestHandler):
             "/api/pmp": "pmp",
             "/api/finder": "finder",
             "/api/check": "check",
+            "/api/review": "review",
         }
         kind = kinds.get(parsed.path)
         if not self._api_allowed():
@@ -643,11 +658,12 @@ class _Handler(SimpleHTTPRequestHandler):
             return
         # Classify: the downstream receptor layers the desk built (classify-receptors.ts); receptors.py validates them.
         # Screen: the same payload when the desk sends one (else the record's mapped seeds), structures only.
-        receptors = (payload.get("receptors") if kind in ("classify", "screen")
+        receptors = (payload.get("receptors") if kind in ("classify", "screen", "review")
                      and isinstance(payload.get("receptors"), dict) else None)
         # The page's desk profile (Settings, or ?profile=nd): "nd" hands off to the DWR DamSafety plugins (profile.py).
         profile = desk_profile.normalize(payload.get("profile"))
-        body = json.dumps(start_job(kind, dam, analysis, work, model, files, source, timeout, receptors, profile))
+        review = payload.get("review") if kind == "review" and isinstance(payload.get("review"), dict) else None
+        body = json.dumps(start_job(kind, dam, analysis, work, model, files, source, timeout, receptors, profile, review))
         self._send(200, body.encode(), "application/json")
 
     def _json_body(self, limit: int) -> dict | None:
