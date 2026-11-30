@@ -13,9 +13,11 @@
  * The NID state download is made by the desktop server (Python), not by the page, so the NID host is not here.
  */
 
-/** Basemap and hillshade tiles: shown as images, and fetched (CORS) when a map view is exported to PNG / PDF. */
+/** Basemap, reference-overlay and hillshade tiles: shown as images, and fetched (CORS) when a map view is exported to
+ *  PNG / PDF. server.arcgisonline.com serves the high-res Esri aerial and the roads/railroads overlay (basemap.ts). */
 export const TILE_HOSTS = [
   "https://basemap.nationalmap.gov",
+  "https://server.arcgisonline.com",
   "https://tile.openstreetmap.org",
 ] as const;
 
@@ -29,7 +31,7 @@ export const DATA_HOSTS = [
 ] as const;
 
 /** Hosts that only appear in attribution links or credit text (an <a href>, which a CSP does not restrict). */
-export const LINK_ONLY_HOSTS = ["https://www.usgs.gov", "https://www.openstreetmap.org"] as const;
+export const LINK_ONLY_HOSTS = ["https://www.usgs.gov", "https://www.openstreetmap.org", "https://www.esri.com"] as const;
 
 /** Read by the desktop server (Python), never by the page: the NID state download (nid-state.ts, /api/nid/state). */
 export const SERVER_ONLY_HOSTS = ["https://nid.sec.usace.army.mil"] as const;
