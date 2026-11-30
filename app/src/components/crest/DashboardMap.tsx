@@ -4,7 +4,7 @@ import L from "leaflet";
 import { extentLine, openEdgeLine } from "./extent-layer";
 import { layerKey, mountFloodLayer } from "./flood-layer";
 import "leaflet/dist/leaflet.css";
-import { basemaps } from "@/lib/crest/basemap";
+import { basemaps, referenceOverlays } from "@/lib/crest/basemap";
 import { HILLSHADE_URL } from "@/lib/crest/dashboard";
 import type { FloodStrip } from "@/lib/crest/floodstrip";
 import { ND_CENTER } from "@/lib/crest/mapview";
@@ -13,6 +13,7 @@ import { escHtml } from "@/lib/crest/esc-html";
 import { useReceptorFocus } from "@/lib/crest/receptor-focus";
 
 const LAYERS = basemaps(import.meta.env);
+const OVERLAYS = referenceOverlays(import.meta.env);
 const PANE = "crest-dash";
 
 export type DashPoint = {
@@ -33,6 +34,12 @@ type Props = {
   arrival: { id: string; lon: number; lat: number; text: string }[];
   hillshade: boolean;
   overlays: Overlay[];
+  /**
+   * An inundation outline to draw as a line only (the flood extent around the depth bands), no fill, so it reads over
+   * the aerial. The Structure Review map passes the dam's terrain outline; the Dashboard uses `depth` instead, which
+   * draws the filled bands with the same line.
+   */
+  outline?: FloodStrip | null;
   fit: Bounds | null;
   /** The basemap shown first (basemap.ts id); the first one when absent. The Structure Review map opens on imagery. */
   base?: string;
@@ -141,7 +148,7 @@ function DepthLayer({ depth }: { depth: FloodStrip | null }) {
   return null;
 }
 
-export function DashboardMap({ depth, points, classify = [], arrival, hillshade, overlays, fit, base, focusZoom }: Props) {
+export function DashboardMap({ depth, points, classify = [], arrival, hillshade, overlays, outline, fit, base, focusZoom }: Props) {
   const first = base && LAYERS.some((b) => b.id === base) ? base : LAYERS[0].id;
   return (
     <MapContainer center={ND_CENTER} zoom={12} className="dash-leaflet" scrollWheelZoom preferCanvas>
@@ -150,6 +157,11 @@ export function DashboardMap({ depth, points, classify = [], arrival, hillshade,
           <LayersControl.BaseLayer key={b.id} name={b.name} checked={b.id === first}>
             <TileLayer url={b.url} attribution={b.attribution} maxZoom={b.maxZoom} maxNativeZoom={b.maxNativeZoom} />
           </LayersControl.BaseLayer>
+        ))}
+        {OVERLAYS.map((o) => (
+          <LayersControl.Overlay key={o.id} name={o.name} checked>
+            <TileLayer url={o.url} attribution={o.attribution} maxZoom={o.maxZoom} maxNativeZoom={o.maxNativeZoom} zIndex={250} />
+          </LayersControl.Overlay>
         ))}
       </LayersControl>
       {hillshade ? (
@@ -177,6 +189,18 @@ export function DashboardMap({ depth, points, classify = [], arrival, hillshade,
         }}
       />
       <DepthLayer depth={depth} />
+      <Group
+        deps={[outline]}
+        build={(pane) => {
+          if (!outline) return null;
+          const g = L.featureGroup();
+          const edge = extentLine(outline, pane);
+          if (edge) g.addLayer(edge);
+          const open = openEdgeLine(outline, pane);
+          if (open) g.addLayer(open);
+          return g.getLayers().length ? g : null;
+        }}
+      />
       <Group
         deps={[classify]}
         build={() => {
