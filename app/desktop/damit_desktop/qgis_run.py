@@ -2154,6 +2154,7 @@ def _run_classify_nd(dam: dict, folder: Path, cfg: HandoffConfig, log, base: dic
             "outputFolder": results.get("OUTPUT_FOLDER"),
             "mode": "nd",
             "source": alg,
+            "depthRaster": depth,
             # ndhazard:classify gathers every layer itself (NSI, ND 911 points, roads, rail); a layer it could not get
             # is in its own summary. The desk sends it no receptor layer, so none is "not checked" here.
             "complete": True,
@@ -2443,6 +2444,9 @@ def run_classify(
         **({"VELOCITY": _raster(str(folder / "Velocity (Max).tif"))} if from_folder and not _raster(dam.get("velocityRaster")) else {}),
         **{key: written["layers"].get(key) for key in RECEPTOR_LAYERS},
         "DOMAIN": written["domain"],
+        # The desk's Structure Review writes habitable_review.json in the dam folder (structure_review_us); classify
+        # otherwise only looks beside the depth raster, which may be a model folder elsewhere.
+        "HABITABLE_REVIEW": str(folder / "habitable_review.json") if (folder / "habitable_review.json").is_file() else None,
         "DAM_JSON": str(record),
         "DAM_NAME": dam.get("name") or None,
         # DamIT Hazard 0.1.2: trains per day for rail layers without the field (NARN); no default, user-given only
@@ -2474,6 +2478,7 @@ def run_classify(
             "report": results.get("REPORT"),
             "gpkg": results.get("GPKG"),
             "source": alg,
+            "depthRaster": depth,
             "layers": written["counts"],
             "skipped": len(written["skipped"]),
             "mode": choice["mode"],

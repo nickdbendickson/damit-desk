@@ -27,6 +27,8 @@ sys.path.insert(0, str(DESKTOP))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from damit_desktop import structure_review as sr  # noqa: E402
+from damit_desktop import structure_review_us as sru  # noqa: E402
+from test_absaraka_ux import gp_point  # noqa: E402
 from damit_desktop.browser_io import BrowserIOError  # noqa: E402
 from damit_desktop.profile import profile_scope  # noqa: E402
 from test_nd_profile import ANALYSIS, DAM, Base, _xy, nd_polygon  # noqa: E402
@@ -260,6 +262,76 @@ class Tests(Base):
         self.assertFalse(res["ok"])
         self.assertEqual(self.runs(), [])
 
+    def flag(self, sql: str, *args):
+        """Add Hazard's review columns (Type_Conflict, Lifeline, Near_Threshold, Zone_On_Velocity) and set some."""
+        con = sqlite3.connect(self.gpkg)
+        have = {r[1] for r in con.execute('pragma table_info("Habitable_Structures")')}
+        for c in ("Type_Conflict", "Lifeline", "Near_Threshold", "Zone_On_Velocity"):
+            if c not in have:
+                con.execute(f'alter table "Habitable_Structures" add column {c} text')
+        con.execute(sql, args)
+        con.commit()
+        con.close()
+
+    def test_hazards_reasons_are_listed_and_flag_a_911_point(self):
+        self.flag("update Habitable_Structures set Type_Conflict = 'Yes', Near_Threshold = 'ACER high', "
+                  "Notes = 'ACER type from the footprint shape (possible single-wide manufactured home) - verify' "
+                  "where Struct_ID = 1")
+        self.flag("update Habitable_Structures set Notes = ? where Struct_ID = 3",
+                  "911 point with no building: no building outline within 300 ft")
+        got = sr.review_list(sr.structures_gpkg(str(self.gpkg)))
+        rows = {r["id"]: r for r in got["rows"]}
+        self.assertEqual(rows[1]["reasons"], ["unverified", "judgment", "near", "conflict", "mobile"])
+        self.assertEqual(rows[2]["reasons"], ["legacy"])
+        # a 911 point is habitable by itself, but Hazard's own flag puts it on the list
+        self.assertEqual((rows[3]["group"], rows[3]["reasons"]), (3, ["lone911"]))
+        self.assertEqual(got["reasonText"]["lone911"], "911 point with no building")
+        self.assertEqual(got["profile"], "nd")
+
+    def test_saved_in_qgis_or_desk_and_decisions_that_match_nothing(self):
+        at = self.listed()[2]["at"]
+        (self.dam_dir / "outputs" / sr.REVIEW_FILE).write_text(
+            "\ufeffLon,Lat,X,Y,CRS,Struct_ID,Category,ACER_Type,Persons,Note,Reviewer,Date,Sources,Saved_By\n"
+            f"{at[0]:.7f},{at[1]:.7f},,,EPSG:5070,2,Dwelling,Mobile home,2,trailer,N,2026-11-30,NSI,DamIT Desk\n"
+            "-97.3000000,46.9000000,,,EPSG:5070,40,Dwelling,House on foundation,,,Q,2026-11-29,NSI,\n"
+            "-97.3100000,46.9100000,,,EPSG:5070,41,Not habitable,,,barn,Q,2026-11-29,NSI,\n",
+            encoding="utf-8")
+        got = sr.review_list(sr.structures_gpkg(str(self.gpkg)))
+        rows = {r["id"]: r for r in got["rows"]}
+        self.assertEqual(rows[2]["decision"]["savedBy"], "desk")
+        orphans = {o["structId"]: o for o in got["orphans"]}
+        self.assertEqual(set(orphans), {"40", "41"})
+        self.assertFalse(orphans["40"]["expected"])
+        self.assertTrue(orphans["41"]["expected"], "Hazard leaves not-habitable structures out of its layer")
+        self.assertEqual(orphans["40"]["decision"]["savedBy"], "qgis")
+        self.assertEqual(orphans["40"]["at"], [-97.3, 46.9])
+
+    def test_an_orphan_is_removed_by_its_place(self):
+        at = [-97.3, 46.9]
+        got = sr.clean_decisions([{"id": None, "at": at, "clear": True, "orphan": True}])
+        self.assertEqual(got, [{"id": None, "at": at, "clear": True, "orphan": True}])
+        with self.assertRaises(BrowserIOError):
+            sr.clean_decisions([{"id": None, "at": at, "orphan": True, "habitable": "no"}])
+        self.assertIn("store.remove_decision({\"geom\": QgsGeometry.fromPointXY(p)", sr.SCRIPT)
+        self.assertIn('row["Saved_By"] = "DamIT Desk"', sr.SCRIPT)
+
+    def test_depth_raster_for_the_map(self):
+        gpkg = sr.structures_gpkg(str(self.gpkg))
+        self.assertIsNone(sr.depth_raster(gpkg))
+        typed = self.root / "run" / "Depth.tif"
+        typed.parent.mkdir()
+        typed.write_bytes(b"x")
+        self.assertEqual(sr.depth_raster(gpkg, str(typed)), typed.resolve())
+        self.assertIsNone(sr.depth_raster(gpkg, str(self.gpkg)), "only raster files")
+        snap = self.dam_dir / "outputs" / "QA" / "Last_Run_Snapshot.json"
+        snap.write_text(json.dumps({"rasters": {"sunny": str(typed)}}), encoding="utf-8")
+        self.assertEqual(sr.depth_raster(gpkg), typed.resolve(), "Hazard's snapshot names the run's depth")
+        own = self.dam_dir / "Depth (Max).tif"
+        own.write_bytes(b"x")
+        self.assertEqual(sr.depth_raster(gpkg, str(typed)), own.resolve())
+        with self.assertRaises(BrowserIOError):
+            sr.depth_window(gpkg, {"bbox": ["-97.36,46.95,-97.35,46.96"], "w": ["600"], "h": ["10"]})
+
     def test_api_lists_the_structures(self):
         from damit_desktop import __main__ as app
 
@@ -271,6 +343,128 @@ class Tests(Base):
         self.assertEqual(sent["body"]["rows"][0]["id"], 1)
         app._Handler._reply(handler, lambda: sr.review_list(sr.structures_gpkg("/etc/Habitable_Structures.gpkg")))
         self.assertEqual(sent["code"], 400)
+
+
+US_COLS = ("rid text, src_fid integer, kind text, type text, class integer, label text, adv_class integer, "
+           "depth_ft real, vel_fps real, occtype text, suggested_type text, struct_key text, is_911 integer, "
+           "reviewed_habitable integer, habitable_status text, habitable_basis text, occupancy text, vintage text, "
+           "needs_review text, geom POINT")
+US_ROWS = [
+    # unverified with a class hit -> group 1
+    ("structures:0", 0, "structure", "residential", 3, "High", -1, 4.0, 3.0, "RES1", "", "fd_id:551", 0, None,
+     "unverified", "unreviewed_not_911", "", "", "", gp_point(-97.10, 46.70)),
+    # 911 point, flagged: no footprint -> group 2
+    ("structures:1", 1, "structure", "residential", 2, "Medium", -1, 1.2, 0.4, "", "", "nguid:abc", 1, None, "yes",
+     "911_address", "", "", "address_no_footprint", gp_point(-97.11, 46.71)),
+    # unverified, no hit but a flag -> group 1
+    ("structures:2", 2, "structure", "mobile_home", -1, "No hit", -1, 0.5, 0.1, "RES2", "mobile_home", "fd_id:553", 0,
+     None, "unverified", "unreviewed_not_911", "", "", "occupancy_unrecorded", gp_point(-97.12, 46.72)),
+    # reviewed -> group 4
+    ("structures:3", 3, "structure", "residential", -1, "No hit", -1, 0.4, 0.1, "RES1", "", "fd_id:554", 0, 0, "no",
+     "reviewed_not_habitable", "vacant", "", "", gp_point(-97.13, 46.73)),
+    # 911, no flag: not listed; dry: not listed
+    ("structures:4", 4, "structure", "residential", 2, "Medium", -1, 2.0, 0.4, "", "", "nguid:def", 1, None, "yes",
+     "911_address", "", "", "", gp_point(-97.14, 46.74)),
+    ("structures:5", 5, "structure", "residential", -1, "No hit", -1, 0.0, 0.0, "RES1", "", "fd_id:556", 0, None,
+     "unverified", "unreviewed_not_911", "", "", "", gp_point(-97.15, 46.75)),
+]
+
+FAKE_QGIS_US = r"""#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+Path(os.environ["CALLS"]).open("a").write(" ".join(args) + "\n")
+if args[:1] == ["run"] and args[1].endswith(".py"):
+    kv = dict(a.split("=", 1) for a in args[args.index("--") + 1:])
+    Path(os.environ["SCRIPT_COPY"]).write_text(Path(args[1]).read_text())
+    items = json.loads(Path(kv["DECISIONS"]).read_text())
+    Path(os.environ["DECISIONS_COPY"]).write_text(json.dumps({"items": items, "reviewer": kv["REVIEWER"],
+                                                              "file": kv["REVIEW_FILE"]}))
+    print("WRITTEN:\t%d" % sum(1 for i in items if not i.get("clear")))
+    print("CLEARED:\t%d" % sum(1 for i in items if i.get("clear")))
+    print("SKIPPED:\t")
+sys.exit(0)
+"""
+
+
+class UsTests(Base):
+    """DamIT profile: damit:classify's damit_hazard_receptors.gpkg and DamIT Hazard's habitable_review.json."""
+
+    def setUp(self):
+        super().setUp()
+        from fakeproc import write_exe
+
+        self.qgis = write_exe(self.root / "qgis_process_us", FAKE_QGIS_US)
+        self.work = self.root / "work"
+        self.dam_dir = self.work / "dams" / "IA00001"
+        out = self.dam_dir / "classify"
+        out.mkdir(parents=True)
+        self.gpkg = out / sru.GPKG
+        con = sqlite3.connect(self.gpkg)
+        con.execute("create table gpkg_contents (table_name text)")
+        con.execute("insert into gpkg_contents values ('structures')")
+        con.execute(f"create table structures ({US_COLS})")
+        con.executemany(f"insert into structures values ({','.join('?' * 20)})", US_ROWS)
+        con.commit()
+        con.close()
+        (out / "damit_hazard_report.json").write_text(json.dumps({"suggested_label": "High"}))
+        self.copy = self.root / "decisions_copy.json"
+        self.script = self.root / "script_copy.py"
+        self.env2 = mock.patch.dict(os.environ, {"QGIS_PROCESS": str(self.qgis), "DAMIT_WORK": str(self.work),
+                                                 "DECISIONS_COPY": str(self.copy), "SCRIPT_COPY": str(self.script)})
+        self.env2.start()
+
+    def tearDown(self):
+        self.env2.stop()
+        super().tearDown()
+
+    def test_list_groups_reasons_and_saved_review(self):
+        (self.dam_dir / sru.REVIEW_FILE).write_text(json.dumps({"schema": sru.SCHEMA, "reviews": {
+            "fd_id:554": {"reviewed_habitable": False, "decided_by": "N", "decided_on": "2026-11-30", "note": "pad gone",
+                          "occupancy": "vacant"},
+            "fd_id:999": {"reviewed_habitable": True, "decided_by": "Q", "decided_on": "2026-11-01"}}}))
+        got = sr.review_list(sr.structures_gpkg(str(self.gpkg)))
+        self.assertEqual(got["profile"], "us")
+        # unverified with a hit or a flag first (the deeper first), then the flagged 911 point, then the reviewed one
+        self.assertEqual([r["id"] for r in got["rows"]], ["fd_id:551", "fd_id:553", "nguid:abc", "fd_id:554"])
+        self.assertEqual([r["group"] for r in got["rows"]], [1, 1, 2, 4])
+        rows = {r["id"]: r for r in got["rows"]}
+        self.assertEqual(rows["fd_id:551"]["reasons"], ["unverified", "hit"])
+        self.assertEqual(rows["nguid:abc"]["reasons"], ["address_no_footprint"])
+        self.assertEqual(rows["fd_id:553"]["reasons"], ["unverified", "occupancy_unrecorded"])
+        self.assertEqual((rows["fd_id:551"]["sources"], rows["nguid:abc"]["sources"]), (["NSI"], ["911"]))
+        self.assertEqual(rows["fd_id:554"]["decision"]["occupancy"], "vacant")
+        self.assertEqual(rows["fd_id:554"]["decision"]["habitable"], "no")
+        self.assertEqual([o["key"] for o in got["orphans"]], ["fd_id:999"])
+        self.assertEqual(got["summary"]["nd"], "High")
+        self.assertEqual((got["wet"], got["unverified"]), (5, 2))
+        self.assertTrue(got["decisionsFile"].endswith(os.path.join("IA00001", "habitable_review.json")))
+
+    def test_decisions_are_checked(self):
+        got = sru.clean_decisions([{"id": "fd_id:551", "habitable": "yes", "occupancy": "overnight", "note": " a  b "},
+                                   {"id": "fd_id:553", "habitable": "no", "occupancy": "vacant"},
+                                   {"id": "fd_id:999", "clear": True}])
+        self.assertEqual(got[0], {"id": "fd_id:551", "habitable": True, "occupancy": "overnight", "note": "a b",
+                                  "vintage": ""})
+        self.assertFalse(got[1]["habitable"])
+        self.assertEqual(got[2], {"id": "fd_id:999", "clear": True})
+        for bad in ([], [{"id": 1, "habitable": "no"}], [{"id": "k", "habitable": "maybe"}],
+                    [{"id": "k", "habitable": "yes", "occupancy": "vacant"}],
+                    [{"id": "k", "habitable": "no", "occupancy": "castle"}]):
+            with self.assertRaises(BrowserIOError, msg=bad):
+                sru.clean_decisions(bad)
+
+    def test_write_hands_the_decisions_to_damit_hazards_sign_off(self):
+        got = sru.write_decisions(self.gpkg, sru.clean_decisions([{"id": "fd_id:551", "habitable": "no"}]), "N",
+                                  self.log)
+        self.assertTrue(got["ok"], self.lines)
+        self.assertEqual(got["written"], 1)
+        sent = json.loads(self.copy.read_text())
+        self.assertEqual(sent["file"], str(self.dam_dir / "habitable_review.json"))
+        script = self.script.read_text()
+        self.assertIn("from damit_hazard.engine import habitable_review as HR", script)
+        self.assertIn("HR.sign_off(", script)
+        self.assertNotIn("json.dump(", script)
 
 
 @unittest.skipUnless(os.environ.get("DAMIT_TEST_REAL_QGIS") == "1" and shutil.which("qgis_process"),
@@ -332,7 +526,22 @@ class V(QgsProcessingAlgorithm):
                 self.assertTrue(got["ok"], got)
                 self.assertEqual((got["written"], got["skipped"]), (3, ["99"]))
                 header = (dam_dir / "outputs" / sr.REVIEW_FILE).read_text(encoding="utf-8-sig").splitlines()[0]
-                self.assertEqual(header, "Lon,Lat,X,Y,CRS,Struct_ID,Category,ACER_Type,Persons,Note,Reviewer,Date,Sources")
+                self.assertEqual(header, "Lon,Lat,X,Y,CRS,Struct_ID,Category,ACER_Type,Persons,Note,Reviewer,Date,Sources,"
+                                         "Saved_By")
+                listed = sr.review_list(sr.structures_gpkg(str(gpkg)))
+                self.assertEqual({r["decision"]["savedBy"] for r in listed["rows"] if r["decision"]}, {"desk"})
+                self.assertEqual(listed["orphans"], [], "every saved decision is on a structure")
+                # a decision QGIS saved for a structure that is gone: listed, and removed by its place
+                path = dam_dir / "outputs" / sr.REVIEW_FILE
+                path.write_text(path.read_text(encoding="utf-8-sig") +
+                                "-97.3000000,46.9000000,,,EPSG:5070,40,Dwelling,House on foundation,,,Q,2026-11-29,NSI,\n",
+                                encoding="utf-8-sig")
+                orphan = sr.review_list(sr.structures_gpkg(str(gpkg)))["orphans"]
+                self.assertEqual([o["structId"] for o in orphan], ["40"])
+                gone = sr.write_decisions(gpkg, sr.clean_decisions([{"id": None, "at": orphan[0]["at"], "clear": True,
+                                                                     "orphan": True}]), "N. Engineer", lambda *_: None)
+                self.assertEqual(gone["cleared"], 1, gone)
+                self.assertNotIn(",40,", path.read_text(encoding="utf-8-sig"))
                 script = tmp / "verify.py"
                 script.write_text(self.VERIFY, encoding="utf-8")
                 out = subprocess.run(["qgis_process", "run", str(script), "--", f"GPKG={gpkg}"], capture_output=True,
@@ -343,6 +552,40 @@ class V(QgsProcessingAlgorithm):
         finally:
             shutil.rmtree(tmp)
 
+
+
+@unittest.skipUnless(os.environ.get("DAMIT_TEST_REAL_QGIS") == "1" and shutil.which("qgis_process"),
+                     "real QGIS with DamIT Hazard: set DAMIT_TEST_REAL_QGIS=1")
+class RealDamitHazardTests(unittest.TestCase):
+    """DamIT Hazard's own habitable_review.sign_off writes habitable_review.json for the desk (cloud check
+    2026-11-30: QGIS 3.34, damit_hazard from damit main linked into the default profile)."""
+
+    def test_sign_off_writes_the_review_file(self):
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            gpkg = tmp / "dams" / "IA00001" / "classify" / sru.GPKG
+            gpkg.parent.mkdir(parents=True)
+            gpkg.write_bytes(b"")
+            with mock.patch.dict(os.environ, {"DAMIT_WORK": str(tmp), "QT_QPA_PLATFORM": "offscreen",
+                                              "QGIS_PROCESS": shutil.which("qgis_process")}):
+                got = sru.write_decisions(gpkg, sru.clean_decisions([
+                    {"id": "fd_id:551", "habitable": "yes", "occupancy": "overnight", "note": "lit at night"},
+                    {"id": "fd_id:553", "habitable": "no", "occupancy": "vacant"},
+                ]), "N. Engineer", lambda *_: None)
+                self.assertTrue(got["ok"], got)
+                self.assertEqual(got["written"], 2)
+                again = sru.write_decisions(gpkg, sru.clean_decisions([{"id": "fd_id:553", "clear": True}]),
+                                            "N. Engineer", lambda *_: None)
+                self.assertEqual(again["cleared"], 1, again)
+            reviews, problem = sru.read_reviews(sru.review_path(gpkg))
+            self.assertIsNone(problem)
+            self.assertEqual(set(reviews), {"fd_id:551"})
+            self.assertEqual((reviews["fd_id:551"]["reviewed_habitable"], reviews["fd_id:551"]["occupancy"],
+                              reviews["fd_id:551"]["decided_by"]), (True, "overnight", "N. Engineer"))
+            data = json.loads(sru.review_path(gpkg).read_text(encoding="utf-8"))
+            self.assertEqual(len(data["history"]), 3, "every change is in DamIT Hazard's history")
+        finally:
+            shutil.rmtree(tmp)
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,8 +13,8 @@ DamSafety Hazard classify run found, made in the desk and saved where Hazard kee
 - Save and re-run (run_review): the class, LIJ and structure counts before (outputs/QA/Last_Run_Snapshot.json, which
   every Hazard classify run writes), the decisions written, Classify again, and the same figures after.
 
-DamIT Hazard (the US profile) does not read this file: it keeps habitable_review.json (damit:reviewhabitable), so the
-screen is offered for the ND profile only.
+DamIT Hazard (the US profile) does not read this file: it keeps habitable_review.json (damit:reviewhabitable). Its
+list and writer are structure_review_us; run_review picks by the GeoPackage's name.
 """
 
 from __future__ import annotations
@@ -60,9 +60,45 @@ SOURCES_911 = ("nd911", "nd_911", "911", "e911", "ng911", "address_point_911", "
 GROUP_TEXT = {
     1: "Unverified, in a high-danger or judgment zone",
     2: "Habitable by the existing rule only (not a 911 point, not reviewed)",
-    3: "Unverified",
+    3: "Unverified, or flagged by Hazard for a look",
     4: "Already reviewed",
 }
+#: Hazard's own reasons to look at a structure (review.review_reasons, as portfolio.open_review_from_csv reads them
+#: back from the layer's columns and Notes), in the screen's words. Code -> label.
+REASONS = {
+    "unverified": "Habitability unverified",
+    "legacy": "Habitable by the existing rule only",
+    "judgment": "ACER judgment zone",
+    "near": "Near a zone boundary",
+    "velocity": "Zone set by velocity",
+    "conflict": "Sources disagree (house / mobile home)",
+    "mobile": "Mobile home by shape or park lot",
+    "lone911": "911 point with no building",
+    "outbuilding": "Probably an outbuilding",
+    "siteAddress": "ND site address, sources say otherwise",
+    "moved": "Point moved onto an outline",
+    "lifeline": "Possible lifeline facility",
+    "noOccupancy": "Occupied, no occupancy data",
+    "evalFailed": "Evaluation failed",
+}
+#: Hazard Notes texts (structures.NOTE_* / site notes) -> reason code, matched lower case.
+NOTE_REASONS = (
+    ("evaluation failed", "evalFailed"),
+    ("footprint shape (possible single-wide", "mobile"),
+    ("mobile-home park / lot address", "mobile"),
+    ("mobile-home evidence on a building", "mobile"),
+    ("911 point with no building", "lone911"),
+    ("911 address point with no building", "lone911"),
+    ("probably an outbuilding", "outbuilding"),
+    ("outbuilding:", "outbuilding"),
+    ("nd site address", "siteAddress"),
+    ("moved onto this outline", "moved"),
+    ("occupied building without occupancy data", "noOccupancy"),
+)
+#: The Saved_By column the desk adds to a row it writes (ReviewStore.save keeps extra columns; a row saved again in
+#: QGIS's Review tab is a new row without it, so blank = saved in QGIS).
+SAVED_BY = "Saved_By"
+SAVED_BY_DESK = "DamIT Desk"
 MAX_DECISIONS = 2000
 MAX_NOTE = 240
 
@@ -83,9 +119,15 @@ def outputs_of(gpkg: Path) -> Path:
 def structures_gpkg(requested: str) -> Path:
     """The ND structures layer asked for, only inside an allowed work folder (classify_receptors.gpkg_path)."""
     path = cr.gpkg_path(requested)
-    if path.name != STRUCTURES_GPKG:
-        raise ReviewError(f"the structure review reads {STRUCTURES_GPKG} (ndhazard:classify), not {path.name}")
+    if path.name not in (STRUCTURES_GPKG, cr.GPKG_NAME):
+        raise ReviewError(f"the structure review reads {STRUCTURES_GPKG} (ndhazard:classify) or {cr.GPKG_NAME} "
+                          f"(damit:classify), not {path.name}")
     return path
+
+
+def is_us(gpkg: Path) -> bool:
+    """damit:classify's GeoPackage (US profile): its review is DamIT Hazard's habitable_review.json."""
+    return gpkg.name == cr.GPKG_NAME
 
 
 def sources_of(text: str) -> list[str]:
@@ -115,7 +157,32 @@ def _zone(r: dict) -> str:
     return "HIGH" if out.startswith("probable") else "JUDGMENT" if out.startswith("judgment") else ""
 
 
-def group_of(r: dict) -> int | None:
+def reasons_of(r: dict) -> list[str]:
+    """Hazard's reasons to look at one wet structure (REASONS codes), from the layer's columns and Notes."""
+    out: list[str] = []
+    hab = _text(r.get("Habitable")).lower()
+    if hab == "unverified":
+        out.append("unverified")
+    elif hab == "yes" and not is_911(r.get("Sources")):
+        out.append("legacy")
+    if _text(r.get("ND_Outcome")).lower().startswith("judgment") or _zone(r) == "JUDGMENT":
+        out.append("judgment")
+    if _text(r.get("Near_Threshold")):
+        out.append("near")
+    if _text(r.get("Zone_On_Velocity")).lower() == "yes":
+        out.append("velocity")
+    if _text(r.get("Type_Conflict")).lower() == "yes":
+        out.append("conflict")
+    if _text(r.get("Lifeline")).lower() == "yes":
+        out.append("lifeline")
+    notes = _text(r.get("Notes")).lower()
+    for text, code in NOTE_REASONS:
+        if text in notes and code not in out:
+            out.append(code)
+    return out
+
+
+def group_of(r: dict, reasons: list[str] | None = None) -> int | None:
     """The review group of one wet structure (GROUP_TEXT), or None when it needs no look."""
     hab = _text(r.get("Habitable")).lower()
     reviewed = bool(_text(r.get("Reviewed")))
@@ -125,7 +192,8 @@ def group_of(r: dict) -> int | None:
         return 1 if _zone(r) in ("HIGH", "JUDGMENT") else 3
     if hab == "yes" and not is_911(r.get("Sources")):
         return 2
-    return None
+    flagged = [c for c in (reasons if reasons is not None else reasons_of(r)) if c not in ("unverified", "legacy")]
+    return 3 if flagged else None
 
 
 def _center(blob, epsg) -> tuple[list[float] | None, list[float] | None]:
@@ -192,17 +260,50 @@ def _decision_of(row: dict) -> dict:
     except ValueError:
         persons = None
     return {"habitable": habitable, "kind": kind, "persons": persons, "note": _text(row.get("Note")),
-            "reviewer": _text(row.get("Reviewer")), "date": _text(row.get("Date")), "category": cat, "acerType": typ}
+            "reviewer": _text(row.get("Reviewer")), "date": _text(row.get("Date")), "category": cat, "acerType": typ,
+            "savedBy": "desk" if _text(row.get(SAVED_BY)) == SAVED_BY_DESK else "qgis"}
+
+
+def _inside(at: list[float], bbox: list[float] | None, feet: float) -> bool:
+    """at within `feet` of the box [w, s, e, n] (lon/lat)."""
+    if not bbox:
+        return False
+    lat = math.radians(at[1])
+    dlat = feet / 20_902_231.0 * 180 / math.pi
+    dlon = dlat / max(math.cos(lat), 0.01)
+    return bbox[0] - dlon <= at[0] <= bbox[2] + dlon and bbox[1] - dlat <= at[1] <= bbox[3] + dlat
+
+
+def orphans_of(saved: list[dict], boxes: list[list[float]]) -> list[dict]:
+    """Saved decisions no structure of the layer is at (within MATCH_FT of its outline box). A "Not habitable" one is
+    expected there: Hazard leaves not-habitable structures out of Habitable_Structures.gpkg. Any other one belongs to a
+    structure that is dry now, was moved or is gone, and Classify applies it to nothing."""
+    out = []
+    for i, row in enumerate(saved):
+        if any(_inside(row["_at"], b, MATCH_FT) for b in boxes):
+            continue
+        d = _decision_of(row)
+        sid = _text(row.get("Struct_ID"))
+        out.append({"key": f"{i}:{row['_at'][0]:.7f},{row['_at'][1]:.7f}", "at": row["_at"], "structId": sid,
+                    "decision": d, "expected": d["category"] == CAT_NOT_HABITABLE,
+                    "sources": sources_of(row.get("Sources"))})
+    return out
 
 
 def review_list(gpkg: Path) -> dict:
-    """The structures to review in one ND classify result, worst first, each with its saved decision (if any)."""
+    """The structures to review in one ND classify result, worst first, each with its saved decision (if any).
+    damit:classify's GeoPackage is read by structure_review_us."""
+    if is_us(gpkg):
+        from damit_desktop import structure_review_us
+
+        return structure_review_us.review_list(gpkg)
     try:
         con = sqlite3.connect(f"file:{gpkg.as_posix()}?mode=ro", uri=True)
         try:
             table, epsg, cols = cr._nd_table(con)
             pick = [c for c in ("fid", "Struct_ID", "Sources", "Address", "City", "Occupancy", "Habitable", "ACER_Type",
                                 "ACER_Zone_Label", "Danger_Zone", "ND_Outcome", "Persons", "Max_Depth_ft", "Max_Vel_fps",
+                                "Type_Conflict", "Lifeline", "Near_Threshold", "Zone_On_Velocity",
                                 "Reviewed", "Notes", "geom") if c in cols]
             raw = [dict(zip(pick, v)) for v in con.execute(
                 f'select {", ".join(chr(34) + c + chr(34) for c in pick)} from "{table}"')]
@@ -214,15 +315,21 @@ def review_list(gpkg: Path) -> dict:
     decisions_path = out_dir / REVIEW_FILE
     saved, problem = read_decisions(decisions_path)
     rows: list[dict] = []
+    boxes: list[list[float]] = []
     wet = unverified = 0
     for r in raw:
+        if saved:
+            _c, b = _center(r.get("geom"), epsg)
+            if b:
+                boxes.append(b)
         depth = r.get("Max_Depth_ft")
         if not (isinstance(depth, (int, float)) and depth > 0):
             continue
         wet += 1
         if _text(r.get("Habitable")).lower() == "unverified":
             unverified += 1
-        group = group_of(r)
+        reasons = reasons_of(r)
+        group = group_of(r, reasons)
         if group is None:
             continue
         at, bbox = _center(r.get("geom"), epsg)
@@ -251,6 +358,7 @@ def review_list(gpkg: Path) -> dict:
             "velFps": _num(r.get("Max_Vel_fps")),
             "reviewed": _text(r.get("Reviewed")),
             "notes": _text(r.get("Notes"))[:300],
+            "reasons": reasons,
             "at": at,
             "bbox": bbox,
             "decision": decision,
@@ -258,8 +366,12 @@ def review_list(gpkg: Path) -> dict:
     zone_rank = {"HIGH": 0, "JUDGMENT": 1, "LOW": 2}
     rows.sort(key=lambda x: (x["group"], zone_rank.get(x["zone"], 3), -(x["depthFt"] or 0)))
     return {
+        "profile": "nd",
         "gpkg": str(gpkg),
         "outputs": str(out_dir),
+        "reasonText": REASONS,
+        "groupText": GROUP_TEXT,
+        "orphans": orphans_of(saved, boxes),
         "decisionsFile": str(decisions_path),
         "decisionsSaved": len(saved),
         "decisionsProblem": problem,
@@ -340,14 +452,17 @@ def clean_decisions(items) -> list[dict]:
         if not isinstance(d, dict):
             raise ReviewError(f"decision {i + 1} is not an object")
         sid = d.get("id")
-        if not isinstance(sid, int) or isinstance(sid, bool):
+        orphan = d.get("orphan") is True and d.get("clear") is True
+        if orphan:
+            sid = None
+        elif not isinstance(sid, int) or isinstance(sid, bool):
             raise ReviewError(f"decision {i + 1} has no structure id")
         at = d.get("at")
         if not (isinstance(at, list) and len(at) == 2 and all(isinstance(v, (int, float)) for v in at)
                 and -180 <= at[0] <= 180 and -90 <= at[1] <= 90):
-            raise ReviewError(f"structure {sid} has no location")
+            raise ReviewError(f"structure {sid if sid is not None else i + 1} has no location")
         if d.get("clear") is True:
-            out.append({"id": sid, "at": [float(at[0]), float(at[1])], "clear": True})
+            out.append({"id": sid, "at": [float(at[0]), float(at[1])], "clear": True, **({"orphan": True} if orphan else {})})
             continue
         hab = _text(d.get("habitable")).lower()
         kind = _text(d.get("kind")).lower() if hab == "yes" else ""
@@ -373,7 +488,7 @@ import os
 
 from qgis.core import (QgsProcessingAlgorithm, QgsProcessingParameterFile, QgsProcessingParameterString,
                        QgsProcessingOutputString, QgsProcessingException, QgsVectorLayer, QgsCoordinateReferenceSystem,
-                       QgsCoordinateTransform, QgsPointXY, QgsProject)
+                       QgsCoordinateTransform, QgsGeometry, QgsPointXY, QgsProject)
 
 
 class DeskStructureReview(QgsProcessingAlgorithm):
@@ -427,6 +542,15 @@ class DeskStructureReview(QgsProcessingAlgorithm):
         written = cleared = 0
         skipped = []
         for d in items:
+            if d.get("orphan") and d.get("clear"):
+                # a saved decision no structure of the layer is at: removed by its own place (review.MATCH_FT)
+                p = to_layer.transform(QgsPointXY(d["at"][0], d["at"][1]))
+                n = store.remove_decision({"geom": QgsGeometry.fromPointXY(p), "id": "", "families": set()}, crs, ctx)
+                if n:
+                    cleared += n
+                else:
+                    skipped.append("{:.6f},{:.6f}".format(d["at"][0], d["at"][1]))
+                continue
             f = feats.get(int(d["id"]))
             ok = f is not None and f.hasGeometry()
             if ok:
@@ -446,6 +570,7 @@ class DeskStructureReview(QgsProcessingAlgorithm):
                                      acer_type=d.get("acerType") or None, persons=d.get("persons"),
                                      note=d.get("note") or "", reviewer=who)
             if row is not None:
+                row["Saved_By"] = "DamIT Desk"   # structure_review.SAVED_BY: blank on rows saved in QGIS
                 written += 1
             else:
                 skipped.append(str(d["id"]))
@@ -494,10 +619,12 @@ def run_review(dam: dict, analysis: dict, work, log, files=None, cancel: threadi
     """Save and re-run: the figures before, the decisions written through Hazard, Classify again, the figures after."""
     from damit_desktop import qgis_run as qr
 
+    from damit_desktop import structure_review_us as us
+
     review = review if isinstance(review, dict) else {}
     try:
         gpkg = structures_gpkg(str(review.get("gpkg") or ""))
-        decisions = clean_decisions(review.get("decisions"))
+        decisions = (us.clean_decisions if is_us(gpkg) else clean_decisions)(review.get("decisions"))
     except BrowserIOError as exc:
         log(f"Structure review: {exc}. Nothing was saved.")
         return {"ok": False, "stopped": True}
@@ -506,8 +633,9 @@ def run_review(dam: dict, analysis: dict, work, log, files=None, cancel: threadi
         log("Structure review: type the reviewer's name. Nothing was saved.")
         return {"ok": False, "stopped": True}
     out_dir = outputs_of(gpkg)
-    before = run_summary(out_dir, gpkg)
-    saved = write_decisions(gpkg, decisions, reviewer, log, cancel)
+    summary = (lambda: us.run_summary(gpkg)) if is_us(gpkg) else (lambda: run_summary(out_dir, gpkg))
+    before = summary()
+    saved = (us.write_decisions if is_us(gpkg) else write_decisions)(gpkg, decisions, reviewer, log, cancel)
     if not saved.get("ok"):
         log(f"Structure review: not saved: {saved.get('error')}. Classify was not run again.")
         return {"ok": False, "stopped": True, "cancelled": bool(saved.get("cancelled"))}
@@ -517,7 +645,7 @@ def run_review(dam: dict, analysis: dict, work, log, files=None, cancel: threadi
     log("Running Classify again so the decisions apply…")
     started = time.time()
     res = qr.run_classify(dam, analysis, work, log, files, cancel=cancel, receptors=receptors)
-    after = run_summary(out_dir, gpkg)
+    after = summary()
     fresh = gpkg.is_file() and gpkg.stat().st_mtime >= started - 1
     res = dict(res)
     res["review"] = {"before": before, "after": after, "written": saved["written"], "cleared": saved["cleared"],
@@ -526,3 +654,52 @@ def run_review(dam: dict, analysis: dict, work, log, files=None, cancel: threadi
     if not res.get("ok"):
         log("The decisions are saved; Classify did not finish, so the class shown is the earlier one. Run Classify again.")
     return res
+
+
+#: Raster files the review map's depth layer reads (a model's maximum depth).
+DEPTH_SUFFIXES = (".tif", ".tiff", ".vrt", ".img", ".asc", ".flt")
+#: The review map's depth window: at most this many cells a side (one structure's neighbourhood).
+DEPTH_MAX_SIDE = 512
+
+
+def depth_raster(gpkg: Path, requested: str = "") -> Path | None:
+    """The depth raster of a classify result: the flood model's "Depth (Max).tif" in the dam folder (both profiles put
+    it there), else the one classify read (requested: the desk's hazardResult.depthRaster), else (ND) the one in
+    Hazard's Last_Run_Snapshot.json; only raster files. None when none is there."""
+    folder = gpkg.parents[2] if not is_us(gpkg) else gpkg.parents[1]
+    own = folder / "Depth (Max).tif"
+    if own.is_file():
+        return own.resolve()
+    wanted = [requested] if isinstance(requested, str) else []
+    if not is_us(gpkg):
+        # Hazard's Last_Run_Snapshot.json keeps {scenario: depth raster} of the run
+        try:
+            snap = json.loads(outputs_of(gpkg).joinpath(*SNAPSHOT).read_text(encoding="utf-8"))
+            rasters = snap.get("rasters") if isinstance(snap, dict) else None
+            wanted += [v for v in (rasters or {}).values() if isinstance(v, str)] if isinstance(rasters, dict) else []
+        except (OSError, ValueError):
+            pass
+    for want in wanted:
+        if want.strip() and "\x00" not in want:
+            p = Path(want.strip().split("|")[0]).expanduser()
+            if p.suffix.lower() in DEPTH_SUFFIXES and p.is_file():
+                return p.resolve()
+    return None
+
+
+def depth_window(gpkg: Path, query: dict) -> tuple[bytes, dict]:
+    """(little-endian float32 cells, {"width", "height", "bbox", "file"}) of the depth raster in a lon/lat box, through
+    the same gdalwarp the local DEM uses (localdem.read_window). Values are in the raster's own unit."""
+    from damit_desktop import localdem
+
+    src = depth_raster(gpkg, (query.get("depth") or [""])[0])
+    if src is None:
+        raise ReviewError("no depth raster: the dam folder has no Depth (Max).tif and no depth raster was typed")
+    bbox, width, height, _cell = localdem.parse_request(query)
+    if width > DEPTH_MAX_SIDE or height > DEPTH_MAX_SIDE:
+        raise ReviewError(f"at most {DEPTH_MAX_SIDE} cells a side")
+    try:
+        raw = localdem.read_window(str(src), bbox, width, height, 0.5)
+    except Exception as exc:  # gdalwarp missing or failed
+        raise ReviewError(str(exc)) from exc
+    return raw, {"width": width, "height": height, "bbox": list(bbox), "file": str(src), "nodata": localdem.NODATA}

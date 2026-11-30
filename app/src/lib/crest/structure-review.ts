@@ -1,9 +1,13 @@
 /**
- * Structure Review (North Dakota profile): the wet structures a DamSafety Hazard classify run found that need an
- * engineer's look, the decisions made on them in the desk, and the before / after of Save and re-run. Pure; the
- * component (StructureReview.tsx) fetches, draws and sends. The desk server reads the list from
- * Habitable_Structures.gpkg and writes the decisions through Hazard's own review code into
- * outputs/Structure_Review_Decisions.csv, the file QGIS's Review tab uses (structure_review.py).
+ * Structure Review: the wet structures a classify run found that need an engineer's look, the decisions made on them in
+ * the desk, and the before / after of Save and re-run. Pure; the component (StructureReview.tsx) fetches, draws and
+ * sends.
+ * - North Dakota profile: the desk server reads Habitable_Structures.gpkg and writes the decisions through DamSafety
+ *   Hazard's own review code into outputs/Structure_Review_Decisions.csv, the file QGIS's Review tab uses
+ *   (structure_review.py).
+ * - DamIT profile (US): damit_hazard_receptors.gpkg, and DamIT Hazard's habitable_review.sign_off writes
+ *   habitable_review.json in the dam folder (structure_review_us.py): habitable yes / no with an occupancy, no type or
+ *   persons.
  */
 import { create } from "zustand";
 import type { HazardResult } from "./types.ts";
@@ -12,6 +16,13 @@ export type Habitable = "yes" | "no" | "";
 /** house = house on foundation, mobile = mobile home, other = not a dwelling (people work or gather there). */
 export type Kind = "house" | "mobile" | "other" | "";
 
+export type Profile = "nd" | "us";
+
+/** DamIT Hazard's occupancies (habitable_review.OCCUPANCY_LIVED, then OCCUPANCY_NOT: those make a structure not habitable). */
+export const OCCUPANCY_LIVED = ["overnight", "regular", "daytime", "regular_daytime"] as const;
+export const OCCUPANCY_NOT = ["occasional", "unoccupied", "vacant"] as const;
+export const OCCUPANCIES: readonly string[] = [...OCCUPANCY_LIVED, ...OCCUPANCY_NOT];
+
 export type SavedDecision = {
   habitable: Habitable;
   kind: Kind;
@@ -19,10 +30,19 @@ export type SavedDecision = {
   note: string;
   reviewer: string;
   date: string;
+  /** US: DamIT Hazard's occupancy ("" = not recorded). */
+  occupancy: string;
+  /** ND: where it was saved: "desk" (the desk's Saved_By column) or "qgis" (QGIS's Review tab); null when unknown (US). */
+  savedBy: "desk" | "qgis" | null;
 };
 
+/** A saved decision no structure of the latest classify result is at. expected: a not-habitable one, which Hazard leaves
+ * out of its structures layer (ND). */
+export type Orphan = { key: string; at: [number, number] | null; structId: string; decision: SavedDecision; expected: boolean; sources: string[] };
+
 export type ReviewRow = {
-  id: number;
+  /** ND: Hazard's Struct_ID; US: DamIT Hazard's struct_key (else the receptor id). */
+  id: number | string;
   name: string;
   /** 1 unverified in a high-danger or judgment zone, 2 habitable by the existing rule only, 3 other unverified, 4 reviewed. */
   group: 1 | 2 | 3 | 4;
@@ -40,6 +60,8 @@ export type ReviewRow = {
   velFps: number | null;
   reviewed: string;
   notes: string;
+  /** Hazard's own reasons to look (codes; ReviewList.reasonText has the words). */
+  reasons: string[];
   at: [number, number] | null;
   bbox: [number, number, number, number] | null;
   decision: SavedDecision | null;
@@ -59,6 +81,10 @@ export type RunCounts = {
 export type RunSummary = { nd: string | null; tm11: string | null; lij: number | null; time: string | null; counts: RunCounts };
 
 export type ReviewList = {
+  profile: Profile;
+  reasonText: Record<string, string>;
+  groupText: Record<string, string>;
+  orphans: Orphan[];
   gpkg: string;
   outputs: string;
   decisionsFile: string;
@@ -82,16 +108,20 @@ export type ReviewOutcome = {
   at: string;
 };
 
-/** A decision being made in the desk (not saved yet). clear = remove the saved decision. */
-export type Draft = { habitable: Habitable; kind: Kind; persons: number | null; note: string; clear?: boolean };
+/** A decision being made in the desk (not saved yet). clear = remove the saved decision. occupancy: US only. */
+export type Draft = { habitable: Habitable; kind: Kind; persons: number | null; note: string; occupancy?: string; clear?: boolean };
 
 export const KIND_LABEL: Record<Exclude<Kind, "">, string> = { house: "House", mobile: "Mobile home", other: "Not a dwelling" };
 
-/** The review needs Hazard's structures layer (ndhazard:classify); damit:classify (US profile) keeps its own file. */
+/** The review reads Hazard's structures layer: ndhazard:classify's Habitable_Structures.gpkg or damit:classify's
+ * damit_hazard_receptors.gpkg. */
 export function reviewable(hr: HazardResult | null | undefined): boolean {
   const g = hr?.gpkg ?? "";
-  return /[\\/]Habitable_Structures\.gpkg$/i.test(g) || (hr?.source ?? "").startsWith("ndhazard:");
+  return /[\\/](Habitable_Structures|damit_hazard_receptors)\.gpkg$/i.test(g);
 }
+
+/** The review's profile from the GeoPackage name. */
+export const profileOf = (gpkg: string): Profile => (/damit_hazard_receptors\.gpkg$/i.test(gpkg) ? "us" : "nd");
 
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const str = (v: unknown) => (typeof v === "string" ? v : "");
@@ -131,7 +161,29 @@ function parseSaved(v: unknown): SavedDecision | null {
     note: str(o.note),
     reviewer: str(o.reviewer),
     date: str(o.date),
+    occupancy: OCCUPANCIES.includes(str(o.occupancy)) ? str(o.occupancy) : "",
+    savedBy: o.savedBy === "desk" || o.savedBy === "qgis" ? o.savedBy : null,
   };
+}
+
+const strings = (v: unknown) => (Array.isArray(v) ? (v as unknown[]).filter((s): s is string => typeof s === "string") : []);
+const textMap = (v: unknown): Record<string, string> => {
+  const out: Record<string, string> = {};
+  if (v && typeof v === "object") for (const [k, x] of Object.entries(v as Record<string, unknown>)) if (typeof x === "string") out[k] = x;
+  return out;
+};
+
+function parseOrphans(v: unknown): Orphan[] {
+  if (!Array.isArray(v)) return [];
+  const out: Orphan[] = [];
+  for (const r of v as unknown[]) {
+    if (!r || typeof r !== "object") continue;
+    const x = r as Record<string, unknown>;
+    const decision = parseSaved(x.decision);
+    if (!str(x.key) || !decision) continue;
+    out.push({ key: str(x.key), at: pair(x.at), structId: str(x.structId), decision, expected: x.expected === true, sources: strings(x.sources) });
+  }
+  return out;
 }
 
 /** A checked list from the server's JSON (GET /api/review/structures), or null. */
@@ -143,9 +195,9 @@ export function parseReviewList(raw: unknown): ReviewList | null {
   for (const r of o.rows as unknown[]) {
     if (!r || typeof r !== "object") continue;
     const x = r as Record<string, unknown>;
-    const id = num(x.id);
+    const id = typeof x.id === "string" && x.id.trim() ? x.id : num(x.id);
     const g = num(x.group);
-    if (id == null || !Number.isInteger(id) || g == null || ![1, 2, 3, 4].includes(g)) continue;
+    if (id == null || (typeof id === "number" && !Number.isInteger(id)) || g == null || ![1, 2, 3, 4].includes(g)) continue;
     rows.push({
       id,
       name: str(x.name) || `Structure ${id}`,
@@ -157,19 +209,24 @@ export function parseReviewList(raw: unknown): ReviewList | null {
       dangerZone: str(x.dangerZone),
       outcome: str(x.outcome),
       occupancy: str(x.occupancy),
-      sources: Array.isArray(x.sources) ? (x.sources as unknown[]).filter((s): s is string => typeof s === "string") : [],
+      sources: strings(x.sources),
       is911: x.is911 === true,
       persons: num(x.persons),
       depthFt: num(x.depthFt),
       velFps: num(x.velFps),
       reviewed: str(x.reviewed),
       notes: str(x.notes),
+      reasons: strings(x.reasons),
       at: pair(x.at),
       bbox: box(x.bbox),
       decision: parseSaved(x.decision),
     });
   }
   return {
+    profile: o.profile === "us" ? "us" : "nd",
+    reasonText: textMap(o.reasonText),
+    groupText: textMap(o.groupText),
+    orphans: parseOrphans(o.orphans),
     gpkg: str(o.gpkg),
     outputs: str(o.outputs),
     decisionsFile: str(o.decisionsFile),
@@ -199,17 +256,19 @@ export function parseOutcome(v: unknown): ReviewOutcome | null {
   };
 }
 
-/** A draft that says something to save: a yes with a type, a no, or a clear. */
-export function draftComplete(d: Draft | undefined): boolean {
+/** A draft that says something to save: a yes with a type (ND; US has no type), a no, or a clear. */
+export function draftComplete(d: Draft | undefined, profile: Profile = "nd"): boolean {
   if (!d) return false;
   if (d.clear) return true;
-  return d.habitable === "no" || (d.habitable === "yes" && d.kind !== "");
+  return d.habitable === "no" || (d.habitable === "yes" && (profile === "us" || d.kind !== ""));
 }
 
 /** The draft a row starts from: its saved decision, else blank. */
 export function startDraft(row: ReviewRow): Draft {
   const s = row.decision;
-  return s ? { habitable: s.habitable, kind: s.habitable === "yes" ? s.kind : "", persons: s.persons, note: s.note } : { habitable: "", kind: "", persons: null, note: "" };
+  return s
+    ? { habitable: s.habitable, kind: s.habitable === "yes" ? s.kind : "", persons: s.persons, note: s.note, occupancy: s.occupancy }
+    : { habitable: "", kind: "", persons: null, note: "", occupancy: "" };
 }
 
 /** True when the draft differs from what is saved for the row (only these are sent). */
@@ -217,13 +276,32 @@ export function draftChanged(row: ReviewRow, d: Draft | undefined): boolean {
   if (!d) return false;
   if (d.clear) return row.decision != null;
   const s = startDraft(row);
-  return s.habitable !== d.habitable || s.kind !== d.kind || s.persons !== d.persons || s.note.trim() !== d.note.trim();
+  return (
+    s.habitable !== d.habitable ||
+    s.kind !== d.kind ||
+    s.persons !== d.persons ||
+    s.note.trim() !== d.note.trim() ||
+    (s.occupancy ?? "") !== (d.occupancy ?? "")
+  );
 }
 
-/** Apply one change to a draft: a yes keeps (or defaults) the type; a no drops type and persons. */
-export function setHabitable(d: Draft, hab: Habitable): Draft {
+/** Apply one change to a draft: a yes keeps (or defaults) the type; a no drops type and persons. US: no type, and an
+ * occupancy that disagrees with the new answer is dropped (DamIT Hazard refuses a vacant habitable structure). */
+export function setHabitable(d: Draft, hab: Habitable, profile: Profile = "nd"): Draft {
+  if (profile === "us") {
+    const occ = d.occupancy ?? "";
+    const agrees = !occ || (hab === "yes") === (OCCUPANCY_LIVED as readonly string[]).includes(occ);
+    return { ...d, habitable: hab, kind: "", persons: null, occupancy: agrees ? occ : "", clear: false };
+  }
   if (hab === "no") return { ...d, habitable: "no", kind: "", persons: null, clear: false };
   return { ...d, habitable: hab, kind: hab === "yes" ? d.kind || "house" : d.kind, clear: false };
+}
+
+/** US: an occupancy decides the answer (overnight ... regular_daytime = habitable; occasional, unoccupied, vacant = not). */
+export function setOccupancy(d: Draft, occ: string): Draft {
+  if (!occ) return { ...d, occupancy: "", clear: false };
+  if (!OCCUPANCIES.includes(occ)) return d;
+  return { ...d, occupancy: occ, habitable: (OCCUPANCY_LIVED as readonly string[]).includes(occ) ? "yes" : "no", kind: "", persons: null, clear: false };
 }
 
 export function setKind(d: Draft, kind: Kind): Draft {
@@ -238,25 +316,104 @@ export function parsePersons(text: string): number | null | undefined {
   return Number(t);
 }
 
-/** The body Save and re-run sends: the changed, complete drafts. */
-export function decisionsToSend(rows: ReviewRow[], drafts: Record<number, Draft>) {
-  const out: { id: number; at: [number, number]; habitable?: Habitable; kind?: Kind; persons?: number | null; note?: string; clear?: true }[] = [];
+export type Drafts = Record<string, Draft>;
+
+export type SentDecision = {
+  id: number | string | null;
+  at?: [number, number];
+  habitable?: Habitable;
+  kind?: Kind;
+  persons?: number | null;
+  note?: string;
+  occupancy?: string;
+  clear?: true;
+  orphan?: true;
+};
+
+/** The body Save and re-run sends: the changed, complete drafts, and the orphan decisions marked for removal (ND by
+ * place, US by key). */
+export function decisionsToSend(rows: ReviewRow[], drafts: Drafts, profile: Profile = "nd", orphans: Orphan[] = [], clearOrphans: string[] = []) {
+  const out: SentDecision[] = [];
   for (const r of rows) {
-    const d = drafts[r.id];
-    if (!r.at || !draftComplete(d) || !draftChanged(r, d)) continue;
-    if (d!.clear) out.push({ id: r.id, at: r.at, clear: true });
-    else out.push({ id: r.id, at: r.at, habitable: d!.habitable, kind: d!.habitable === "yes" ? d!.kind : "", persons: d!.habitable === "yes" ? d!.persons : null, note: d!.note.trim() });
+    const d = drafts[String(r.id)];
+    if (!draftComplete(d, profile) || !draftChanged(r, d)) continue;
+    if (profile === "nd" && !r.at) continue;
+    const at = profile === "nd" ? { at: r.at! } : {};
+    if (d!.clear) out.push({ id: r.id, ...at, clear: true });
+    else if (profile === "us") out.push({ id: r.id, habitable: d!.habitable, occupancy: d!.occupancy ?? "", note: d!.note.trim() });
+    else out.push({ id: r.id, ...at, habitable: d!.habitable, kind: d!.habitable === "yes" ? d!.kind : "", persons: d!.habitable === "yes" ? d!.persons : null, note: d!.note.trim() });
+  }
+  for (const o of orphans) {
+    if (!clearOrphans.includes(o.key)) continue;
+    if (profile === "us") out.push({ id: o.key, clear: true });
+    else if (o.at) out.push({ id: null, at: o.at, clear: true, orphan: true });
   }
   return out;
 }
 
 /** The next row after `i` with no saved decision and no complete draft (wraps), or -1. */
-export function nextOpen(rows: ReviewRow[], drafts: Record<number, Draft>, i: number): number {
+export function nextOpen(rows: ReviewRow[], drafts: Drafts, i: number, profile: Profile = "nd"): number {
   for (let k = 1; k <= rows.length; k++) {
     const j = (i + k) % rows.length;
-    if (!rows[j].decision && !draftComplete(drafts[rows[j].id])) return j;
+    if (!rows[j].decision && !draftComplete(drafts[String(rows[j].id)], profile)) return j;
   }
   return -1;
+}
+
+export type SortBy = "worst" | "deepest" | "reasons";
+
+/** The rows shown: those with the reason (all when ""), in the chosen order (the server's order is worst first). */
+export function viewRows(rows: ReviewRow[], reason: string, sort: SortBy): ReviewRow[] {
+  const out = reason ? rows.filter((r) => r.reasons.includes(reason)) : [...rows];
+  if (sort === "deepest") out.sort((a, b) => (b.depthFt ?? -1) - (a.depthFt ?? -1));
+  else if (sort === "reasons") out.sort((a, b) => b.reasons.length - a.reasons.length || a.group - b.group);
+  return out;
+}
+
+/** [code, label, rows with it] for the reason filter, most common first. */
+export function reasonCounts(rows: ReviewRow[], text: Record<string, string>): [string, string, number][] {
+  const n = new Map<string, number>();
+  for (const r of rows) for (const c of r.reasons) n.set(c, (n.get(c) ?? 0) + 1);
+  return [...n.entries()].sort((a, b) => b[1] - a[1]).map(([c, k]) => [c, text[c] ?? c, k]);
+}
+
+const cell = (v: unknown) => {
+  const t = v == null ? "" : String(v);
+  return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+};
+
+/** The reviewed structures as CSV (the saved decisions with what Hazard found, and the last Save and re-run's class
+ * before and after when there is one), for the report folder or a spreadsheet. */
+export function reviewedCsv(list: ReviewList, outcome?: Pick<ReviewOutcome, "before" | "after" | "at"> | null): string {
+  const head = [
+    "structure", "name", "depth_ft", "vel_fps", "zone", "outcome", "sources", "hazard_habitable", "reasons", "decision",
+    list.profile === "us" ? "occupancy" : "persons", "note", "reviewer", "date", "saved_in",
+  ];
+  const lines = [head.join(",")];
+  for (const r of list.rows) {
+    const d = r.decision;
+    if (!d) continue;
+    lines.push(
+      [
+        r.id, r.name, r.depthFt, r.velFps, r.zone, r.outcome, r.sources.join("; "), r.habitable,
+        r.reasons.map((c) => list.reasonText[c] ?? c).join("; "), decisionText(d),
+        list.profile === "us" ? d.occupancy : d.persons, d.note, d.reviewer, d.date,
+        d.savedBy === "desk" ? "DamIT Desk" : d.savedBy === "qgis" ? "QGIS" : "",
+      ].map(cell).join(","),
+    );
+  }
+  for (const o of list.orphans)
+    lines.push(
+      [o.structId || o.key, "(no structure at this place in the latest classify)", "", "", "", "", o.sources.join("; "), "", "",
+        decisionText(o.decision), list.profile === "us" ? o.decision.occupancy : o.decision.persons, o.decision.note,
+        o.decision.reviewer, o.decision.date, o.decision.savedBy === "desk" ? "DamIT Desk" : o.decision.savedBy === "qgis" ? "QGIS" : ""].map(cell).join(","),
+    );
+  if (outcome) {
+    lines.push("");
+    lines.push(["before / after", "", "", "", "", "", "", "", "", "", "", "", "", outcome.at, ""].map(cell).join(","));
+    for (const [label, b, a] of compareRows(outcome)) lines.push([label, b, a].map(cell).join(","));
+  }
+  return lines.join("\r\n") + "\r\n";
 }
 
 export type KeyAction =
@@ -339,25 +496,26 @@ export function keyAction(e: { key: string; ctrlKey?: boolean; metaKey?: boolean
 }
 
 /** A saved or drafted decision in a few words, for the list. */
-export function decisionText(d: Pick<Draft, "habitable" | "kind" | "persons" | "clear"> | null | undefined): string {
+export function decisionText(d: (Pick<Draft, "habitable" | "kind" | "persons" | "clear"> & { occupancy?: string }) | null | undefined): string {
   if (!d) return "";
   if (d.clear) return "remove decision";
-  if (d.habitable === "no") return "not habitable";
+  const occ = d.occupancy ? `, ${d.occupancy.replace("_", " ")}` : "";
+  if (d.habitable === "no") return `not habitable${occ}`;
   if (d.habitable === "yes") {
-    const kind = d.kind ? KIND_LABEL[d.kind].toLowerCase() : "type?";
-    return `habitable, ${kind}${d.persons != null ? `, ${d.persons} persons` : ""}`;
+    if (!d.kind) return `habitable${occ}${d.persons != null ? `, ${d.persons} persons` : ""}`;
+    return `habitable, ${KIND_LABEL[d.kind].toLowerCase()}${d.persons != null ? `, ${d.persons} persons` : ""}`;
   }
   return "";
 }
 
 /** Before / after rows for Save and re-run: [label, before, after, changed]. */
-export function compareRows(o: Pick<ReviewOutcome, "before" | "after">): [string, string, string, boolean][] {
+export function compareRows(o: Pick<ReviewOutcome, "before" | "after">, us = false): [string, string, string, boolean][] {
   const b = o.before;
   const a = o.after;
   const t = (v: string | null) => v ?? "—";
   const f = (v: number | null) => (v == null ? "—" : v.toFixed(1));
   const rows: [string, string, string][] = [
-    ["ND class", t(b.nd), t(a.nd)],
+    [us ? "Suggested class" : "ND class", t(b.nd), t(a.nd)],
     ["ACER TM 11 class", t(b.tm11), t(a.tm11)],
     ["Lives in jeopardy (LIJ)", f(b.lij), f(a.lij)],
     ["Wet structures", String(b.counts.wet), String(a.counts.wet)],
@@ -368,7 +526,8 @@ export function compareRows(o: Pick<ReviewOutcome, "before" | "after">): [string
     ["Habitable in the judgment zone", String(b.counts.judgment), String(a.counts.judgment)],
     ["Persons in wet habitable structures", String(b.counts.persons), String(a.counts.persons)],
   ];
-  return rows.map(([l, x, y]) => [l, x, y, x !== y]);
+  // Figures neither run has (TM 11 and LIJ for DamIT Hazard; zones and persons for it too) are left out.
+  return rows.filter(([l, x, y]) => !(us && x === y && (x === "—" || (x === "0" && /zone|Persons/.test(l))))).map(([l, x, y]) => [l, x, y, x !== y]);
 }
 
 /** Where the desk keeps a review's unsaved choices in this browser (one structures layer each). */
@@ -390,7 +549,7 @@ export const useReviewOutcome = create<{ outcome: (ReviewOutcome & { damId: stri
 }));
 
 /** What Save and re-run hands the plugin panel's job starter (the panel holds the work folder and rasters). */
-let pending: { damId: string; gpkg: string; reviewer: string; decisions: ReturnType<typeof decisionsToSend> } | null = null;
+let pending: { damId: string; gpkg: string; reviewer: string; decisions: SentDecision[] } | null = null;
 
 export function setPendingReview(p: typeof pending): void {
   pending = p;

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Info, Moon, Play, Search, Sun } from "lucide-react";
+import { Info, Moon, PanelLeftClose, PanelLeftOpen, Play, Search, Sun } from "lucide-react";
 
 import damitWordmark from "@/assets/damit-wordmark-light.png";
 import { currentDemSource, subscribeDemSource, type DemState } from "@/lib/crest/dem-source";
@@ -136,7 +136,20 @@ export function DeskHeader({
 }
 
 /** The top tabs. Each step belongs to one tab (pipeline.ts), so the tab and the left rail always agree. */
-export function DeskTabs({ tab, onTab, reviewFlags }: { tab: TabId | null; onTab: (t: TabId) => void; reviewFlags: number }) {
+export function DeskTabs({
+  tab,
+  onTab,
+  reviewFlags,
+  wide = false,
+  onWide,
+}: {
+  tab: TabId | null;
+  onTab: (t: TabId) => void;
+  reviewFlags: number;
+  /** Side panels hidden (the dam list, the step rail and the inspector), so the main section uses the width. */
+  wide?: boolean;
+  onWide?: () => void;
+}) {
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
   const onKey = (e: React.KeyboardEvent, i: number) => {
     const n = TABS.length;
@@ -147,8 +160,8 @@ export function DeskTabs({ tab, onTab, reviewFlags }: { tab: TabId | null; onTab
     onTab(TABS[j].id);
   };
   return (
-    <div className="border-b border-line bg-card px-4">
-      <div role="tablist" aria-label="Desk views" className="flex gap-1 overflow-x-auto" data-testid="desk-tabs">
+    <div className="flex items-center gap-2 border-b border-line bg-card px-4">
+      <div role="tablist" aria-label="Desk views" className="flex min-w-0 flex-1 gap-1 overflow-x-auto" data-testid="desk-tabs">
         {TABS.map((t, i) => {
           const sel = tab === t.id;
           return (
@@ -192,6 +205,19 @@ export function DeskTabs({ tab, onTab, reviewFlags }: { tab: TabId | null; onTab
           );
         })}
       </div>
+      {onWide ? (
+        <button
+          type="button"
+          onClick={onWide}
+          aria-pressed={wide}
+          title={wide ? "Show the dam list, step rail and inspector again" : "Hide the dam list, step rail and inspector to make the main section wider"}
+          className="hidden h-8 shrink-0 items-center gap-1.5 rounded-sm border border-line px-2 text-xs text-muted hover:text-ink lg:inline-flex"
+          data-testid="wide-toggle"
+        >
+          {wide ? <PanelLeftOpen className="size-4" aria-hidden="true" /> : <PanelLeftClose className="size-4" aria-hidden="true" />}
+          {wide ? "Show side panels" : "Hide side panels"}
+        </button>
+      ) : null}
     </div>
   );
 }

@@ -73,6 +73,18 @@ function FocusReceptor({ maxZoom = 17 }: { maxZoom?: number }) {
   return null;
 }
 
+/** Redraw the tiles when the map's box changes size (Hide side panels, a panel opening beside it). */
+function KeepSized() {
+  const map = useMap();
+  useEffect(() => {
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => map.invalidateSize());
+    ro.observe(map.getContainer());
+    return () => ro.disconnect();
+  }, [map]);
+  return null;
+}
+
 function ensurePane(map: L.Map) {
   if (!map.getPane(PANE)) {
     const pane = map.createPane(PANE);
@@ -219,6 +231,7 @@ export function DashboardMap({ depth, points, classify = [], arrival, hillshade,
       />
       <Fit fit={fit} />
       <FocusReceptor maxZoom={focusZoom} />
+      <KeepSized />
     </MapContainer>
   );
 }
