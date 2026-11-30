@@ -130,7 +130,7 @@ import { DeskHeader, DeskStatusBar, DeskTabs } from "./DeskChrome";
 import { WorkflowMap } from "./WorkflowMap";
 import { parseRuling } from "@/lib/crest/classify-list";
 import { classifyActionLabel, DESK_ACTIONS, isPaletteShortcut, shortcutLabel } from "@/lib/crest/commands";
-import { JOB_LABEL, jobFinished, jobNoServer, jobStarted, requestJob, setJobStarter, useJobStatus } from "@/lib/crest/job-status";
+import { JOB_LABEL, checkProblem, jobFinished, jobNoServer, jobStarted, requestJob, setJobStarter, useJobStatus } from "@/lib/crest/job-status";
 import { type JobEstimate, type JobProgress, estimateText, parseJobEstimate, parseJobProgress, progressText, quietText, stepLeftText } from "@/lib/crest/job-progress";
 import {
   firstOpenWorkflowStep,
@@ -3003,7 +3003,7 @@ function GettingStarted({ server, onCheck }: { server: boolean; onCheck: () => v
             </button>
             {check && !check.ok ? (
               <span className="text-sm text-flag-amber" data-testid="getting-started-result">
-                {check.total === 0 ? "qgis_process not found — install QGIS and the DamIT plugins." : `${check.missing.length} plugin(s) not found: ${check.missing.join(", ")}.`}
+                {checkProblem(check)}
               </span>
             ) : null}
           </div>

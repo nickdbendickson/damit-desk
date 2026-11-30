@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
 
-import { checkSummary, engineText, jobFinished, jobNoServer, jobStarted, requestJob, resetJobStarter, runText, setJobStarter, useJobStatus } from "./job-status.ts";
+import { checkProblem, checkSummary, engineText, jobFinished, jobNoServer, jobStarted, requestJob, resetJobStarter, runText, setJobStarter, useJobStatus } from "./job-status.ts";
 
 const reset = () => useJobStatus.setState({ busy: false, label: null, last: null, check: null, noServer: false });
 
@@ -43,6 +43,25 @@ describe("job status", () => {
     jobFinished("/api/folder", { ok: true });
     assert.equal(engineText(useJobStatus.getState(), true).text, "QGIS hand-off: qgis_process not found");
     assert.equal(checkSummary(rows, false, "t").ok, false);
+  });
+
+  it("a check qgis_process did not answer in time is not reported as a missing plugin", () => {
+    const rows = [
+      { role: "preflight", algorithm: "damit_screen:preflight", found: false, timedOut: true },
+      { role: "rundam", algorithm: "damit_run:rundam", found: true },
+    ];
+    jobFinished("/api/check", { ok: false, check: rows });
+    const check = useJobStatus.getState().check!;
+    assert.deepEqual(check.missing, []);
+    assert.deepEqual(check.slow, ["damit_screen:preflight"]);
+    assert.deepEqual(engineText(useJobStatus.getState(), true), { text: "QGIS hand-off: no answer in time (damit_screen:preflight)", tone: "warn" });
+    assert.equal(checkProblem(check), "QGIS did not answer in time for damit_screen:preflight (a busy computer?); check again.");
+    jobFinished("/api/check", { ok: false, check: [rows[0], { ...rows[1], found: false }] });
+    assert.equal(
+      checkProblem(useJobStatus.getState().check!),
+      "1 plugin(s) not found: damit_run:rundam. QGIS did not answer in time for damit_screen:preflight (a busy computer?); check again.",
+    );
+    assert.equal(checkProblem(checkSummary([], false, "t")), "qgis_process not found — install QGIS and the DamIT plugins.");
   });
 
   it("no desk server is reported as such", () => {
