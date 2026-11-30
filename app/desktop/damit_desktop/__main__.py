@@ -537,10 +537,21 @@ class _Handler(SimpleHTTPRequestHandler):
                 classify_receptors.gpkg_path((parse_qs(parsed.query).get("gpkg") or [""])[0])))
             return
         if parsed.path == "/api/review/structures":
-            # Structure Review: the wet structures of an ndhazard:classify result to review, worst first, with the
-            # decisions already saved in Structure_Review_Decisions.csv.
+            # Structure Review: the wet structures of a classify result to review, worst first, with the decisions
+            # already saved (Structure_Review_Decisions.csv for ndhazard:classify, habitable_review.json for damit:).
             self._reply(lambda: structure_review.review_list(
                 structure_review.structures_gpkg((parse_qs(parsed.query).get("gpkg") or [""])[0])))
+            return
+        if parsed.path == "/api/review/depth":
+            # Structure Review map: the flood depth around one structure (float32 cells, base64) for an overlay.
+            q = parse_qs(parsed.query)
+
+            def depth():
+                raw, info = structure_review.depth_window(
+                    structure_review.structures_gpkg((q.get("gpkg") or [""])[0]), q)
+                return {**info, "cells": base64.b64encode(raw).decode("ascii")}
+
+            self._reply(depth)
             return
         if parsed.path == "/api/handoff/autofill":
             # Paths for the hand-off form: the chosen DEM, the imported run's rasters found by name, a rail lookup CSV.

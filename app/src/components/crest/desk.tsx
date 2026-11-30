@@ -2161,6 +2161,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
                   railTrainsLookup: str(c.railTrainsLookup),
                   ruling: parseRuling(c.ruling),
                   source: str(c.source),
+                  depthRaster: str(c.depthRaster),
                   tm11Class: str(c.tm11Class),
                   classifiedAt: new Date().toISOString(),
                   choiceKey: ran.choiceKey,
