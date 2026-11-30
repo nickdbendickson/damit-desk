@@ -30,6 +30,7 @@ export const JOB_LABEL: Record<string, string> = {
   "/api/data": "Download layers",
   "/api/pmp": "Atlas 14 point",
   "/api/finder": "Find fills",
+  "/api/review": "Save review and re-run Classify",
 };
 
 export function jobStarted(path: string): void {
