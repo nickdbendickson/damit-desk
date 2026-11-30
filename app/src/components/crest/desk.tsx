@@ -118,6 +118,7 @@ import { WorkflowMap } from "./WorkflowMap";
 import { parseRuling } from "@/lib/crest/classify-list";
 import { classifyActionLabel, DESK_ACTIONS, isPaletteShortcut, shortcutLabel } from "@/lib/crest/commands";
 import { JOB_LABEL, jobFinished, jobNoServer, jobStarted, requestJob, setJobStarter, useJobStatus } from "@/lib/crest/job-status";
+import { type JobEstimate, type JobProgress, estimateText, parseJobEstimate, parseJobProgress, progressText, quietText, stepLeftText } from "@/lib/crest/job-progress";
 import {
   firstOpenWorkflowStep,
   railState,
@@ -1897,6 +1898,10 @@ const handoff = {
   /** The running job's plain label and when it started (ms), for the elapsed-time line. */
   label: "",
   startedAt: 0,
+  /** The running job's progress as the server reads it from the plugin's output (desktop/damit_desktop/progress.py). */
+  progress: null as JobProgress | null,
+  /** What this kind of job took on this computer before (desktop/damit_desktop/jobtimes.py), or null. */
+  estimate: null as JobEstimate | null,
   /** The last finished job, for the banner at the top of the panel: null until one finishes. */
   done: null as { label: string; ok: boolean; cancelled: boolean; partial: boolean; secs: number } | null,
 };
@@ -2031,6 +2036,8 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
       handoff.warning = "";
       handoff.label = JOB_LABEL[path] ?? path;
       handoff.startedAt = Date.now();
+      handoff.progress = null;
+      handoff.estimate = null;
       handoff.done = null;
       jobStarted(path);
       bump((n) => n + 1);
@@ -2087,6 +2094,8 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
           try {
             const found = await (await fetch(`/api/job?id=${job.id}`, { headers: crestApiHeaders() })).json();
             handoff.log = String(found.log || "");
+            handoff.progress = parseJobProgress(found.progress);
+            handoff.estimate = parseJobEstimate(found.estimate);
             if (found.done && found.partial && typeof found.warning === "string") handoff.warning = found.warning;
             if (found.done && screenFor && useDesk.getState().activeId === screenFor) update({ screeningResult: screeningOutcome(found) });
             if (found.done && ran && found.ok && found.classification?.suggestedClass && useDesk.getState().activeId === ran.damId) {
@@ -2441,6 +2450,9 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
           <span className="inline-block size-2 animate-pulse rounded-full bg-water" aria-hidden="true" />
           Running {handoff.label || "a plugin job"} — {elapsedText(handoff.startedAt)} so far. You can switch dams or close this window; the run keeps going in QGIS.
         </p>
+      ) : null}
+      {handoff.busy ? (
+        <JobProgressBar progress={handoff.progress} estimate={handoff.estimate} elapsedSecs={(Date.now() - handoff.startedAt) / 1000} />
       ) : handoff.done ? (
         <p
           className={
@@ -2532,6 +2544,48 @@ function elapsedText(startedAt: number, secs?: number): string {
   if (s < 60) return `${s} s`;
   const m = Math.floor(s / 60);
   return `${m} min ${String(s % 60).padStart(2, "0")} s`;
+}
+
+/** The running job's bar: determinate when the plugin reported steps or a percent, else a moving stripe. Under it, the
+ * step and percent in words, and how long the plugin has been quiet. */
+function JobProgressBar({ progress, estimate, elapsedSecs }: { progress: JobProgress | null; estimate: JobEstimate | null; elapsedSecs: number }) {
+  const text = progressText(progress);
+  const quiet = quietText(progress, Date.now());
+  const stepLeft = stepLeftText(progress);
+  const usual = estimateText(estimate, elapsedSecs);
+  // The bar follows the plugin's own steps / percent; with none, the earlier runs here give it a rough position.
+  const fraction = progress?.fraction ?? (estimate ? Math.min(0.99, elapsedSecs / estimate.secs) : null);
+  const pct = fraction != null ? Math.round(fraction * 100) : null;
+  return (
+    <div className="mt-2" data-testid="handoff-progress">
+      <div
+        className="relative h-2 overflow-hidden rounded-sm bg-line"
+        role="progressbar"
+        aria-label="Plugin job progress"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={pct ?? undefined}
+        aria-valuetext={text || "running"}
+      >
+        {pct != null ? (
+          <div className="h-full bg-water transition-[width] duration-500" style={{ width: `${Math.max(2, pct)}%` }} />
+        ) : (
+          <div className="absolute inset-y-0 w-1/3 animate-pulse rounded-sm bg-water/60" />
+        )}
+      </div>
+      <p className="mt-1 text-xs text-muted" data-testid="handoff-progress-text">
+        {pct != null ? `${pct}% · ` : ""}
+        {text || "The plugin has not reported steps or a percent yet; its output is in the log below."}
+        {stepLeft ? ` · ${stepLeft}` : ""}
+        {quiet ? ` · ${quiet}` : ""}
+      </p>
+      <p className="text-xs text-muted" data-testid="handoff-estimate">
+        {usual
+          ? `Time: ${usual}.`
+          : "Time: no estimate yet. The desk learns how long each kind of job takes on this computer, so the next run of it shows one."}
+      </p>
+    </div>
+  );
 }
 
 function LiveLog({ text, busy }: { text: string; busy: boolean }) {
