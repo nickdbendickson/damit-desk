@@ -205,7 +205,8 @@ class CliSearchTests(NdFloodBase):
         sandbox = self.root / "sb" / "qgis-process" / "damsafety"
         new = self.plugin_cli(sandbox / "profiles")
         launcher = self.root / "qgis-process-damsafety.sh"
-        launcher.write_text(f"#!/bin/bash\nexport QGIS_CUSTOM_CONFIG_PATH={sandbox}\nexec qgis_process \"$@\"\n",
+        # Single quotes keep a Windows path's backslashes, as they would in bash.
+        launcher.write_text(f"#!/bin/bash\nexport QGIS_CUSTOM_CONFIG_PATH='{sandbox}'\nexec qgis_process \"$@\"\n",
                             encoding="utf-8")
         profiles = qr.plugin_profiles(str(launcher))
         self.assertEqual(profiles, [sandbox / "profiles"])
