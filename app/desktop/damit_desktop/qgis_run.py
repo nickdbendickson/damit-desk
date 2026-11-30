@@ -30,6 +30,8 @@ from damit_desktop.handoff import (
     nid_problem,
     HandoffError,
     _dem_point,
+    _point,
+    _tied_datum_text,
     classification_block,
     resolved_failure_mode,
     safe_name,
@@ -1472,6 +1474,48 @@ def _partial_result(out: dict, partial: dict, dam_id: str, log, chain_failed: bo
             "handoff": partial["handoff"], "screening": partial["screening"], "flood": flood, "chainResult": []}
 
 
+#: The DEM's elevation units the desk can send: its "demUnits" word -> the DWR runner CLI's dem.z_units (the same
+#: words) and the label of rundam's DEM_Z option (DamSafety Runner algorithms.ZUNITS). "auto" = read the raster's
+#: unit tag, which a VRT such as the statewide 1 m mosaic does not have, so the Runner refuses it.
+DEM_UNITS = {"auto": "Detect from the raster", "meters": "Meters", "feet": "Feet", "us_feet": "US survey feet"}
+
+
+def dem_units(dam: dict) -> str:
+    """The DEM's elevation units chosen on the hand-off panel (a DEM_UNITS key); "auto" when none or unknown."""
+    word = str((dam or {}).get("demUnits") or "").strip().lower()
+    return word if word in DEM_UNITS else "auto"
+
+
+#: The datum the desk's tied elevations are in (handoff._tied_datum_text) -> the DWR Runner's ELEV_DATUM word
+#: (algorithms.ELEV_DATUMS; ndbreach_cli model.elev_datum). The desk sends TOP_FT from crestNavdFt, so without this
+#: the Runner's "auto" took a NAVD88 crest as NGVD29 and raised it (Absaraka, 2026-11-30: +1.09 ft).
+ELEV_DATUM_WORDS = {"NAVD88 ft": "NAVD88", "NGVD29 ft": "NGVD29", "local": "local"}
+
+
+def elev_datum(dam: dict, datum: dict) -> str | None:
+    """The ELEV_DATUM word for the crest the desk sends ("NAVD88", "NGVD29", "local"), or None when it is unknown."""
+    return ELEV_DATUM_WORDS.get(_tied_datum_text(dam or {}, datum or {}) or "")
+
+
+def _crest_lonlat(dam: dict) -> tuple[float, float] | None:
+    """A point on the crest for rundam's DAM_POINT: the drawn breach point, else the dam's own longitude and latitude.
+    Never the reservoir point (it is in the pool, not on the crest)."""
+    geom = dam.get("geometry") if isinstance(dam.get("geometry"), dict) else {}
+    return _point(geom.get("breachPoint")) or _lonlat(dam)
+
+
+def plugin_profiles(exe: str | None) -> list[Path] | None:
+    """The QGIS profiles folder qgis_process reads (<QGIS_CUSTOM_CONFIG_PATH>/profiles), where the runner CLI that
+    matches its plugins lives. None when qgis_process sets no such folder (a plain QGIS install).
+
+    Install test 2026-11-30: the sandbox's qgis_process read the sandbox profile, but the CLI search looked only in
+    the user's own QGIS profiles and ran an older ndbreach_cli.py from there."""
+    if not exe:
+        return None
+    config, _how = qgis_config_path(exe)
+    return [Path(config).expanduser() / "profiles"] if config else None
+
+
 def _dam_line_layer(folder: Path) -> Path | None:
     """The drawn dam line write_dam_folder wrote (longitude / latitude GeoJSON), or None."""
     path = Path(folder) / "dam_line.geojson"
@@ -1524,13 +1568,15 @@ def run_model(
     log(f"Flood model: {label}" + (" with the built-in screening engine (not LISFLOOD-FP)." if builtin else "."))
     log(f"Failure mode: {key[1]}" + (" (the default; none was chosen)" if not dam.get("failureMode") else "") + ".")
     log(f"{cfg.alg('batch')} was not started. Batch runs many dams; this button runs one dam.")
-    cli = find_damit_cli(cfg)
+    units = dem_units(dam)
+    crest_datum = elev_datum(dam, datum) if _finite(datum.get("crestNavdFt")) is not None else None
+    cli = find_damit_cli(cfg, profiles=plugin_profiles(find_qgis_process()))
     if cli and point:
         if not dem:
             _no_dem(log)
             return {"ok": False, "stopped": True, "folder": str(folder), "work": str(root)}
         config_json = {
-            "dem": {"path": dem, "z_units": "auto"},
+            "dem": {"path": dem, "z_units": units},
             "dam": {
                 "dam_id": dam_id,
                 "name": dam.get("name"),
@@ -1546,16 +1592,24 @@ def run_model(
         cls = _classification(dam)
         if cls and cfg.profile != "nd":
             config_json["classification"] = cls
+        line = _dam_line_layer(folder)
         if cfg.profile == "nd":
             # ndbreach_cli.py checks every key and knows neither (the old dwr_crest desk sent neither).
             config_json["breach"].pop("failure_mode", None)
-        line = _dam_line_layer(folder)
-        if line:
+            # Its "dam" keys are DamData's (no dam_line), and its one-dam run takes no dam line at all (layers.dam_lines
+            # is the batch's): sending one stopped the run with "unknown key" (install test 2026-11-30).
+            if line:
+                log("The DWR runner CLI's one-dam run takes no dam line, so dam_line.geojson was not sent; the point "
+                    "above places the dam. Clear Point X and Point Y to run through rundam with DAM_LINES instead.")
+            if crest_datum and config_json["dam"]["top_of_dam_ft"] is not None:
+                config_json["model"]["elev_datum"] = crest_datum
+        elif line:
             config_json["dam"]["dam_line"] = str(line)
         path = folder / "runner_config.json"
         path.write_text(json.dumps(config_json, indent=2) + "\n", encoding="utf-8")
         log(f"One dam, no QGIS window: {cli} run")
         log("The point is the DEM-coordinate pair from the export fields, not longitude and latitude.")
+        log(f"DEM elevation units: {DEM_UNITS[units]}" + (" (dem.z_units auto)." if units == "auto" else "."))
         code, text = _run_logged([_python_for(cli), cli, "run", str(path)], log, timeout=None, cancel=cancel)
         log("Runner finished." if code == 0 else "The runner failed.")
         return {"ok": code == 0, "stopped": code != 0, "folder": str(folder), "work": str(root)}
@@ -1581,6 +1635,7 @@ def run_model(
     hydro = folder / "inputs" / "breach_hydrograph.csv"
     choice = _choice(dam)
     lonlat = _lonlat(dam)
+    crest_point = _crest_lonlat(dam)
     if model == "hecras":
         log(f"HEC-RAS 2D is not run by {rundam} (DamIT never starts HEC-RAS or Wine). Choose LISFLOOD-FP, ANUGA or "
             "the built-in engine. The flood model was not started.")
@@ -1625,11 +1680,30 @@ def run_model(
         "TOP_FT": _finite(datum.get("crestNavdFt")),
         "AREA_AC": _finite(dam.get("surfaceAreaAc")),
         "DAM_LINES": str(line) if (line := _dam_line_layer(folder)) else None,
+        # The DamSafety Runner's dam point (a point parameter; it reprojects "x,y [EPSG:4326]" to the DEM). Without it
+        # ndbreach:rundam stopped with "Give the dam point (on the crest)" (install test 2026-11-30).
+        "DAM_POINT": f"{crest_point[0]:.7f},{crest_point[1]:.7f} [EPSG:4326]" if crest_point else None,
+        # The datum of TOP_FT (crestNavdFt) and the DEM's elevation units, by option text: an index is only sent when
+        # the installed Runner lists that option.
+        "ELEV_DATUM": (enum_match(exe, rundam, "ELEV_DATUM", lambda t: t.lower().startswith(crest_datum.lower()))
+                       if crest_datum and "ELEV_DATUM" in accepted else None),
+        "DEM_Z": (enum_match(exe, rundam, "DEM_Z", lambda t: t == DEM_UNITS[units])
+                  if units != "auto" and "DEM_Z" in accepted else None),
     }
     if "OUTPUT_FOLDER" in accepted:
         (root / "runs").mkdir(exist_ok=True)
     if values["HANDOFF"]:
         log(f"Hand-off package: {package}")
+    if "DAM_POINT" in accepted:
+        log(f"Dam point sent as DAM_POINT: {values['DAM_POINT']}." if values["DAM_POINT"] else
+            "No dam location in the record, so DAM_POINT was not sent; the Runner reads dam.json for it.")
+    if "ELEV_DATUM" in accepted and values["TOP_FT"] is not None:
+        log(f"Top of dam {values['TOP_FT']:g} ft sent with ELEV_DATUM {crest_datum}." if values["ELEV_DATUM"] else
+            "The datum of the top of dam was not sent, so the Runner applies its own rule (NGVD29 when not stated).")
+    if "DEM_Z" in accepted:
+        log(f"DEM elevation units: {DEM_UNITS[units]}" + (
+            " (DEM_Z not sent; the Runner reads the raster's unit tag)." if units == "auto" else
+            "." if values["DEM_Z"] else f" not offered by this {rundam}; DEM_Z not sent."))
     cmd = [exe, "run", rundam, *_args(exe, rundam, values, log)]
     log(f"This button runs {rundam} for one dam.")
     if values.get("DAM_LINES"):
@@ -1649,6 +1723,8 @@ def run_model(
     code, text = _run_logged(cmd, log, timeout=None, cancel=cancel)
     results = _outputs(text)
     out = {"ok": code == 0, "stopped": code != 0, "folder": str(folder), "work": str(root)}
+    if code != 0 and "Detect from the raster" in text and units == "auto":
+        log("The DEM has no elevation unit tag. Choose its elevation units under the DEM field and run again.")
     if results.get("RUN_FOLDER"):
         out["runFolder"] = results["RUN_FOLDER"]
         log(f"Run folder: {results['RUN_FOLDER']} (status {results.get('STATUS') or 'unknown'}).")
@@ -1794,13 +1870,22 @@ def _run_classify_nd(dam: dict, folder: Path, cfg: HandoffConfig, log, base: dic
         return {**base, "ok": False, "stopped": True, "noDepth": True}
     if from_folder:
         log(f"Depth raster: {depth} (the flood model's Depth (Max) in the dam folder).")
+    nid_id = handoff_ids(dam)["nid_id"]
     values = {
         "DAM_FOLDER": str(folder),
         "DEPTH": depth,
         **{param: _raster(dam.get(key)) for param, key in ND_EXTRA_RASTERS},
+        # The dam being classified, so its own NID record is not listed as a dam in series below it (install test
+        # 2026-11-30: Absaraka's report listed Absaraka).
+        "SUBJECT_NID": nid_id,
     }
-    if not values.get("VELOCITY") and from_folder:
-        values["VELOCITY"] = _raster(str(folder / "Velocity (Max).tif"))
+    if from_folder:
+        # The flood model's own rasters beside Depth (Max), as the Runner writes them.
+        for param, name in (("VELOCITY", "Velocity (Max).tif"), ("ARRIVAL", "Arrival Time.tif")):
+            if not values.get(param):
+                values[param] = _raster(str(folder / name))
+    if nid_id:
+        log(f"Dam being classified: NID {nid_id} (SUBJECT_NID), so it is not counted as a dam in series.")
     cmd = [exe, "run", alg, *_args(exe, alg, values, log)]
     log(f"Classification: {' '.join(cmd[1:3])} (DamSafety Hazard). It finds the downstream structures itself (NSI, "
         "ND 911 address points, roads, rail); the desk's receptor list and jurisdiction choice are not sent.")
@@ -2375,10 +2460,20 @@ def write_known_dams(path: Path, dam: dict, log, load_state=None) -> str | None:
     return str(path)
 
 
+def _env_has_qgis(prefix: str) -> bool:
+    """True when `prefix` is a conda env with QGIS in it (bin/qgis_process, or Library/bin/qgis_process* on Windows)."""
+    root = Path(prefix)
+    return (root / "bin" / "qgis_process").is_file() or any((root / "Library" / "bin").glob("qgis_process*"))
+
+
 def _python_for(cli: str) -> str:
     chosen = os.environ.get("DAMIT_PYTHON")
     if chosen and Path(chosen).is_file():
         return chosen
+    # The suite installer starts the desk in its QGIS conda env (ndqgis), the env its qgis_process launchers activate:
+    # its Python has the plugins' GDAL. QGIS.app's Python is a different QGIS install (install test 2026-11-30).
+    if _env_has_qgis(sys.prefix):
+        return sys.executable
     for candidate in (
         "/Applications/QGIS.app/Contents/MacOS/bin/python3",
         "/Applications/QGIS-LTR.app/Contents/MacOS/bin/python3",
