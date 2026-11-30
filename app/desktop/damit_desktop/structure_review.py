@@ -669,7 +669,7 @@ def depth_raster(gpkg: Path, requested: str = "") -> Path | None:
     folder = gpkg.parents[2] if not is_us(gpkg) else gpkg.parents[1]
     own = folder / "Depth (Max).tif"
     if own.is_file():
-        return own
+        return own.resolve()
     wanted = [requested] if isinstance(requested, str) else []
     if not is_us(gpkg):
         # Hazard's Last_Run_Snapshot.json keeps {scenario: depth raster} of the run

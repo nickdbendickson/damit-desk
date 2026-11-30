@@ -328,7 +328,7 @@ class Tests(Base):
         self.assertEqual(sr.depth_raster(gpkg), typed.resolve(), "Hazard's snapshot names the run's depth")
         own = self.dam_dir / "Depth (Max).tif"
         own.write_bytes(b"x")
-        self.assertEqual(sr.depth_raster(gpkg, str(typed)), own)
+        self.assertEqual(sr.depth_raster(gpkg, str(typed)), own.resolve())
         with self.assertRaises(BrowserIOError):
             sr.depth_window(gpkg, {"bbox": ["-97.36,46.95,-97.35,46.96"], "w": ["600"], "h": ["10"]})
 
