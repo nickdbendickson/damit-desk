@@ -30,8 +30,10 @@ from damit_desktop.handoff import (
     nid_problem,
     HandoffError,
     _dem_point,
+    _line,
     _point,
     _tied_datum_text,
+    line_midpoint,
     classification_block,
     resolved_failure_mode,
     safe_name,
@@ -531,6 +533,7 @@ def _run(
     kwargs = {"start_new_session": True} if os.name == "posix" else {}
     if os.name == "nt":
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    env = sandbox_env(env)   # every qgis_process / runner CLI run stays in the launcher's QGIS profile
     try:
         proc = subprocess.Popen(_argv(cmd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                 errors="replace", env=env, **kwargs)
@@ -779,7 +782,7 @@ def _ask_help(exe: str, alg: str, limit: float, cancel: threading.Event | None):
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     try:
         proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
-                                text=True, errors="replace", **kwargs)
+                                text=True, errors="replace", env=sandbox_env(None, exe), **kwargs)
     except OSError as exc:
         return None, exc
     start = time.monotonic()
@@ -1080,6 +1083,21 @@ def qgis_config_path(exe: str) -> tuple[str | None, str]:
     if env:
         return env, "from the desk's environment"
     return None, ""
+
+
+def sandbox_env(env: dict[str, str] | None = None, exe: str | None = None) -> dict[str, str] | None:
+    """The environment for a qgis_process or runner CLI child: `env` (None = the desk's own) with
+    QGIS_CUSTOM_CONFIG_PATH set to the folder the configured qgis_process launcher sets (exe, else
+    find_qgis_process()). Field test 2026-12-01 (Mac): a run used the user's own QGIS profile and its older Runner;
+    with this, whatever a plugin or the CLI starts in turn stays in the sandbox's QGIS profile too. Unchanged (None
+    stays None) when the launcher sets no such folder, e.g. a plain QGIS qgis_process."""
+    try:
+        config = launcher_config_path(exe or find_qgis_process() or "")
+    except OSError:
+        config = None
+    if not config:
+        return env
+    return {**(os.environ if env is None else env), "QGIS_CUSTOM_CONFIG_PATH": config}
 
 
 CHECK_ROLES = ("preflight", "runchain", "rundam", "classify")   # the roles the Report step's buttons call
@@ -1776,10 +1794,109 @@ def elev_datum(dam: dict, datum: dict) -> str | None:
 
 
 def _crest_lonlat(dam: dict) -> tuple[float, float] | None:
-    """A point on the crest for rundam's DAM_POINT: the drawn breach point, else the dam's own longitude and latitude.
-    Never the reservoir point (it is in the pool, not on the crest)."""
+    """A point on the crest for rundam's DAM_POINT: the drawn breach point, else the middle of the drawn dam line
+    (field test 2026-12-01), else the dam's own longitude and latitude. Never the reservoir point (it is in the pool,
+    not on the crest)."""
     geom = dam.get("geometry") if isinstance(dam.get("geometry"), dict) else {}
-    return _point(geom.get("breachPoint")) or _lonlat(dam)
+    return _point(geom.get("breachPoint")) or line_midpoint(_line(geom.get("damLine"))) or _lonlat(dam)
+
+
+_PROJ_SET: list[bool] = []
+
+
+def _own_proj(osr) -> None:
+    """Point osr at this Python's own PROJ database (once). PROJ_LIB / PROJ_DATA may name another install's (on the
+    2026-12-01 test PC, another program's PROJ_NAD folder), whose proj.db this GDAL cannot use (localdem.own_data_env
+    does the same for gdalwarp)."""
+    if _PROJ_SET:
+        return
+    _PROJ_SET.append(True)
+    for base in (Path(sys.prefix) / "Library" / "share" / "proj", Path(sys.prefix) / "share" / "proj"):
+        if (base / "proj.db").is_file():
+            try:
+                osr.SetPROJSearchPaths([str(base)])
+            except Exception:  # noqa: BLE001 - an older GDAL without it keeps its own search
+                pass
+            return
+
+
+def dem_epsg(dem: str | None) -> str | None:
+    """The DEM's CRS as "EPSG:n" (GDAL/osr, which the desk's QGIS Python has), or None when GDAL is missing, the file
+    does not open, or its CRS has no EPSG code."""
+    if not dem:
+        return None
+    try:
+        from osgeo import gdal, osr
+    except ImportError:
+        return None
+    _own_proj(osr)
+    try:
+        # Quiet, and without gdal.UseExceptions(): that is process-wide and the desk's other GDAL users do not expect it.
+        import warnings
+
+        gdal.PushErrorHandler("CPLQuietErrorHandler")
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", FutureWarning)
+                ds = gdal.Open(str(dem))
+        finally:
+            gdal.PopErrorHandler()
+        wkt = ds.GetProjection() if ds is not None else ""
+        if not wkt:
+            return None
+        srs = osr.SpatialReference()
+        srs.ImportFromWkt(wkt)
+        srs.AutoIdentifyEPSG()
+        code = srs.GetAuthorityCode(None)
+        name = srs.GetAuthorityName(None)
+        return f"EPSG:{code}" if code and (name or "EPSG").upper() == "EPSG" else None
+    except Exception:  # noqa: BLE001 - a DEM GDAL cannot read is not this function's error to report
+        return None
+
+
+def lonlat_to_dem(dem: str | None, lon: float, lat: float) -> tuple[list[float], str] | None:
+    """([x, y], "EPSG:n") of a longitude / latitude in the DEM's CRS (osr; NAD83/WGS84 lon/lat in, as the Runners
+    take a "x,y [EPSG:4326]" point), or None when the DEM's CRS cannot be read. Field test 2026-12-01: the runner CLI
+    takes dam.point only in the DEM's CRS."""
+    epsg = dem_epsg(dem)
+    if not epsg:
+        return None
+    try:
+        from osgeo import osr
+
+        src, dst = osr.SpatialReference(), osr.SpatialReference()
+        src.ImportFromEPSG(4326)
+        dst.SetFromUserInput(epsg)
+        for srs in (src, dst):
+            srs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+        x, y, *_z = osr.CoordinateTransformation(src, dst).TransformPoint(float(lon), float(lat))
+    except Exception:  # noqa: BLE001
+        return None
+    if not (math.isfinite(x) and math.isfinite(y)):
+        return None
+    return [round(x, 3), round(y, 3)], epsg
+
+
+def vertcon_shift_ft(lon: float, lat: float) -> float | None:
+    """NGVD29 -> NAVD88 at a point (ft; the desk's /api/vertcon transform, pyproj), or None when it is not available
+    or not plausible. Only for the job log's datum warning."""
+    try:
+        from pyproj import Transformer
+
+        _x, _y, shift_m = Transformer.from_crs("EPSG:5102", "EPSG:5103", always_xy=True).transform(lon, lat, 0.0)
+        shift = float(shift_m) / 0.3048
+    except Exception:  # noqa: BLE001
+        return None
+    return shift if math.isfinite(shift) and 0.01 <= abs(shift) <= 10 else None
+
+
+def datum_warning(where: tuple[float, float] | None) -> str:
+    """Field test 2026-12-01: the job-log / result warning for a top of dam sent with no stated datum. The DWR Runner
+    takes an unstated datum as NGVD29 and raises the crest by the VERTCON shift, without saying so in the desk."""
+    shift = vertcon_shift_ft(*where) if where else None
+    size = f"~{shift:+.1f} ft here" if shift is not None else "about +1 ft in North Dakota"
+    return ("The top of dam's datum is not stated; the Runner will assume NGVD29 and add the VERTCON shift "
+            f"({size}). Set the datum on the Record step.")
 
 
 def plugin_profiles(exe: str | None) -> list[Path] | None:
@@ -1858,24 +1975,49 @@ def run_model(
     log(f"Failure mode: {key[1]}" + (" (the default; none was chosen)" if not dam.get("failureMode") else "") + ".")
     log(f"{cfg.alg('batch')} was not started. Batch runs many dams; this button runs one dam.")
     units = dem_units(dam)
-    crest_datum = elev_datum(dam, datum) if _finite(datum.get("crestNavdFt")) is not None else None
+    top_ft = _finite(datum.get("crestNavdFt"))
+    crest_datum = elev_datum(dam, datum) if top_ft is not None else None
+    # Field test 2026-12-01: shown in the job log AND returned as `warnings`, so the desk can show them with the result.
+    warnings: list[str] = []
+    if top_ft is not None and not crest_datum:
+        # A top of dam with no stated datum: the DWR Runner (and DamIT Runner, the same rule) takes it as NGVD29 and
+        # raises it by the VERTCON shift. The desk does not guess the datum for it; it says so.
+        warnings.append(datum_warning(_crest_lonlat(dam)))
+        log("WARNING: " + warnings[-1])
     # Nick, 2026-12-01: an engine that is not installed is said before qgis_process starts, with the job that fixes it.
-    stop, anuga_py = (None, None) if engine else _engine_gate(model, cfg.profile, dam, log)
+    stop, anuga_py, lisflood_py = (None, None, None) if engine else _engine_gate(model, cfg.profile, dam, log)
     if stop:
-        return {"ok": False, "stopped": True, **stop, "folder": str(folder), "work": str(root)}
+        return {"ok": False, "stopped": True, **stop, "folder": str(folder), "work": str(root), "warnings": warnings}
     run_env = engines.run_env(DESK_SETTINGS_FILE, anuga_py)
-    cli = find_damit_cli(cfg, profiles=plugin_profiles(find_qgis_process()))
+    qgis_exe = find_qgis_process()
+    # Field test 2026-12-01 (Mac): the runner CLI ran from the user's own QGIS profile (an older Runner) while
+    # qgis_process read the sandbox. The CLI is looked for only in the profile qgis_process's launcher sets
+    # (QGIS_CUSTOM_CONFIG_PATH), never in the OS default QGIS profile folder; DAMIT_CLI / DAMIT_ND_CLI / the hand-off
+    # config's "cli" still name one explicitly.
+    profiles = plugin_profiles(qgis_exe)
+    cli = find_damit_cli(cfg, profiles=profiles or [])
+    if point and not cli:
+        cli_name = "ndbreach_cli.py" if cfg.profile == "nd" else "the DamIT runner CLI"
+        if profiles:
+            why = f"there is no {cli_name} in the QGIS profiles qgis_process reads ({profiles[0]})"
+        elif qgis_exe:
+            why = (f"qgis_process ({qgis_exe}) sets no QGIS_CUSTOM_CONFIG_PATH, and the desk does not take {cli_name} "
+                   "from the computer's own QGIS profiles (it may be another version than qgis_process runs)")
+        else:
+            why = f"qgis_process was not found, so the desk does not know which QGIS profile's {cli_name} to run"
+        log(f"Point X and Point Y are filled in, but {why}. The flood model runs through {rundam} instead, with the "
+            "point as DAM_POINT.")
     if cli and point and boann and cfg.profile != "nd":
         # Boann through a DamIT runner CLI: none is published (damit 0.19.0's INSTALL.txt: "none published yet"), so
         # the desk cannot know which key, if any, asks one for Boann. damit_run:rundam (below) is the one route whose
         # Boann switch is known (LISFLOOD_EXE = gpu, DamIT Runner 0.7.15 or later), so Boann goes there.
         log(f"{Path(cli).name} is not used for Boann: no DamIT runner CLI is published, so the desk does not know how "
-            f"to ask one for Boann. Boann runs through {rundam} instead (the Point X / Point Y pair is not used there).")
+            f"to ask one for Boann. Boann runs through {rundam} instead, with Point X / Point Y as its DAM_POINT.")
         cli = None
     if cli and point:
         if not dem:
             _no_dem(log)
-            return {"ok": False, "stopped": True, "folder": str(folder), "work": str(root)}
+            return {"ok": False, "stopped": True, "folder": str(folder), "work": str(root), "warnings": warnings}
         config_json = {
             "dem": {"path": dem, "z_units": units},
             "dam": {
@@ -1884,6 +2026,8 @@ def run_model(
                 "dam_height_ft": dam.get("heightFt"),
                 "storage_top_acft": dam.get("storageAcFt"),
                 "top_of_dam_ft": datum.get("crestNavdFt"),
+                # Field test 2026-12-01: AREA_AC went to rundam but not to the CLI.
+                "surface_area_top_ac": _finite(dam.get("surfaceAreaAc")),
                 "point": point,
             },
             "breach": {"method": CLI_METHOD[key], "failure_mode": key[1]},
@@ -1893,6 +2037,8 @@ def run_model(
             "model": {"tier": cli_tier, **({"lisflood_exe": engine} if engine else {})},
             "output": {"folder": str(dams)},
         }
+        if config_json["dam"]["surface_area_top_ac"] is None:
+            del config_json["dam"]["surface_area_top_ac"]
         cls = _classification(dam)
         if cls and cfg.profile != "nd":
             config_json["classification"] = cls
@@ -1900,21 +2046,41 @@ def run_model(
         if cfg.profile == "nd":
             # ndbreach_cli.py checks every key and knows neither (the old dwr_crest desk sent neither).
             config_json["breach"].pop("failure_mode", None)
-            # Its "dam" keys are DamData's (no dam_line), and its one-dam run takes no dam line at all (layers.dam_lines
-            # is the batch's): sending one stopped the run with "unknown key" (install test 2026-11-30).
+            # Its "dam" keys are DamData's (no dam_line: sending one stopped the run with "unknown key", install test
+            # 2026-11-30). Field test 2026-12-01: the line goes in layers.dam_lines, the key ndbreach_cli.py takes for
+            # DWR dam lines (lon/lat, so layers.vector_crs EPSG:4326; the desk sends no other layer). The installed
+            # ndbreach_cli.py reads it in `batch` only; its one-dam `run` places the dam by dam.point.
             if line:
-                log("The DWR runner CLI's one-dam run takes no dam line, so dam_line.geojson was not sent; the point "
-                    "above places the dam. Clear Point X and Point Y to run through rundam with DAM_LINES instead.")
+                config_json["layers"] = {"dam_lines": str(line), "vector_crs": "EPSG:4326"}
+                log(f"Dam line: layers.dam_lines = {line.name} (layers.vector_crs EPSG:4326). The installed "
+                    "ndbreach_cli.py uses it in batch runs; its one-dam run places the dam by the point above. Clear "
+                    f"Point X and Point Y to run through {rundam} with DAM_LINES instead.")
             if crest_datum and config_json["dam"]["top_of_dam_ft"] is not None:
                 config_json["model"]["elev_datum"] = crest_datum
+            # Field test 2026-12-01: the typed DEM-coordinate point checked against the desk's own crest point.
+            check = _crest_lonlat(dam)
+            got = lonlat_to_dem(dem, *check) if check else None
+            if got:
+                off = math.hypot(point[0] - got[0][0], point[1] - got[0][1])
+                log(f"The desk's crest point in the DEM's CRS ({got[1]}): {got[0][0]:.2f}, {got[0][1]:.2f}; Point X / "
+                    f"Point Y is {off:,.0f} DEM units from it.")
+                if off > CLI_POINT_TOLERANCE:
+                    warnings.append(
+                        f"Point X / Point Y ({point[0]:g}, {point[1]:g}) is {off:,.0f} DEM units ({got[1]}) from the "
+                        "dam's own location. Check that the point is in the DEM's coordinates, not longitude and "
+                        "latitude or another CRS.")
+                    log("WARNING: " + warnings[-1])
         elif line:
             config_json["dam"]["dam_line"] = str(line)
-        _cli_run_settings(config_json, dam, cfg.profile, log)
-        desk_lf = None if engine else engines.read_setting(DESK_SETTINGS_FILE, "lisflood")
-        if desk_lf:
-            # The LISFLOOD-FP kept by Locate / Install goes to the runner CLI too.
-            config_json["model"]["lisflood_exe"] = desk_lf
-            log(f"model.lisflood_exe: {desk_lf} (the desk's setting, Locate / Install LISFLOOD-FP).")
+        warnings += _cli_run_settings(config_json, dam, cfg.profile, log)
+        if not engine and lisflood_py:
+            # Field test 2026-12-01: the LISFLOOD-FP the engine gate checked (the desk's Locate / Install, the
+            # environment, the Runner's own settings, the suite's bin folder) goes to the runner CLI by path.
+            config_json["model"]["lisflood_exe"] = lisflood_py
+            log(f"model.lisflood_exe: {lisflood_py} (checked above).")
+        if anuga_py and model == "anuga":
+            config_json["model"]["anuga_python"] = anuga_py
+            log(f"model.anuga_python: {anuga_py} (checked above).")
         path = folder / "runner_config.json"
         path.write_text(json.dumps(config_json, indent=2) + "\n", encoding="utf-8")
         log(f"One dam, no QGIS window: {cli} run")
@@ -1929,7 +2095,7 @@ def run_model(
         if code != 0 and boann and "Found: '" in text and f"{solver_word}'" in text:
             log(f"This runner CLI does not know Boann: model.lisflood_exe \"{solver_word}\" needs ndbreach_cli.py "
                 "3.29.0 or later (DamSafety Runner). Update the DWR plugins, or choose another flood model.")
-        return {"ok": code == 0, "stopped": code != 0, "folder": str(folder), "work": str(root)}
+        return {"ok": code == 0, "stopped": code != 0, "folder": str(folder), "work": str(root), "warnings": warnings}
     if cli and not point:
         log(f"{Path(cli).name} needs the dam point in the DEM's coordinates. Longitude and latitude were not sent as that point.")
     exe = find_qgis_process()
@@ -1938,16 +2104,18 @@ def run_model(
         if not point:
             log("Enter both Point X and Point Y (DEM CRS) on the export panel to use the "
                 + ("DWR runner CLI (ndbreach_cli.py)" if cfg.profile == "nd" else "DamIT runner CLI") + " instead.")
-        return {"ok": False, "stopped": True, "folder": str(folder), "work": str(root)}
+        return {"ok": False, "stopped": True, "folder": str(folder), "work": str(root), "warnings": warnings}
     if not algorithm_available(exe, rundam, cancel):
         if _cancelled(cancel, log, "The flood model"):
-            return {"ok": False, "stopped": True, "cancelled": True, "folder": str(folder), "work": str(root)}
+            return {"ok": False, "stopped": True, "cancelled": True, "folder": str(folder), "work": str(root),
+                    "warnings": warnings}
         _missing_alg(log, exe, cfg, "rundam", "The flood model")
-        return {"ok": False, "stopped": True, "missingAlgorithm": rundam, "folder": str(folder), "work": str(root)}
+        return {"ok": False, "stopped": True, "missingAlgorithm": rundam, "folder": str(folder), "work": str(root),
+                "warnings": warnings}
     accepted = help_params(exe, rundam)
     if not dem and (not accepted or "DEM" in accepted):
         _no_dem(log)
-        return {"ok": False, "stopped": True, "folder": str(folder), "work": str(root)}
+        return {"ok": False, "stopped": True, "folder": str(folder), "work": str(root), "warnings": warnings}
     if not dem:
         log(f"No DEM: {rundam} records the terrain as a gap in the run folder.")
     package = handoff_package(root, dam_id)
@@ -1955,14 +2123,23 @@ def run_model(
     choice = _choice(dam)
     lonlat = _lonlat(dam)
     crest_point = _crest_lonlat(dam)
+    if point:
+        # Point X / Point Y typed in the DEM's coordinates (the CLI route was not taken): tagged with the DEM's CRS
+        # when GDAL reads it; untagged, Processing takes the point as given, in the DEM's CRS.
+        epsg = dem_epsg(dem)
+        xy = ",".join(f"{v:.3f}".rstrip("0").rstrip(".") for v in point)
+        dam_point_value = xy + (f" [{epsg}]" if epsg else "")
+    else:
+        dam_point_value = f"{crest_point[0]:.7f},{crest_point[1]:.7f} [EPSG:4326]" if crest_point else None
     if model == "hecras":
         log(f"HEC-RAS 2D is not run by {rundam} (DamIT never starts HEC-RAS or Wine). Choose LISFLOOD-FP, ANUGA or "
             "the built-in engine. The flood model was not started.")
         log(f"Engine status: {engines.hecras_status()['reason'] or 'see Check QGIS hand-off'}.")
-        return {"ok": False, "stopped": True, "fix": "choose_engine", "folder": str(folder), "work": str(root)}
+        return {"ok": False, "stopped": True, "fix": "choose_engine", "folder": str(folder), "work": str(root),
+                "warnings": warnings}
     boann_arg = _boann_arg(exe, rundam, accepted, cfg.profile, log, solver) if boann else None
     if boann and boann_arg is None:
-        return {"ok": False, "stopped": True, "folder": str(folder), "work": str(root)}
+        return {"ok": False, "stopped": True, "folder": str(folder), "work": str(root), "warnings": warnings}
     model_settings = runner_settings(dam)
     log("Runner settings: CELL {CELL:g} m, MAX_RUNS {MAX_RUNS}, DURATION_HR {DURATION_HR:g} (0 = automatic), "
         "DURATION_MAX_HR {DURATION_MAX_HR:g} ({how}).".format(how=model_settings["how"], **{
@@ -2014,10 +2191,13 @@ def run_model(
         "STORAGE_ACFT": _finite(dam.get("storageAcFt")),
         "TOP_FT": _finite(datum.get("crestNavdFt")),
         "AREA_AC": _finite(dam.get("surfaceAreaAc")),
+        # Field test 2026-12-01: the name, so ndbreach:rundam's map title and dam.json have it (empty = dam.json's).
+        "DAM_NAME": str(dam.get("name") or "").strip() or None,
         "DAM_LINES": str(line) if (line := _dam_line_layer(folder)) else None,
         # The DamSafety Runner's dam point (a point parameter; it reprojects "x,y [EPSG:4326]" to the DEM). Without it
-        # ndbreach:rundam stopped with "Give the dam point (on the crest)" (install test 2026-11-30).
-        "DAM_POINT": f"{crest_point[0]:.7f},{crest_point[1]:.7f} [EPSG:4326]" if crest_point else None,
+        # ndbreach:rundam stopped with "Give the dam point (on the crest)" (install test 2026-11-30). With a dam line
+        # it is still needed: the Runner snaps it to the nearest line within 500 m.
+        "DAM_POINT": dam_point_value,
         # The datum of TOP_FT (crestNavdFt) and the DEM's elevation units, by option text: an index is only sent when
         # the installed Runner lists that option.
         "ELEV_DATUM": (enum_match(exe, rundam, "ELEV_DATUM", lambda t: t.lower().startswith(crest_datum.lower()))
@@ -2034,7 +2214,8 @@ def run_model(
             "No dam location in the record, so DAM_POINT was not sent; the Runner reads dam.json for it.")
     if "ELEV_DATUM" in accepted and values["TOP_FT"] is not None:
         log(f"Top of dam {values['TOP_FT']:g} ft sent with ELEV_DATUM {crest_datum}." if values["ELEV_DATUM"] else
-            "The datum of the top of dam was not sent, so the Runner applies its own rule (NGVD29 when not stated).")
+            "The datum of the top of dam was not sent, so the Runner applies its own rule (NGVD29 when not stated)"
+            + ("; see the warning above." if not crest_datum else f": this {rundam} has no {crest_datum} option."))
     if "DEM_Z" in accepted:
         log(f"DEM elevation units: {DEM_UNITS[units]}" + (
             " (DEM_Z not sent; the Runner reads the raster's unit tag)." if units == "auto" else
@@ -2065,7 +2246,7 @@ def run_model(
         log(_lisflood_empty_text(cfg.profile))
     code, text = _run_logged(cmd, log, timeout=None, cancel=cancel, env=run_env)
     results = _outputs(text)
-    out = {"ok": code == 0, "stopped": code != 0, "folder": str(folder), "work": str(root)}
+    out = {"ok": code == 0, "stopped": code != 0, "folder": str(folder), "work": str(root), "warnings": warnings}
     if code != 0 and "Detect from the raster" in text and units == "auto":
         log("The DEM has no elevation unit tag. Choose its elevation units under the DEM field and run again.")
     if results.get("RUN_FOLDER"):
@@ -2100,10 +2281,11 @@ def _lisflood_empty_text(profile: str) -> str:
             "usual install places) and falls back to its built-in engine with a warning when there is none.")
 
 
-def _engine_gate(model: str, profile: str, dam: dict, log) -> tuple[dict | None, str | None]:
-    """Before a LISFLOOD-FP or ANUGA run: (what stops it, None) when an engine it needs is not on this computer, else
-    (None, the checked ANUGA interpreter for the ANUGA tier, or None). The stop carries `fix`, the job that helps
-    (engines.FIX_*), and `engineProblem`.
+def _engine_gate(model: str, profile: str, dam: dict, log) -> tuple[dict | None, str | None, str | None]:
+    """Before a LISFLOOD-FP or ANUGA run: (what stops it, None, None) when an engine it needs is not on this computer,
+    else (None, the checked ANUGA interpreter for the ANUGA tier or None, the LISFLOOD-FP checked to run or None). The
+    stop carries `fix`, the job that helps (engines.FIX_*), and `engineProblem`. The two paths go to the runner CLI's
+    model.anuga_python / model.lisflood_exe (field test 2026-12-01), so the CLI runs the engines checked here.
 
     LISFLOOD-FP: the one the run sends (dam record, the desk's setting, LISFLOOD_EXE) when it is a path, else the one
     the Runner would find (engines.lisflood_status). The DamSafety Runner stops with an error without one, so the ND
@@ -2124,21 +2306,22 @@ def _engine_gate(model: str, profile: str, dam: dict, log) -> tuple[dict | None,
             f"LISFLOOD-FP at {lf['path']} does not run here ({lf['problem']}): use Install LISFLOOD-FP or Locate…, "
             "or choose Boann")
         log(f"{text}. The DamSafety Runner stops with an error without it, so the flood model was not started.")
-        return {"fix": lf["fix"] or engines.FIX_INSTALL_LISFLOOD, "engineProblem": text}, None
+        return {"fix": lf["fix"] or engines.FIX_INSTALL_LISFLOOD, "engineProblem": text}, None, None
     else:
         log(f"No working LISFLOOD-FP here ({lf['problem']}): the DamIT Runner falls back to its built-in engine with a "
             "warning. Use Install LISFLOOD-FP or Locate… for LISFLOOD-FP results.")
+    lf_path = lf["path"] if lf["ok"] else None
     if model != "anuga":
-        return None, None
+        return None, None, lf_path
     an = engines.anuga_status(DESK_SETTINGS_FILE, profile_dir=_profile_dir(), wait=True)
     if not an["ok"]:
         text = engines.ANUGA_MISSING if not an["found"] else (
             f"ANUGA at {an['path']} does not work ({an['problem']}): use Install ANUGA or Locate…, or choose "
             "LISFLOOD-FP only or Boann")
         log(f"{text}. The flood model was not started.")
-        return {"fix": an["fix"] or engines.FIX_INSTALL_ANUGA, "engineProblem": text}, None
+        return {"fix": an["fix"] or engines.FIX_INSTALL_ANUGA, "engineProblem": text}, None, None
     log(f"ANUGA: {an['path']} ({an['where']}).")
-    return None, an["path"]
+    return None, an["path"], lf_path
 
 
 def _profile_dir() -> Path | None:
@@ -2218,22 +2401,30 @@ def runner_settings(dam: dict, environ=None) -> dict:
 
 # The DWR runner CLI's names (ndbreach_cli.py MODEL_KEYS) for the desk's run settings, with its own defaults: a value
 # equal to the default is not written, so a run with no settings typed writes the same runner_config.json as before.
-ND_CLI_RUN_KEYS = {"CELL": ("cell_size_m", 10.0), "MAX_RUNS": ("max_iterations", 6)}
+ND_CLI_RUN_KEYS = {"CELL": ("cell_size_m", 10.0), "MAX_RUNS": ("max_iterations", 6),
+                   # Field test 2026-12-01: DURATION_HR went to rundam only. 0 = automatic in both.
+                   "DURATION_HR": ("sim_time_hr", 0.0)}
+
+#: DEM units (m or ft) between Point X / Point Y and the desk's own crest point, past which the CLI route warns that
+#: the typed point is probably not in the DEM's coordinates (field test 2026-12-01).
+CLI_POINT_TOLERANCE = 1000.0
 
 
-def _cli_run_settings(config_json: dict, dam: dict, profile: str, log, environ=None) -> None:
-    """The flood model run settings typed in the desk (or set by DAMIT_RUN_*), on the runner CLI route. The DWR
-    runner CLI takes the cell size and the most runs; it has no key for the longest duration (its automatic clock
-    stops at its own limit), so that one is named in the log as not sent. No DamIT runner CLI is published, so
-    nothing is added for one and the log says so."""
+def _cli_run_settings(config_json: dict, dam: dict, profile: str, log, environ=None) -> list[str]:
+    """The flood model run settings typed in the desk (or set by DAMIT_RUN_*), on the runner CLI route; returns the
+    warnings for the job result. The DWR runner CLI takes the cell size, the most runs and the simulated time
+    (model.cell_size_m, max_iterations, sim_time_hr). It has no key for the longest duration: ndbreach_cli.py's
+    MODEL_KEYS have none (the Runner's sim_max_hr is set by rundam's DURATION_MAX_HR only; the CLI keeps its 336 h
+    cap), so a longest duration typed in the desk is a warning (field test 2026-12-01). No DamIT runner CLI is
+    published, so nothing is added for one and the log says so."""
     run = runner_settings(dam, environ)
-    named = [n for n in ("CELL", "MAX_RUNS", "DURATION_MAX_HR") if f"{n} from" in run["how"]]
+    named = [n for n in ("CELL", "MAX_RUNS", "DURATION_HR", "DURATION_MAX_HR") if f"{n} from" in run["how"]]
     if not named:
-        return
+        return []
     if profile != "nd":
         log("Run settings (" + ", ".join(named) + ") are not sent to the DamIT runner CLI, which has no published "
             "keys for them. Clear Point X and Point Y to run through rundam, which takes them.")
-        return
+        return []
     sent = []
     for name, (key, default) in ND_CLI_RUN_KEYS.items():
         if name in named and run[name] != default:
@@ -2241,9 +2432,12 @@ def _cli_run_settings(config_json: dict, dam: dict, profile: str, log, environ=N
             sent.append(f"model.{key} {run[name]:g}")
     if sent:
         log("Run settings for the runner CLI: " + ", ".join(sent) + ".")
-    if "DURATION_MAX_HR" in named:
-        log(f"Longest duration {run['DURATION_MAX_HR']:g} h was not sent: ndbreach_cli.py has no setting for it, so "
+    if "DURATION_MAX_HR" not in named:
+        return []
+    text = (f"Longest duration {run['DURATION_MAX_HR']:g} h was not sent: ndbreach_cli.py has no setting for it, so "
             "its own limit applies. Clear Point X and Point Y to run through rundam (DURATION_MAX_HR) instead.")
+    log("WARNING: " + text)
+    return [text]
 
 
 def _no_dem(log) -> None:

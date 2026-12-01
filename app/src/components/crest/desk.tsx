@@ -2655,14 +2655,17 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
         <summary className="cursor-pointer">What each button runs…</summary>
       <p className="mt-1">
         The flood button runs one dam ({algs.rundam}, or the {profile === "nd" ? "DWR runner CLI (ndbreach_cli.py)" : "DamIT runner CLI"} when both Point X and Point Y are filled in
-        the DEM's coordinates). It does not start {algs.batch}. A failure mode that was not chosen is sent as piping.
-        The drawn line stays longitude and latitude, so it is not sent as DAM_LINES. Download layers keeps the offline
+        the DEM's coordinates and that CLI is in the QGIS profile {algs.rundam} runs in). It does not start {algs.batch}.
+        A failure mode that was not chosen is sent as piping. The drawn dam line is sent to {algs.rundam} as DAM_LINES
+        (longitude and latitude; the Runner reprojects it){profile === "nd" ? " and to the runner CLI as layers.dam_lines" : ""},
+        and its middle is the dam point when no breach point is drawn. A top of dam
+        whose datum is not stated is sent with a warning: the Runner takes it as NGVD29. Download layers keeps the offline
         structure layers for the dam's state. Atlas 14 is a precipitation-frequency estimate, not a PMP study. Find
         fills looks for embankments on the DEM; a candidate is not a listed dam. Boann, the suite&apos;s own 2D flood engine
         (LISFLOOD-FP&apos;s ACC scheme on a Mac&apos;s GPU, else its CPU build), runs only when you choose it as the screening
         flood engine or the flood model; if it cannot run on this computer the job stops and says why, and no other
         engine runs in its place.
-        {profile === "nd" ? "" : ` In the DamIT profile Boann always runs through ${algs.rundam}, so Point X and Point Y are not used for it.`}
+        {profile === "nd" ? "" : ` In the DamIT profile Boann always runs through ${algs.rundam}, with Point X and Point Y as its dam point.`}
       </p>
       </details>
       <ExportsFolder />

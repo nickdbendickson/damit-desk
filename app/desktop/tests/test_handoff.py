@@ -293,9 +293,13 @@ class FolderTests(unittest.TestCase):
             record["sources"]["height_ft"] = {"tool": "ndbreach", "version": "1", "when": "2020-01-01T00:00:00", "note": ""}
             record["proposed_embankment"] = {"phrase": "proposed — embankment inserted from the drawn line", "line_xy": [[1, 2], [3, 4]], "crest_m": 10}
             (folder / "dam.json").write_text(json.dumps(record), encoding="utf-8")
-            write_dam_folder(Path(d), DAM, ANALYSIS)
+            _, notes3 = write_dam_folder(Path(d), DAM, ANALYSIS)
             again = json.loads((folder / "dam.json").read_text(encoding="utf-8"))
-            self.assertEqual(again["fields"]["height_ft"], 99)
+            # Code audit 2026-12-01: the height is the desk's (it owns it); the plugin's 99 is kept in conflicts.
+            self.assertEqual(again["fields"]["height_ft"], 27.5)
+            self.assertEqual(again["conflicts"][-1]["old"], 99)
+            self.assertEqual(again["conflicts"][-1]["old_source"]["tool"], "ndbreach")
+            self.assertTrue(any(n.startswith("height_ft 99 → 27.5 (desk") for n in notes3), notes3)
             self.assertEqual(again["proposed_embankment"]["line_xy"], [[1, 2], [3, 4]])
 
     def test_lonlat_to_5070_matches_proj(self):
@@ -546,7 +550,8 @@ class GateTests(unittest.TestCase):
         self.assertEqual(config["dam"]["point"], [500000, 5200000])
         self.assertEqual(config["breach"]["method"], "piping")
         self.assertEqual(config["model"]["tier"], "lisflood")
-        self.assertNotIn("lisflood_exe", config["model"])
+        # Field test 2026-12-01: the LISFLOOD-FP the engine gate checked goes along (the fake one here).
+        self.assertEqual(config["model"].get("lisflood_exe"), os.environ["NDBREACH_LISFLOOD"])
 
     def test_folder_writes_exports_and_does_not_start_qgis(self):
         result = run_folder(DAM, ANALYSIS, str(self.root / "work"), self.log(), {"nd00199.par": "par text", "../no.par": "no"})

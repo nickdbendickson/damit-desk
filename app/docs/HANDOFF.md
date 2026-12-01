@@ -21,8 +21,9 @@ overridable (below) in case review renames them.
 One-dam runner CLI: `damit_cli.py` (or `damit_runner_cli.py`), searched in DamIT plugin folders (`damit_runner`,
 `damit_*`, `damit`, each in `scripts/` or at the plugin root) under the QGIS profiles on macOS
 (`~/Library/Application Support/QGIS/QGIS3/profiles/*/python/plugins`), Linux (`~/.local/share/QGIS/QGIS3/...`) and
-Windows (`%APPDATA%\QGIS\QGIS3\...`); when the `qgis_process` launcher sets `QGIS_CUSTOM_CONFIG_PATH`, only its
-`profiles` folder. ND analog: `ndbreach_cli.py` (North Dakota profile, below).
+Windows (`%APPDATA%\QGIS\QGIS3\...`) by `find_damit_cli`; the flood model button searches only the `profiles`
+folder of the `QGIS_CUSTOM_CONFIG_PATH` the `qgis_process` launcher sets, never those OS profile folders (field test
+2026-12-01), and runs `rundam` when it is not there. ND analog: `ndbreach_cli.py` (North Dakota profile, below).
 
 The compiled-in defaults live in `desktop/damit_desktop/algorithms.py` (`DEFAULT_ALGORITHMS`) and, for what the page
 shows before the desktop server answers, `src/lib/crest/handoff.ts`. Tests pin both.
@@ -56,16 +57,33 @@ did (Nick, 2026-11-22: damit-desk is the one desk). The US profile above is unch
 - **Overrides.** `DAMIT_ND_ALG_<ROLE>` and `DAMIT_ND_CLI`, or an `"nd"` section in `damit-handoff.json` with the same
   `algorithms` / `cli` / `cliNames` keys. A DamIT id is refused there (the two suites live in separate QGIS profiles).
 - **dam.json.** Written as `nd_dam_suite/dam_record` (the DWR plugins load no other format; same layout as
-  `damit/dam_record`). A `damit/dam_record` the desk wrote earlier is relabelled, its contents unchanged.
-- **Flood model (`ndbreach:rundam`).** Besides the dam values it gets `DAM_POINT=<lon>,<lat> [EPSG:4326]` (the drawn
-  breach point, else the dam's location; never the reservoir point), `ELEV_DATUM` for `TOP_FT` (the datum of the
-  desk's tied crest: NAVD88, or NGVD29 / local when the tie did not shift it) and `DEM_Z` when the DEM's elevation
-  units are chosen under the DEM field (a VRT mosaic has no unit tag, and "Read from the DEM" then stops the Runner).
-  Each is sent by option text, only when the installed Runner lists it.
-- **Runner CLI (`ndbreach_cli.py`).** Searched only under `<QGIS_CUSTOM_CONFIG_PATH>/profiles` when the `qgis_process`
-  launcher sets one (a suite or sandbox install), so it is the same Runner `qgis_process` loads; else the usual QGIS
-  profile folders. Run with the desk's own Python when the desk runs in a QGIS conda env (the suite's `ndqgis`). Its
-  config gets `dem.z_units` and `model.elev_datum`, and no dam line (its one-dam run takes none).
+  `damit/dam_record`). A `damit/dam_record` the desk wrote earlier is relabelled, its contents unchanged. Its
+  location (`lon` / `lat`, which the Runner takes as the dam point when none is given) is the drawn breach point,
+  else the middle of the drawn dam line, else the dam's own location, the reservoir point last. A top of dam with no
+  stated datum gets no `top_of_dam_datum` (field test 2026-12-01). `test_field_test_handoff.py` checks the file
+  against DamSafety Core's `dam_record.load` rules (ported). On a re-run the desk's own fields (name, NID ID,
+  height, storage, area, top of dam, streambed, their datums, location) take the desk's current value; a plugin's
+  value replaced that way is kept in `conflicts` (`applied: true`) and each change is one log line
+  (`height_ft 27.5 → 28.0 (desk)`). Other fields and the plugins' status entries are left as they are (code audit
+  2026-12-01). The same applies in the US profile.
+- **Flood model (`ndbreach:rundam`).** Besides the dam values it gets `DAM_NAME`, `DAM_LINES` (the drawn line),
+  `DAM_POINT=<lon>,<lat> [EPSG:4326]` (the drawn breach point, else the middle of the dam line, else the dam's
+  location; never the reservoir point; Point X / Point Y as `x,y [EPSG:<DEM>]` when they are filled in and the runner
+  CLI is not used), `ELEV_DATUM` for `TOP_FT` (the datum of the desk's tied crest: NAVD88, or NGVD29 / local when the
+  tie did not shift it) and `DEM_Z` when the DEM's elevation units are chosen under the DEM field (a VRT mosaic has no
+  unit tag, and "Read from the DEM" then stops the Runner). Each is sent by option text, only when the installed
+  Runner lists it. A top of dam whose datum the record does not state sends no `ELEV_DATUM`; the job log and the
+  result's `warnings` say the Runner will take it as NGVD29 and add the VERTCON shift (field test 2026-12-01).
+- **Runner CLI (`ndbreach_cli.py`).** Searched only under `<QGIS_CUSTOM_CONFIG_PATH>/profiles` of the `qgis_process`
+  launcher (a suite or sandbox install), so it is the same Runner `qgis_process` loads; never in the computer's own
+  QGIS profile folders (field test 2026-12-01: the Mac ran an older Runner from there). Without it the button runs
+  `rundam` and the log says why. Every `qgis_process` and CLI child gets the launcher's `QGIS_CUSTOM_CONFIG_PATH`. Run
+  with the desk's own Python when the desk runs in a QGIS conda env (the suite's `ndqgis`). Its config gets
+  `dem.z_units`, `model.elev_datum`, `dam.surface_area_top_ac`, `model.sim_time_hr` (the run's hours),
+  `model.lisflood_exe` / `model.anuga_python` (the engines the pre-run gate checked) and the dam line as
+  `layers.dam_lines` (with `layers.vector_crs` EPSG:4326; the installed CLI reads it in `batch` only, its one-dam run
+  places the dam by `dam.point`). A Point X / Point Y more than 1,000 DEM units from the desk's crest point (taken
+  into the DEM's CRS with GDAL) is a warning. It has no longest-duration key: a typed one is a warning.
 - **Classify (`ndhazard:classify`).** Also gets `SUBJECT_NID` (so the dam is not listed as a dam in series below
   itself) and, when the depth raster is the flood model's own, its `Velocity (Max).tif` and `Arrival Time.tif`.
 
@@ -212,8 +230,9 @@ Details:
   research solvers (MUSCL, DG2, sub-grid FV) stay in QGIS. **Run settings** (`run.maxRuns`, `run.durationMaxHr`
   from the panel's Advanced fold) fill the dam's `lisflood` box when positive; a line under the selects summarises
   engine, solver, cell size, runs and hours before Run. On the runner CLI route (Point X and Point Y) the DWR CLI
-  gets `model.cell_size_m` and `model.max_iterations` when they differ from its defaults (10 m, 6); it has no
-  longest-duration key, so a typed one is named in the log as not sent, and the summary says the CLI sets it. The
+  gets `model.cell_size_m`, `model.max_iterations` and `model.sim_time_hr` when they differ from its defaults (10 m,
+  6, automatic); it has no longest-duration key, so a typed one is a warning (log and `warnings`), and the summary
+  says the CLI sets it. The
   DamIT runner CLI gets none of them, and the log says so. DamIT Runner 0.2.0
   writes the run under `<work>/runs` and copies `Depth (Max).tif`, `Velocity (Max).tif`, `hmax_ft.tif` and the flood
   polygons into the dam folder; the app reports `RUN_FOLDER` and those paths.

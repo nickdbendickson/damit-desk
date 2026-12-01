@@ -42,8 +42,8 @@ from pathlib import Path
 args = sys.argv[1:]
 Path(os.environ["CALLS"]).open("a").write(" ".join(args) + "\n")
 LISTS = {
-    "rundam": ["DAM_ID", "NID_ID", "DAMS_FOLDER", "DEM", "DEM_Z", "DAM_POINT", "ELEV_DATUM", "METHOD", "TIER",
-               "LISFLOOD_EXE", "HEIGHT_FT", "STORAGE_ACFT", "TOP_FT", "AREA_AC", "DAM_LINES"],
+    "rundam": ["DAM_ID", "DAM_NAME", "NID_ID", "DAMS_FOLDER", "DEM", "DEM_Z", "DAM_POINT", "ELEV_DATUM", "METHOD",
+               "TIER", "LISFLOOD_EXE", "HEIGHT_FT", "STORAGE_ACFT", "TOP_FT", "AREA_AC", "DAM_LINES"],
     "classify": ["DAM_FOLDER", "DEPTH", "VELOCITY", "ARRIVAL", "DXV", "BASE_DEPTH", "SUBJECT_NID"],
 }
 ENUMS = {
@@ -189,7 +189,10 @@ class CliRouteTests(NdFloodBase):
         self.assertEqual(cfg["model"]["elev_datum"], "NAVD88")
         self.assertEqual(cfg["dem"]["z_units"], "meters")
         self.assertNotIn("failure_mode", cfg["breach"])
-        self.assertTrue(any("takes no dam line" in ln for ln in self.lines), self.lines)
+        # Field test 2026-12-01: the line goes where ndbreach_cli.py takes DWR dam lines (layers.dam_lines).
+        self.assertEqual(Path(cfg["layers"]["dam_lines"]).name, "dam_line.geojson")
+        self.assertEqual(cfg["layers"]["vector_crs"], "EPSG:4326")
+        self.assertTrue(any("layers.dam_lines" in ln for ln in self.lines), self.lines)
 
     def test_auto_units_stay_auto(self):
         self.assertEqual(self.run_cli(ABSARAKA)["dem"]["z_units"], "auto")

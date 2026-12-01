@@ -505,7 +505,9 @@ class NdFloodModelTests(Base):
             self.assertIn('Boann: model.lisflood_exe "gpu"', self.text())
             result = self.model("lisflood", dam)
             config = json.loads((Path(result["folder"]) / "runner_config.json").read_text(encoding="utf-8"))
-            self.assertEqual(config["model"], {"tier": "lisflood", "elev_datum": "NAVD88"})
+            # Field test 2026-12-01: LISFLOOD-FP goes by the path the engine gate checked (here the fake one).
+            self.assertEqual(config["model"], {"tier": "lisflood", "elev_datum": "NAVD88",
+                                               "lisflood_exe": os.environ["NDBREACH_LISFLOOD"]})
         self.assertEqual(self.runs("rundam"), [])
 
     def test_a_runner_cli_that_does_not_know_boann_is_named(self):
