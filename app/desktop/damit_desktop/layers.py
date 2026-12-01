@@ -315,6 +315,7 @@ DEM_TILE_PX = 2000
 #: The largest download the desk starts (GB of float32 cells): 1 m over 15 mi to each side is about 9.3 GB.
 DEM_MAX_GB = 10.0
 DEM_TILES_DIR = "dem_tiles"
+DEM_NODATA = -3.4028234663852886e38  # 3DEP's float32 fill for cells with no elevation
 _MILE_M = 1609.344
 _TILE_LIMIT = 40_000_000  # a 2000 x 2000 float32 tile is about 17 MB
 
@@ -440,29 +441,56 @@ def _write_vrt(path: Path, grid: dict, names: list[str]) -> None:
     out = [f'<VRTDataset rasterXSize="{grid["cols"]}" rasterYSize="{grid["rows"]}">',
            "  <SRS>EPSG:5070</SRS>",
            f"  <GeoTransform>{x0:.3f}, {cell:g}, 0, {y1:.3f}, 0, {-cell:g}</GeoTransform>",
-           '  <VRTRasterBand dataType="Float32" band="1">']
+           '  <VRTRasterBand dataType="Float32" band="1">',
+           f"    <NoDataValue>{DEM_NODATA!r}</NoDataValue>"]
     for tile, name in zip(grid["tiles"], names):
-        out += ["    <SimpleSource>",
+        out += ["    <ComplexSource>",
                 f'      <SourceFilename relativeToVRT="1">{escape(name)}</SourceFilename>',
                 "      <SourceBand>1</SourceBand>",
                 f'      <SrcRect xOff="0" yOff="0" xSize="{tile["w"]}" ySize="{tile["h"]}"/>',
                 f'      <DstRect xOff="{tile["col"]}" yOff="{tile["row"]}" xSize="{tile["w"]}" ySize="{tile["h"]}"/>',
-                "    </SimpleSource>"]
+                f"      <NODATA>{DEM_NODATA!r}</NODATA>",
+                "    </ComplexSource>"]
     out += ["  </VRTRasterBand>", "</VRTDataset>", ""]
     tmp = path.with_suffix(".vrt.part")
     tmp.write_text("\n".join(out), encoding="utf-8")
     os.replace(tmp, path)
 
 
-def _set_aside(path: Path, log) -> None:
-    """An older Get layers DEM the new one replaces: renamed to dem.previous.*, never deleted."""
-    if path.is_file():
-        old = path.with_name("dem.previous" + path.suffix)
-        try:
-            os.replace(path, old)
-            log(f"The earlier {path.name} is kept as {old.name}.")
-        except OSError as exc:
-            log(f"Could not set the earlier {path.name} aside ({exc}).")
+def _set_aside(path: Path, log) -> bool:
+    """An older Get layers dem.tif the new DEM replaces: renamed to dem.previous.tif (dem.previous.2.tif, ... when that
+    is taken), never deleted. False when it could not be moved (on Windows, open in QGIS)."""
+    if not path.is_file():
+        return True
+    old = path.with_name("dem.previous" + path.suffix)
+    k = 1
+    while old.exists():
+        k += 1
+        old = path.with_name(f"dem.previous.{k}{path.suffix}")
+    try:
+        os.replace(path, old)
+    except OSError as exc:
+        log(f"Could not move the earlier {path.name} aside ({exc}). Close it in QGIS or any other program, then press "
+            "Get layers again: what was downloaded is kept.")
+        return False
+    log(f"The earlier {path.name} is kept as {old.name}.")
+    return True
+
+
+def _drop_vrt(work: Path, log, why: str) -> bool:
+    """<work>/dem.vrt is only a list of dem_tiles/, so it is removed (not kept) when its tiles are about to change or
+    another DEM replaces it. False when it could not be removed."""
+    vrt = work / "dem.vrt"
+    if not vrt.is_file():
+        return True
+    try:
+        vrt.unlink()
+    except OSError as exc:
+        log(f"Could not remove the earlier dem.vrt ({exc}). Close it in QGIS or any other program, then press Get "
+            "layers again.")
+        return False
+    log(f"The earlier dem.vrt was removed: {why}.")
+    return True
 
 
 def download_dem(work: Path, dam: dict, log, fetch=None, cancel=None, retries: int = 5, pause: float = 5.0) -> dict:
@@ -471,7 +499,11 @@ def download_dem(work: Path, dam: dict, log, fetch=None, cancel=None, retries: i
     choice = dem_choice((dam or {}).get("demDownload"))
     grid = dem_grid(dam, choice)
     if grid is None:
-        log("No drawn area and no dam location, so nothing was downloaded.")
+        if choice.get("sizeMi") is not None and _drawn_box(dam):
+            log(f"{choice['sizeMi']:g} mi to each side of the dam needs the dam's location, and this dam has none. "
+                "Choose the drawn area, or set the dam's location. Nothing was downloaded.")
+        else:
+            log("No drawn area and no dam location, so nothing was downloaded.")
         return {"ok": False, "stopped": True}
     lon0, lat0, lon1, lat1 = grid["lonlat"]
     n = len(grid["tiles"])
@@ -496,6 +528,9 @@ def download_dem(work: Path, dam: dict, log, fetch=None, cancel=None, retries: i
         except (OSError, ValueError):
             same = False
         if not same:
+            # dem.vrt lists these tiles: it goes first, so a stop part way never leaves it over tiles of another grid
+            if not _drop_vrt(work, log, "the new area or grid replaces its tiles"):
+                return {"ok": False, "stopped": True}
             for old in tiles_dir.glob("tile_*.tif"):
                 old.unlink()
             req.write_text(json.dumps(key), encoding="utf-8")
@@ -528,14 +563,17 @@ def download_dem(work: Path, dam: dict, log, fetch=None, cancel=None, retries: i
             os.replace(part, dest)
             if i == n or i % 10 == 0:
                 log(f"DEM: {i} of {n} requests done.")
+    # the desk reads dem.tif before dem.vrt (qgis_run.dem_path), so the one it does not write must go first
     if single:
         dem = work / "dem.tif"
-        _set_aside(dem, log)
-        _set_aside(work / "dem.vrt", log)
+        if not (_drop_vrt(work, log, "the new download is one dem.tif (its tiles stay in dem_tiles, so the same area "
+                                     "and grid again rebuilds it at once)") and _set_aside(dem, log)):
+            return {"ok": False, "stopped": True}
         os.replace(work / "dem.download.part", dem)
     else:
         dem = work / "dem.vrt"
-        _set_aside(work / "dem.tif", log)
+        if not _set_aside(work / "dem.tif", log):
+            return {"ok": False, "stopped": True}
         _write_vrt(dem, grid, names)
     log(f"DEM: {dem} (3DEP, {grid['cell']:g} m, {grid['cols']:,} x {grid['rows']:,} cells, EPSG:5070, metres).")
     return {"ok": True, "dem": str(dem), "grid": {k: grid[k] for k in ("cols", "rows", "cell", "gb")}}
@@ -549,6 +587,8 @@ def download_aoi(work: Path, dam: dict, log, fetch=None, cancel=None) -> dict:
     if dem is None and not _dam_point(dam) and not _drawn_box(dam):
         return {"ok": False, "stopped": True}
     grid = dem_grid(dam, dem_choice((dam or {}).get("demDownload")))
+    if grid is None:
+        return {"ok": False, "stopped": True}
     minx, miny, maxx, maxy = grid["lonlat"]
     out_dir = work / "aoi"
     for layer, name in NHD_LAYERS:

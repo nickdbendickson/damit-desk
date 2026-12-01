@@ -1173,7 +1173,7 @@ def _settings_path(root: Path, log, only_ids: str | None = None, classification:
     screen_engine: "boann" asks the screener for Boann (layers.write_settings writes its keys); "builtin", the
     default, writes no engine key, so the screener runs its own default, the built-in engine."""
     data = find_data_folder()
-    local_dem = str(root / "dem.tif") if (root / "dem.tif").is_file() else None
+    local_dem = next((str(p) for p in (root / "dem.tif", root / "dem.vrt") if p.is_file()), None)
     terrain = dem or data_dem(data) or local_dem
     engine = screen_engine_choice(screen_engine)
     path = write_settings(root, data, terrain, only_ids, classification, screen_engine=engine)
@@ -2780,8 +2780,8 @@ def run_finder(dam: dict, analysis: dict, work: str | None, log, files=None, con
     if prepared is None:
         return {"ok": False, "stopped": True, "folder": "", "work": ""}
     root, folder = prepared
-    dem = _raster(dam.get("demPath")) or _raster(os.environ.get("DAMIT_DEM")) or desk_dem() or (
-        str(root / "dem.tif") if (root / "dem.tif").is_file() else None
+    dem = _raster(dam.get("demPath")) or _raster(os.environ.get("DAMIT_DEM")) or desk_dem() or next(
+        (str(p) for p in (root / "dem.tif", root / "dem.vrt") if p.is_file()), None
     )
     if not dem:
         log("No DEM. Finder was not started. Choose a DEM, or set DAMIT_DEM.")

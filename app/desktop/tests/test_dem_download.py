@@ -177,6 +177,88 @@ class DemDownloadTest(unittest.TestCase):
         self.assertIsNotNone(seen["cancel"])
         self.assertEqual(layers.dem_choice(seen["dam"]["demDownload"]), {"sizeMi": 10.0, "cellM": 1.0})
 
+    def test_a_new_grid_removes_the_old_vrt_before_its_tiles_change(self):
+        download_dem(self.work, dict(DAM, demDownload={"sizeMi": 3, "cellM": 3}), self.log, fetch=self.fetch, pause=0)
+        self.assertTrue((self.work / "dem.vrt").is_file())
+        cancel = threading.Event()
+
+        def fetch_then_cancel(url, dest):
+            self.fetch(url, dest)
+            cancel.set()
+
+        result = download_dem(self.work, dict(DAM, demDownload={"sizeMi": 3, "cellM": 2}), self.log,
+                              fetch=fetch_then_cancel, cancel=cancel, pause=0)
+        self.assertTrue(result.get("cancelled"))
+        self.assertFalse((self.work / "dem.vrt").exists(), "no dem.vrt over tiles of another grid")
+        from damit_desktop import qgis_run
+        self.assertNotEqual(Path(qgis_run.dem_path(self.work, {}) or "").name, "dem.vrt")
+
+    def test_one_tile_after_several_drops_the_vrt_and_the_same_request_rebuilds_it(self):
+        tiled = dict(DAM, demDownload={"sizeMi": 3, "cellM": 3})
+        download_dem(self.work, tiled, self.log, fetch=self.fetch, pause=0)
+        download_dem(self.work, DAM, self.log, fetch=self.fetch, pause=0)
+        self.assertTrue((self.work / "dem.tif").is_file())
+        self.assertFalse((self.work / "dem.vrt").exists())
+        self.urls.clear()
+        result = download_dem(self.work, tiled, self.log, fetch=self.fetch, pause=0)
+        self.assertTrue(result["ok"])
+        self.assertEqual(self.urls, [])
+        self.assertEqual((self.work / "dem.previous.tif").read_bytes(), b"tile")
+
+    def test_earlier_dems_set_aside_are_not_overwritten(self):
+        self.work.mkdir(parents=True)
+        for body in (b"first", b"second"):
+            (self.work / "dem.tif").write_bytes(body)
+            download_dem(self.work, dict(DAM, demDownload={"sizeMi": 3, "cellM": 3}), self.log, fetch=self.fetch,
+                         pause=0)
+        self.assertEqual((self.work / "dem.previous.tif").read_bytes(), b"first")
+        self.assertEqual((self.work / "dem.previous.2.tif").read_bytes(), b"second")
+
+    def test_an_old_dem_tif_that_cannot_move_stops_the_download_instead_of_shadowing_it(self):
+        self.work.mkdir(parents=True)
+        (self.work / "dem.tif").write_bytes(b"old")
+        real = layers.os.replace
+
+        def locked(src, dst):
+            if Path(src).name == "dem.tif":
+                raise PermissionError("in use")
+            return real(src, dst)
+
+        layers.os.replace = locked
+        self.addCleanup(setattr, layers.os, "replace", real)
+        result = download_dem(self.work, dict(DAM, demDownload={"sizeMi": 3, "cellM": 3}), self.log,
+                              fetch=self.fetch, pause=0)
+        self.assertFalse(result["ok"])
+        self.assertFalse((self.work / "dem.vrt").exists())
+        self.assertTrue(any("Close it in QGIS" in line for line in self.lines))
+        layers.os.replace = real
+        self.urls.clear()
+        self.assertTrue(download_dem(self.work, dict(DAM, demDownload={"sizeMi": 3, "cellM": 3}), self.log,
+                                     fetch=self.fetch, pause=0)["ok"])
+        self.assertEqual(self.urls, [], "the tiles were kept")
+
+    def test_the_vrt_carries_the_3dep_nodata(self):
+        dam = dict(DAM, demDownload={"sizeMi": 3, "cellM": 3})
+        download_dem(self.work, dam, self.log, fetch=self.fetch, pause=0)
+        text = (self.work / "dem.vrt").read_text(encoding="utf-8")
+        self.assertIn("<NoDataValue>-3.4028234663852886e+38</NoDataValue>", text)
+        self.assertEqual(text.count("<NODATA>-3.4028234663852886e+38</NODATA>"), 4)
+
+    def test_mile_size_without_a_dam_location_stops_cleanly(self):
+        aoi = {"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [[
+            [-97.6, 46.8], [-97.2, 46.8], [-97.2, 47.1], [-97.6, 47.1], [-97.6, 46.8]]]}}
+        result = download_aoi(self.work, {"geometry": {"aoi": aoi}, "demDownload": {"sizeMi": 10, "cellM": 10}},
+                              self.log, fetch=self.fetch)
+        self.assertFalse(result["ok"])
+        self.assertEqual(self.urls, [])
+        self.assertTrue(any("needs the dam's location" in line for line in self.lines))
+
+    def test_finder_and_settings_find_the_tiled_dem(self):
+        from damit_desktop import qgis_run
+        download_dem(self.work, dict(DAM, demDownload={"sizeMi": 3, "cellM": 3}), self.log, fetch=self.fetch, pause=0)
+        src = Path(qgis_run.__file__).read_text(encoding="utf-8")
+        self.assertEqual(src.count('(root / "dem.tif", root / "dem.vrt")'), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

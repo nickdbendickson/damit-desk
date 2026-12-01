@@ -2292,7 +2292,15 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
   const field = "mt-1 h-10 w-full rounded-sm border border-line bg-paper px-3 text-sm";
   const btn =
     "inline-flex h-10 items-center rounded-sm border border-water bg-water px-3 text-sm text-card disabled:cursor-not-allowed disabled:opacity-50";
-  const demEst = demEstimate({ size: handoff.demSize, cell: handoff.demCell, aoi: lonLatBox(dam.geometry?.aoi?.geometry?.coordinates) });
+  const demEst = demEstimate({
+    size: handoff.demSize,
+    cell: handoff.demCell,
+    aoi: lonLatBox(dam.geometry?.aoi?.geometry?.coordinates),
+    located:
+      lonLatBox(dam.geometry?.breachPoint?.geometry?.coordinates) !== null ||
+      lonLatBox(dam.geometry?.reservoirPoint?.geometry?.coordinates) !== null ||
+      (Number.isFinite(dam.lat) && Number.isFinite(dam.lon)),
+  });
   return (
     <div className="scroll-mt-4 rounded-md border border-line bg-card p-4" id="handoff-panel" data-testid="handoff-panel">
       <h3 className="text-lg">Run the DamIT plugins in QGIS</h3>
