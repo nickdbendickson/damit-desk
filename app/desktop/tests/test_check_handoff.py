@@ -23,8 +23,11 @@ ALGS = [(DEFAULT_ALGORITHMS[r], r) for r in qgis_run.CHECK_ROLES]
 FAKE = """#!/usr/bin/env python3
 import os, sys, time
 known = os.environ.get("KNOWN_ALGS", "").split(",")
+if len(sys.argv) > 2 and sys.argv[1] == "help" and os.environ.get("HELP_LOG"):
+    with open(os.environ["HELP_LOG"], "a") as f:
+        f.write(sys.argv[2] + "\\n")
 if len(sys.argv) > 2 and sys.argv[1] == "help" and sys.argv[2] in os.environ.get("SLOW_ALGS", "").split(","):
-    time.sleep(30)
+    time.sleep(float(os.environ.get("SLOW_SECONDS") or 30))
 if len(sys.argv) > 2 and sys.argv[1] == "help":
     if sys.argv[2] in known:
         print("----------------\\nAlgorithm\\n----------------\\n" + sys.argv[2])
@@ -137,34 +140,75 @@ class CheckTests(unittest.TestCase):
         self.assertNotIn("Install", text)
         self.assertNotIn("not installed", text)
 
+    def helps(self, wait: float = 0.0) -> list[str]:
+        """The helps the fake qgis_process was started for (waits up to `wait` s for the first one to log itself)."""
+        log = Path(self.tmp.name) / "help.log"
+        end = time.monotonic() + wait
+        while not log.is_file() and time.monotonic() < end:
+            time.sleep(0.05)
+        return log.read_text(encoding="utf-8").split() if log.is_file() else []
+
+    def forget(self, exe: str, alg: str) -> None:
+        for cache in (qgis_run._ENUM_HELP, qgis_run._HELP_FAIL, qgis_run._HELP_TIMED_OUT):
+            cache.pop((exe, alg), None)
+
     def test_a_retry_in_progress_still_reads_as_no_answer(self):
-        # While one job asks qgis_process again after a timeout, another job reading the cache must see "no answer",
-        # not a missing plugin, and must not start a second help of its own.
+        # While one job asks qgis_process again after a timeout, another job must see "no answer", not a missing
+        # plugin, and must not start a second help of its own on the busy computer, however long the retry runs
+        # (past HELP_RETRY_S too). A cancelled retry leaves the cache as it found it.
         exe, alg = str(self.exe), "damit_run:rundam"
-        os.environ["KNOWN_ALGS"] = alg
-        os.environ["SLOW_ALGS"] = alg
         cancel = threading.Event()
+        old_mark = time.monotonic() - 1.0
+        env = {"KNOWN_ALGS": alg, "SLOW_ALGS": alg, "HELP_LOG": str(Path(self.tmp.name) / "help.log")}
         try:
-            qgis_run._ENUM_HELP[(exe, alg)] = None
-            qgis_run._HELP_FAIL[(exe, alg)] = "qgis_process help did not answer"
-            qgis_run._HELP_TIMED_OUT[(exe, alg)] = time.monotonic() - qgis_run.HELP_RETRY_S - 1
-            first = threading.Thread(target=qgis_run.algorithm_available, args=(exe, alg, cancel))
-            first.start()
-            time.sleep(0.5)                              # the retry is running (help sleeps 30 s)
-            start = time.monotonic()
-            self.assertFalse(qgis_run.algorithm_available(exe, alg))
-            self.assertLess(time.monotonic() - start, 1)
-            self.assertTrue(qgis_run.help_timed_out(exe, alg))
-            cancel.set()
-            first.join(10)
-            self.assertFalse(first.is_alive())
-            self.assertTrue(qgis_run.help_timed_out(exe, alg))   # a cancelled retry learned nothing
+            with mock.patch.dict(os.environ, env), mock.patch.object(qgis_run, "HELP_RETRY_S", 0.2):
+                qgis_run._ENUM_HELP[(exe, alg)] = None
+                qgis_run._HELP_FAIL[(exe, alg)] = "qgis_process help did not answer"
+                qgis_run._HELP_TIMED_OUT[(exe, alg)] = old_mark
+                first = threading.Thread(target=qgis_run.algorithm_available, args=(exe, alg, cancel))
+                first.start()
+                time.sleep(1.0)                          # the retry runs on, past HELP_RETRY_S (help sleeps 30 s)
+                for _ in range(2):
+                    start = time.monotonic()
+                    self.assertFalse(qgis_run.algorithm_available(exe, alg))
+                    self.assertLess(time.monotonic() - start, 1)
+                    self.assertTrue(qgis_run.help_timed_out(exe, alg))
+                    time.sleep(0.3)
+                self.assertEqual(self.helps(wait=10), [alg])    # one help, not one per job
+                cancel.set()
+                first.join(10)
+                self.assertFalse(first.is_alive())
+                self.assertEqual(qgis_run._HELP_TIMED_OUT.get((exe, alg)), old_mark)
+                self.assertIsNone(qgis_run._ENUM_HELP[(exe, alg)])
+                self.assertNotIn((exe, alg), qgis_run._HELP_RUNNING)
         finally:
             cancel.set()
-            os.environ.pop("SLOW_ALGS", None)
-            qgis_run._ENUM_HELP.pop((exe, alg), None)
-            qgis_run._HELP_FAIL.pop((exe, alg), None)
-            qgis_run._HELP_TIMED_OUT.pop((exe, alg), None)
+            self.forget(exe, alg)
+
+    def test_jobs_asking_at_once_share_one_help(self):
+        # The first help of a session: a second job waits for the running one instead of loading QGIS again, and its
+        # own Cancel still stops its wait.
+        exe, alg = str(self.exe), "damit_run:rundam"
+        env = {"KNOWN_ALGS": alg, "SLOW_ALGS": alg, "SLOW_SECONDS": "2", "HELP_LOG": str(Path(self.tmp.name) / "help.log")}
+        got: dict[str, object] = {}
+        self.forget(exe, alg)
+        try:
+            with mock.patch.dict(os.environ, env):
+                first = threading.Thread(target=lambda: got.setdefault("a", qgis_run.algorithm_available(exe, alg)))
+                first.start()
+                time.sleep(0.3)
+                cancel = threading.Event()
+                cancel.set()
+                start = time.monotonic()
+                self.assertFalse(qgis_run.algorithm_available(exe, alg, cancel))     # cancelled while waiting
+                self.assertLess(time.monotonic() - start, 1)
+                self.assertTrue(qgis_run.algorithm_available(exe, alg))              # waits for the first one
+                first.join(10)
+            self.assertIs(got.get("a"), True)
+            self.assertEqual(self.helps(), [alg])
+            self.assertFalse(qgis_run.help_timed_out(exe, alg))
+        finally:
+            self.forget(exe, alg)
 
     def test_a_cancel_during_help_adds_no_missing_row(self):
         os.environ["KNOWN_ALGS"] = ",".join(a for a, _ in ALGS)

@@ -461,6 +461,26 @@ class HandoffRunTests(Base):
         self.assertNotIn((exe, "damit_screen:preflight"), qr._ENUM_HELP)
         self.assertFalse(qr.help_timed_out(exe, "damit_screen:preflight"))
 
+    def test_cancel_while_qgis_loads_plugins_stops_the_data_download(self):
+        # Download layers looks up the dam's state in STATE first; that help, too, stops on Cancel, and a slow QGIS
+        # is not reported as a state missing from the list.
+        cancel = threading.Event()
+        timer = threading.Timer(0.5, cancel.set)
+        start = time.monotonic()
+        with mock.patch.dict(os.environ, {"QGIS_SLOW": "damit_data:download"}):
+            timer.start()
+            try:
+                result = qr.run_data({**DAM, "nid": "ND00199"}, ANALYSIS, str(self.root / "work"), self.log, cancel=cancel)
+            finally:
+                timer.cancel()
+        self.assertLess(time.monotonic() - start, 15)
+        self.assertTrue(result.get("cancelled"), (result, self.lines))
+        self.assertIn("Cancelled. The data download was not started.", self.lines)
+        text = " ".join(self.lines)
+        self.assertNotIn("STATE list", text)
+        self.assertNotIn("Install", text)
+        self.assertNotIn("run ", self.calls_text())
+
     def test_the_preflight_waits_as_long_as_help(self):
         # The preflight loads every plugin too, so it gets the same limit as qgis_process help (DAMIT_HELP_TIMEOUT_S).
         seen = []

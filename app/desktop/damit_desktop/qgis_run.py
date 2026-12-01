@@ -719,6 +719,12 @@ _HELP_FAIL: dict[tuple[str, str], str] = {}
 #: When `qgis_process help` last timed out, per (exe, alg). A timeout is not an answer: it is kept only HELP_RETRY_S, so
 #: a moment when the computer was busy does not stop the buttons until the desk restarts.
 _HELP_TIMED_OUT: dict[tuple[str, str], float] = {}
+#: The `qgis_process help` running now, per (exe, alg): set when it ends. Jobs run in threads of their own, and on a
+#: busy computer one help can take minutes, so a second job never starts another help for the same algorithm.
+_HELP_RUNNING: dict[tuple[str, str], threading.Event] = {}
+#: Guards the help caches above (_ENUM_HELP, _HELP_FAIL, _HELP_TIMED_OUT, _HELP_RUNNING). Never held while qgis_process
+#: runs.
+_HELP_LOCK = threading.Lock()
 HELP_RETRY_S = 60.0
 HELP_TIMEOUT_S = 600.0
 
@@ -793,31 +799,48 @@ def help_text(exe: str, alg: str, cancel: threading.Event | None = None) -> str 
     """`qgis_process help alg` (cached per exe/alg), or None when help did not succeed.
 
     help_failure(exe, alg) is the reason (crash, exit code, or not installed) when this is None. cancel stops a help
-    still running; nothing is cached then (the caller checks cancel before calling a None a missing algorithm).
+    still running, or the wait for another job's; nothing is cached then (the caller checks cancel before calling a
+    None a missing algorithm). Only one help per algorithm runs at a time: while one runs, a job that has no answer
+    yet waits for it, and a job that has a timed-out answer gets that at once ("no answer in time", help_timed_out),
+    so a busy computer is not asked twice.
     """
     key = (exe, alg)
-    timed_out = _HELP_TIMED_OUT.get(key)
-    if key not in _ENUM_HELP or (timed_out is not None and time.monotonic() - timed_out > HELP_RETRY_S):
-        if timed_out is not None:
-            # Still "no answer" while the retry runs: another job reading the cached None now must see a timeout,
-            # not a missing plugin (and must not start a second retry).
-            _HELP_TIMED_OUT[key] = time.monotonic()
+    while True:
+        with _HELP_LOCK:
+            running = _HELP_RUNNING.get(key)
+            if running is None:
+                timed_out = _HELP_TIMED_OUT.get(key)
+                if key in _ENUM_HELP and (timed_out is None or time.monotonic() - timed_out <= HELP_RETRY_S):
+                    return _ENUM_HELP[key]
+                running = _HELP_RUNNING[key] = threading.Event()
+                break
+            if key in _ENUM_HELP:
+                # Another job is asking again after a timeout: until it ends, the answer is still "no answer".
+                return _ENUM_HELP[key]
+        # The first help for this algorithm is running in another job: wait for its answer, Cancel still works.
+        while not running.wait(0.2):
+            if cancel is not None and cancel.is_set():
+                return None
+    try:
         out, exc = _ask_help(exe, alg, help_timeout(), cancel)
-        if out is None and exc is None:                  # cancelled: nothing was learned
-            if timed_out is not None:
-                _HELP_TIMED_OUT[key] = timed_out
-            return _ENUM_HELP.get(key)
-        if out is not None and out.returncode == 0 and out.stdout.strip():
-            _ENUM_HELP[key] = out.stdout
-            _HELP_FAIL.pop(key, None)
-        else:
-            _ENUM_HELP[key] = None
-            _HELP_FAIL[key] = _help_fail_reason(exe, alg, out, exc)
-        if isinstance(exc, subprocess.TimeoutExpired):
-            _HELP_TIMED_OUT[key] = time.monotonic()
-        else:
-            _HELP_TIMED_OUT.pop(key, None)
-    return _ENUM_HELP[key]
+        with _HELP_LOCK:
+            if out is None and exc is None:              # cancelled: nothing was learned, the cache stays as it was
+                return _ENUM_HELP.get(key)
+            if out is not None and out.returncode == 0 and out.stdout.strip():
+                _ENUM_HELP[key] = out.stdout
+                _HELP_FAIL.pop(key, None)
+            else:
+                _ENUM_HELP[key] = None
+                _HELP_FAIL[key] = _help_fail_reason(exe, alg, out, exc)
+            if isinstance(exc, subprocess.TimeoutExpired):
+                _HELP_TIMED_OUT[key] = time.monotonic()
+            else:
+                _HELP_TIMED_OUT.pop(key, None)
+            return _ENUM_HELP[key]
+    finally:
+        with _HELP_LOCK:
+            _HELP_RUNNING.pop(key, None)
+        running.set()
 
 
 def help_timed_out(exe: str, alg: str) -> bool:
@@ -2687,9 +2710,14 @@ def run_data(dam: dict, analysis: dict, work: str | None, log, files=None, confi
     Path(data).mkdir(parents=True, exist_ok=True)
     values: dict = {"FOLDER": data}
     state = _state_code(dam)
-    if state:
-        index = enum_match(find_qgis_process() or "", cfg_alg("data", config), "STATE",
-                           lambda text: text.strip().upper().startswith(state))
+    exe, alg = find_qgis_process() or "", cfg_alg("data", config)
+    if state and exe and not algorithm_available(exe, alg, cancel):
+        # Ask help here, where Cancel works (it can take minutes on a busy computer); a missing algorithm or no answer
+        # in time is reported by _plugin below, not as a state missing from the STATE list.
+        if _cancelled(cancel, log, "The data download"):
+            return {"ok": False, "stopped": True, "cancelled": True, "folder": str(folder), "work": str(root)}
+    elif state and exe:
+        index = enum_match(exe, alg, "STATE", lambda text: text.strip().upper().startswith(state))
         if index is not None:
             values["STATE"] = index
             log(f"Data download for {state}.")
