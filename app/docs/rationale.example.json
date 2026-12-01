@@ -5,7 +5,7 @@
   "software": {
     "app": "DamIT Desk",
     "appVersion": "0.2.0+local",
-    "engineVersion": "crest-desk-engine 2026.11.12",
+    "engineVersion": "crest-desk-engine 2026.12.01",
     "classifyAlgorithm": "damit:classify",
     "profile": "us"
   },

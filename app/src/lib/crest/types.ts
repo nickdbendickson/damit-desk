@@ -133,6 +133,16 @@ export type DamRecord = {
   isNew?: boolean;
   /** A note shown with the screen (sample records). */
   sampleNote?: string;
+  /**
+   * A sample record that ships with the desk (samples.ts SAMPLE_DAMS). Badged "Sample" in the dam list. Never set from
+   * an id: ND00199 is also a real NID dam, and a user record filled from the NID is not a sample.
+   */
+  isSample?: boolean;
+  /**
+   * "I checked: keep my value": the user confirmed a crest more than 5 ft from the DEM crest (engine.ts DEM_STOP_FT),
+   * so the mismatch is a warning, not a stop. Cleared when the crest or the DEM crest changes (store.ts applyPatch).
+   */
+  demCheckedKeep?: boolean;
   /** LISFLOOD-FP export settings. Default: 10 m cells, point = breach location in UTM 14N. */
   lisflood?: { cellSizeM?: number; pointX?: number; pointY?: number };
   /** Reservoir surface area at the top of dam (acres). Sets the storage-depth curve for routing. */

@@ -1,7 +1,7 @@
 import { AXES, rankReceptor } from "./acer.ts";
 import { type AoiExtent, aoiExtent, downstreamDirection, fmtAc, fmtKm, hasAoi, readAoi } from "./aoi.ts";
 import { isGenericSeed } from "./samples.ts";
-import { vertconShiftFt } from "./vertcon.ts";
+import { cachedVertconShiftFt } from "./vertcon.ts";
 import { warning, warningTexts, type Warning } from "./warnings.ts";
 import { ACFT, ACRE, CFS, FT, froehlich1995Peak, froehlich2008, Reservoir, routedHydrograph, thin } from "./breach.ts";
 import type {
@@ -28,7 +28,7 @@ const TIE_BAND = 100;
 /** A routed breach peak past this multiple of the Froehlich (1995) check gets a note (see analyze). */
 export const BREACH_CHECK_RATIO = 1.5;
 
-export const ENGINE_VERSION = "crest-desk-engine 2026.11.12";
+export const ENGINE_VERSION = "crest-desk-engine 2026.12.01";
 
 export const STEPS = [
   { id: "setup", label: "Guided setup" },
@@ -51,6 +51,33 @@ function finite(n: number, fallback: number) {
 
 export function isLocalElev(ft: number) {
   return Number.isFinite(ft) && ft >= 0 && ft <= 300;
+}
+
+/** The crest is within this of the DEM crest: the two agree (DEM crest datum check, datum-suggest.ts). */
+export const DEM_MATCH_FT = 0.5;
+/** Past this the DEM crest and the crest disagree enough to hold the record (a stop) until the user confirms it. */
+export const DEM_STOP_FT = 5;
+
+/** North Dakota's bounding box (degrees), with a small margin. */
+const ND_BOX = { south: 45.9, north: 49.05, west: -104.1, east: -96.5 };
+
+/**
+ * A North Dakota dam (the ND profile's dams): an ND NID ID, else a location inside North Dakota. The 500–3,600 ft
+ * DEM-crest band is North Dakota's ground range, so it applies only to these (field test 2026-12-01).
+ */
+export function isNdDam(dam: DamRecord): boolean {
+  const id = String(dam.nidId || dam.nid || "").trim().toUpperCase();
+  if (/^ND\d{3,}$/.test(id)) return true;
+  const loc = damLocation(dam);
+  return loc != null && loc.lat >= ND_BOX.south && loc.lat <= ND_BOX.north && loc.lon >= ND_BOX.west && loc.lon <= ND_BOX.east;
+}
+
+/**
+ * Whether the 0–300 ft "local crest" rule applies: only to a crest stated in a Local (or not yet chosen) datum. A crest
+ * stated NAVD88 or NGVD29 is taken as stated even when it is low (a coastal dam), never re-read as local.
+ */
+export function localCrestRule(dam: Pick<DamRecord, "crestFt" | "statedDatum">): boolean {
+  return (dam.statedDatum === "Local" || dam.statedDatum === "") && isLocalElev(dam.crestFt);
 }
 
 function signed(n: number) {
@@ -123,6 +150,8 @@ function tieValue(
   offset: number | null,
   crestNavd: number,
   localRecord: boolean,
+  /** A real-datum record with a low (0–300 ft) crest: its low elevations are real, not local. */
+  lowRealDatum = false,
 ): Tied {
   if (!Number.isFinite(stated)) return { navd: null, warning: null };
   if (localRecord && offset != null) {
@@ -138,7 +167,7 @@ function tieValue(
     }
     return { navd, warning: null };
   }
-  if (!localRecord && isLocalElev(stated)) {
+  if (!localRecord && !lowRealDatum && isLocalElev(stated)) {
     return {
       navd: null,
       warning: `${label} ${fmtFt(stated)} ft is in the 0–300 ft band on a real-datum record. Not used as given.`,
@@ -301,7 +330,7 @@ const START_POOL_MIN_HEAD_FT = 0.5;
 function startingPool(
   dam: DamRecord,
   pool: Tied,
-  g: { topM: number; breachBottomM: number; offsetFt: number | null; crestNavd: number; localRecord: boolean },
+  g: { topM: number; breachBottomM: number; offsetFt: number | null; crestNavd: number; localRecord: boolean; lowRealDatum?: boolean },
 ): { basis: StartPool; wse0M: number; label: string; warnings: string[] } {
   const top = { basis: "top" as const, wse0M: g.topM, label: START_POOL_LABEL.top };
   const choice: StartPool = dam.startPool === "normal" || dam.startPool === "elevation" ? dam.startPool : "top";
@@ -315,7 +344,7 @@ function startingPool(
   } else {
     const stated = dam.startPoolFt ?? Number.NaN;
     if (!Number.isFinite(stated)) return fallback("no elevation is entered.");
-    tied = tieValue("Starting pool", stated, g.offsetFt, g.crestNavd, g.localRecord);
+    tied = tieValue("Starting pool", stated, g.offsetFt, g.crestNavd, g.localRecord, g.lowRealDatum);
   }
   if (tied.navd == null) return fallback(`the ${name} could not be tied to NAVD88${tied.warning && choice === "elevation" ? ` (${tied.warning})` : ""}.`);
   const wse0M = tied.navd * FT;
@@ -339,7 +368,9 @@ export function analyze(dam: DamRecord): Analysis {
   const heightM = heightFt * FT;
   const volumeM3 = storage * ACFT;
 
-  const localCrest = isLocalElev(dam.crestFt);
+  const localCrest = localCrestRule(dam);
+  // A real-datum record (NAVD88 / NGVD29) whose crest itself is low: its other low elevations are real too.
+  const lowRealDatum = !localCrest && isLocalElev(dam.crestFt);
   let offsetFt: number | null = null;
   let crestNavd = finite(dam.crestFt, 1000);
   let rule = "Stated elevations used as NAVD88.";
@@ -349,10 +380,15 @@ export function analyze(dam: DamRecord): Analysis {
     // in range BEFORE using it: a missing DEM crest must not fall back to a fabricated value (1000 ft sits inside the
     // 500–3,600 band, so the old fallback silently invented an offset and fed it to the breach, depths and screen with
     // no warning). Not finite, or out of band, lands in the flagged branch, which forces the screen to Review below.
+    // The 500–3,600 ft band is North Dakota's ground range; elsewhere any DEM crest above the local crest ties it.
     const dem = finite(dam.demCrestFt, NaN);
-    if (!Number.isFinite(dem) || dem < 500 || dem > 3600) {
+    const nd = isNdDam(dam);
+    const outOfBand = nd ? dem < 500 || dem > 3600 : dem <= dam.crestFt;
+    if (!Number.isFinite(dem) || outOfBand) {
       rule = Number.isFinite(dem)
-        ? "0–300 ft crest, but the DEM crest is outside 500–3,600 ft. Flagged for review."
+        ? nd
+          ? "0–300 ft crest, but the DEM crest is outside 500–3,600 ft. Flagged for review."
+          : "0–300 ft crest, but the DEM crest is not above it. Flagged for review."
         : "0–300 ft crest, but no DEM crest was entered to tie it. Flagged for review.";
       warnings.push(warning("W-D1", "No DEM tie. Crest left unconverted.", "stop"));
       // Leave the crest genuinely unconverted — the stated local value, offset null — in BOTH the missing and the
@@ -367,7 +403,8 @@ export function analyze(dam: DamRecord): Analysis {
   } else if (dam.statedDatum === "NGVD29") {
     const loc = damLocation(dam);
     const manual = finite(dam.datumOffsetFt ?? NaN, NaN);
-    const grid = loc ? vertconShiftFt(loc.lon, loc.lat) : null;
+    // The server's US-wide VERTCON when it was fetched for this point (vertcon.ts prefetchVertcon), else the ND grid.
+    const grid = loc ? cachedVertconShiftFt(loc.lon, loc.lat) : null;
     if (Number.isFinite(manual) && manual !== 0) {
       offsetFt = manual;
       rule = `NGVD29 to NAVD88 by the offset you entered, ${signed(manual)} ft.`;
@@ -379,7 +416,7 @@ export function analyze(dam: DamRecord): Analysis {
       rule = `NGVD29 to NAVD88 by VERTCON at ${loc.lat.toFixed(5)}, ${loc.lon.toFixed(5)} (${loc.source}): ${signed(grid)} ft.`;
     } else {
       offsetFt = null;
-      rule = "NGVD29 stated, but no location inside the ND VERTCON grid and no offset entered. Elevations left unconverted.";
+      rule = "NGVD29 stated, but no VERTCON shift for this location (none from the desk server, outside the ND grid) and no offset entered. Elevations left unconverted.";
       warnings.push(warning("W-D1", "NGVD29 offset unknown: enter the dam location or an offset. Elevations left in NGVD29."));
     }
     crestNavd += offsetFt ?? 0;
@@ -394,23 +431,27 @@ export function analyze(dam: DamRecord): Analysis {
   }
 
   const demCrest = finite(dam.demCrestFt ?? NaN, NaN);
-  if (!localCrest && Number.isFinite(demCrest) && Math.abs(demCrest - crestNavd) > 0.5) {
+  if (!localCrest && Number.isFinite(demCrest) && Math.abs(demCrest - crestNavd) > DEM_MATCH_FT) {
+    const off = Math.abs(demCrest - crestNavd);
+    // Over 5 ft the crest or the location is likely wrong: a stop until fixed or the user ticks "I checked: keep my value".
+    const stop = off > DEM_STOP_FT && !dam.demCheckedKeep;
     warnings.push(
       warning(
         "W-D1",
-        `DEM crest ${demCrest.toFixed(2)} ft differs from the tied crest ${crestNavd.toFixed(2)} ft NAVD88 by ${Math.abs(demCrest - crestNavd).toFixed(2)} ft. Check that the DEM crest is NAVD88 (an NGVD29 value differs by about the VERTCON shift).`,
+        `DEM crest ${demCrest.toFixed(2)} ft differs from the tied crest ${crestNavd.toFixed(2)} ft NAVD88 by ${off.toFixed(2)} ft. Check that the DEM crest is NAVD88 (an NGVD29 value differs by about the VERTCON shift).${stop ? ` Over ${DEM_STOP_FT} ft: check the crest or the location, or tick "I checked: keep my value".` : ""}`,
+        stop ? "stop" : undefined,
       ),
     );
   }
   const localRecord = localCrest && offsetFt != null;
-  const bed = tieValue("Streambed", dam.streambedFt, offsetFt, crestNavd, localRecord);
-  if (!localRecord && isLocalElev(dam.streambedFt)) {
+  const bed = tieValue("Streambed", dam.streambedFt, offsetFt, crestNavd, localRecord, lowRealDatum);
+  if (!localRecord && !lowRealDatum && isLocalElev(dam.streambedFt)) {
     const toe = crestNavd - heightFt;
     bed.navd = toe;
     bed.warning = `Streambed was in the 0–300 ft band. Replaced with the desk toe, ${fmtFt(toe)} ft NAVD88 (crest minus height).`;
   }
-  const spill = tieValue("Spillway", dam.spillwayFt, offsetFt, crestNavd, localRecord);
-  const pool = tieValue("Normal pool", dam.normalPoolFt, offsetFt, crestNavd, localRecord);
+  const spill = tieValue("Spillway", dam.spillwayFt, offsetFt, crestNavd, localRecord, lowRealDatum);
+  const pool = tieValue("Normal pool", dam.normalPoolFt, offsetFt, crestNavd, localRecord, lowRealDatum);
   for (const w of [bed.warning, spill.warning, pool.warning]) {
     if (w) warnings.push(warning("W-D1", w));
   }
@@ -428,7 +469,7 @@ export function analyze(dam: DamRecord): Analysis {
   // the top of dam) falls back to the top of dam and says so. The default path is untouched: wse0M = topM, Vw = storage.
   const sa = finite(dam.surfaceAreaAc ?? NaN, NaN);
   const saTopM2 = sa > 0 ? sa * ACRE : null;
-  const start = startingPool(dam, pool, { topM, breachBottomM, offsetFt, crestNavd, localRecord });
+  const start = startingPool(dam, pool, { topM, breachBottomM, offsetFt, crestNavd, localRecord, lowRealDatum });
   for (const w of start.warnings) warnings.push(warning("W-V1", w));
   const wse0M = start.wse0M;
   const headM = wse0M - breachBottomM;
@@ -823,6 +864,11 @@ export function analyze(dam: DamRecord): Analysis {
       screen.label = `Review (${screen.label}; pad estimated)`;
       screen.level = "Review";
     }
+  }
+  if (warnings.some((w) => w.severity === "stop" && w.text.startsWith("DEM crest")) && screen.level !== "Review") {
+    screen.level = "Review";
+    screen.label = "Review (crest does not match the DEM)";
+    screen.reasons.unshift(`The crest is more than ${DEM_STOP_FT} ft from the DEM crest. Check the crest or the location, or confirm the value.`);
   }
   if (warnings.some((w) => w.text.startsWith("No DEM tie"))) {
     screen.level = "Review";

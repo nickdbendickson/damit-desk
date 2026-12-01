@@ -4,6 +4,7 @@ import L from "leaflet";
 import { extentLine, openEdgeLine } from "./extent-layer";
 import { layerKey, mountFloodLayer } from "./flood-layer";
 import "leaflet/dist/leaflet.css";
+import { WheelAfterClick } from "./map-wheel";
 import { basemaps, referenceOverlays } from "@/lib/crest/basemap";
 import { HILLSHADE_URL } from "@/lib/crest/dashboard";
 import type { FloodStrip } from "@/lib/crest/floodstrip";
@@ -158,7 +159,8 @@ export function DashboardMap({ depth, points, classify = [], arrival, hillshade,
   const pick = useRef(onPick);
   pick.current = onPick;
   return (
-    <MapContainer center={ND_CENTER} zoom={12} className="dash-leaflet" scrollWheelZoom preferCanvas>
+    <MapContainer center={ND_CENTER} zoom={12} className="dash-leaflet" scrollWheelZoom={false} preferCanvas>
+      <WheelAfterClick />
       <LayersControl position="topright">
         {LAYERS.map((b) => (
           <LayersControl.BaseLayer key={b.id} name={b.name} checked={b.id === first}>

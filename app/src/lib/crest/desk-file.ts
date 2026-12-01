@@ -130,6 +130,8 @@ const READ: { [K in keyof Required<DamRecord>]: (v: unknown) => unknown } = {
   datumNote: longText,
   classOfRecord: longText,
   sampleNote: longText,
+  isSample: bool,
+  demCheckedKeep: bool,
   // Structured parts are kept as they are when they are objects (the engine and the views guard their insides).
   lisflood: obj,
   surfaceAreaAc: num,

@@ -4,8 +4,9 @@
  * with where "Fix…" takes the user: a step, and the field or button to focus there (a CSS selector the step renders).
  * Pure: no DOM.
  */
-import { INPUT_RANGE } from "./engine.ts";
-import { missingForNext } from "./nid-dams.ts";
+import { analyze, damLocation, INPUT_RANGE } from "./engine.ts";
+import { demDatumCheck } from "./datum-suggest.ts";
+import { isNidId, isSampleRecord, missingForNext } from "./nid-dams.ts";
 import { screeningHold, STEP_DONE, type PipelineAnalysis } from "./pipeline.ts";
 import type { DamRecord, StepId } from "./types.ts";
 import { datumFlags, floodFlags, type Warning } from "./warnings.ts";
@@ -35,7 +36,70 @@ export const MISSING_FIELD: Record<string, { label: string; target: string }> = 
   crest: { label: "Crest elevation", target: field("crestFt") },
   "breach bottom": { label: "Streambed (breach bottom)", target: field("streambedFt") },
   datum: { label: "Stated datum", target: field("statedDatum") },
+  location: { label: "Location (latitude, longitude)", target: field("lat") },
 };
+
+/**
+ * Why the dam has no usable location, or null: latitude and longitude, else a drawn breach point or dam line (the
+ * hand-off's DAM_POINT falls back to those). Every run needs one (field test 2026-12-01).
+ */
+export function runLocationProblem(dam: DamRecord): string | null {
+  const latLon = dam.lat != null && dam.lon != null && Number.isFinite(dam.lat) && Number.isFinite(dam.lon);
+  if (latLon) {
+    if (Math.abs(dam.lat!) > 90 || Math.abs(dam.lon!) > 180) return "Location out of range: check latitude and longitude";
+    return null;
+  }
+  return damLocation(dam) ? null : "No location: set latitude and longitude (or pick the dam on the map)";
+}
+
+/** A DWR structure number (ND profile): a dam the NID does not list, filed under its DWR number. */
+const DWR_ID = /^(DWR|DUG|UNK)-\d+$/i;
+
+/**
+ * What is wrong with the record's NID ID, or null (field test 2026-12-01: any text was accepted). A sample, a "New dam"
+ * and a DWR-only dam (DWR-1234) need none; otherwise the NID field must hold an NID ID (two letters and digits).
+ */
+export function nidIdProblem(dam: DamRecord): string | null {
+  if (isSampleRecord(dam) || dam.isNew) return null;
+  const id = String(dam.nidId || dam.nid || "").trim();
+  if (!id) return "No NID ID: pick the dam from the NID, or tick New dam";
+  if (isNidId(id) || DWR_ID.test(id)) return null;
+  return `Not an NID ID (${id}): pick from the NID or tick New dam`;
+}
+
+/**
+ * The missing inputs that hold Next, the same rule on every step (field test 2026-12-01: only Record held): every
+ * input the Record and Breach steps need (missingForNext) and a location. Words as missingForNext gives them, plus
+ * "location".
+ */
+export function nextBlockers(dam: DamRecord): string[] {
+  return [...missingForNext(dam), ...(runLocationProblem(dam) ? ["location"] : [])];
+}
+
+/**
+ * What stops a model run (screening, the flood model, classify) for this dam, for the run panel's readiness list:
+ * missing inputs and location (nextBlockers), a crest more than 5 ft off the DEM crest that the user has not
+ * confirmed, and any stop flag on the record's datum. Each item says where Fix… goes (step "record" and a field).
+ * Empty = ready to run.
+ */
+export function runBlockers(dam: DamRecord): CheckItem[] {
+  const out: CheckItem[] = [];
+  for (const m of nextBlockers(dam)) {
+    const f = MISSING_FIELD[m] ?? { label: m, target: null };
+    const detail = m === "location" ? runLocationProblem(dam)! : `${f.label} is missing: enter it on the Record step.`;
+    out.push({ key: `missing-${m}`, step: "record", kind: "missing", text: `${f.label} is missing`, detail, target: f.target });
+  }
+  if (out.some((i) => i.key !== "missing-location")) return out; // the datum checks below need the elevations
+  const check = demDatumCheck(dam);
+  const flags = analyze(dam).datum.flags ?? [];
+  for (const [i, w] of flags.entries()) {
+    if (w.severity !== "stop") continue;
+    out.push({ key: `datum-${w.code}-${i}`, step: "record", kind: "stop", text: `${w.code} ${short(w.text)}`, detail: `${w.code}: ${w.text}`, target: flagTarget(w, "datum").target });
+  }
+  if (check.kind === "mismatch" && check.stop && !out.some((i) => i.kind === "stop" && /DEM crest/.test(i.detail)))
+    out.push({ key: "dem-mismatch", step: "record", kind: "stop", text: short(check.text), detail: `${check.text}, or tick "I checked: keep my value".`, target: field("demCrestFt") });
+  return out;
+}
 
 const RANGE_FIELD = Object.entries(INPUT_RANGE).map(([k, r]) => ({ label: r.label, target: field(k) }));
 
@@ -84,9 +148,18 @@ export function stepChecklist(
   classifyAlg = "damit:classify",
 ): Record<StepId, CheckItem[]> {
   const out: Record<StepId, CheckItem[]> = { setup: [], record: [], breach: [], flood: [], results: [], dashboard: [], screen: [], report: [] };
-  for (const m of missingForNext(dam)) {
+  for (const m of nextBlockers(dam)) {
     const f = MISSING_FIELD[m] ?? { label: m, target: null };
-    out.record.push({ key: `missing-${m}`, step: "record", kind: "missing", text: `${f.label} is missing`, detail: `${f.label} is missing: enter it on the Record step.`, target: f.target });
+    const detail = m === "location" ? `${runLocationProblem(dam)}. Every run needs the dam's location.` : `${f.label} is missing: enter it on the Record step.`;
+    out.record.push({ key: `missing-${m}`, step: "record", kind: "missing", text: `${f.label} is missing`, detail, target: f.target });
+  }
+  const nidProblem = nidIdProblem(dam);
+  if (nidProblem) out.record.push({ key: "nid-id", step: "record", kind: "warn", text: short(nidProblem), detail: `${nidProblem}.`, target: field("nid") });
+  // A blank datum runs no engine, so the engine's DEM-crest stop cannot fire yet: the DEM crest says it here.
+  if (!dam.statedDatum) {
+    const check = demDatumCheck(dam);
+    if (check.kind === "mismatch")
+      out.record.push({ key: "dem-mismatch", step: "record", kind: check.stop ? "stop" : "warn", text: short(check.text), detail: `${check.text}${check.stop ? ', or tick "I checked: keep my value"' : ""}.`, target: field("demCrestFt") });
   }
   const missingTargets = new Set(out.record.map((i) => i.target));
   for (const [id, w] of Object.entries(WAITS_ON) as [StepId, { needs: string[]; text: string }][]) {

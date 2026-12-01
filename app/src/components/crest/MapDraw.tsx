@@ -17,6 +17,7 @@ import { OUTLINE_LABEL, terrainInfo, type TerrainOutline } from "@/lib/crest/out
 import { PLSS_ATTRIBUTION_SHORT, type PlssRow } from "@/lib/crest/plss";
 import type { DamGeometry, GeoJSONFeature } from "@/lib/crest/types";
 import { useLegendOpen } from "@/lib/crest/legend-open";
+import { WheelAfterClick } from "./map-wheel";
 
 const LAYERS = basemaps(import.meta.env);
 
@@ -45,9 +46,19 @@ type Props = {
   /** Click-to-place: the next map click puts the breach or reservoir point there (replacing the old one). */
   placing?: PointRole | null;
   onPlaced?: () => void;
+  /** "Draw dam line" / "Draw downstream area": start the map's line or polygon tool. */
+  drawing?: DrawShape | null;
+  /** The drawing finished or was cancelled on the map. */
+  onDrawn?: () => void;
+  /** A message for the page, e.g. a new dam line replaced the one there was. */
+  onNotice?: (text: string | null) => void;
 };
 
 export type PointRole = "breach" | "reservoir";
+export type DrawShape = "damLine" | "aoi";
+
+const LINE_STYLE = { shapeOptions: { color: "#8B5E3C", weight: 4 }, metric: true };
+const AREA_STYLE = { shapeOptions: { color: "#0E768A", fillOpacity: 0.15 }, metric: true };
 
 type GeoLayer = L.Layer & { toGeoJSON: () => GeoJSONFeature };
 
@@ -73,8 +84,19 @@ function pointRoles(layers: GeoLayer[]): Map<GeoLayer, PointRole> {
   return out;
 }
 
-function DrawControl({ geometry, lat, lon, onChange, placing, onPlaced }: Props) {
+function DrawControl({ geometry, lat, lon, onChange, placing, onPlaced, drawing, onDrawn, onNotice }: Props) {
   const map = useMap();
+  const drawnRef = useRef(onDrawn);
+  drawnRef.current = onDrawn;
+  const noticeRef = useRef(onNotice);
+  noticeRef.current = onNotice;
+  // The labelled buttons above the map start the same line and polygon tools as the map's own toolbar.
+  useEffect(() => {
+    if (!drawing) return;
+    const h = drawing === "damLine" ? new L.Draw.Polyline(map as L.DrawMap, LINE_STYLE) : new L.Draw.Polygon(map as L.DrawMap, AREA_STYLE);
+    h.enable();
+    return () => void h.disable();
+  }, [map, drawing]);
   const groupRef = useRef<L.FeatureGroup>(null);
   const placingRef = useRef(placing ?? null);
   placingRef.current = placing ?? null;
@@ -93,8 +115,8 @@ function DrawControl({ geometry, lat, lon, onChange, placing, onPlaced }: Props)
     const drawControl = new L.Control.Draw({
       position: "topright",
       draw: {
-        polyline: { shapeOptions: { color: "#8B5E3C", weight: 4 }, metric: true },
-        polygon: { shapeOptions: { color: "#0E768A", fillOpacity: 0.15 }, metric: true },
+        polyline: LINE_STYLE,
+        polygon: AREA_STYLE,
         marker: {},
         circle: false,
         rectangle: false,
@@ -129,9 +151,24 @@ function DrawControl({ geometry, lat, lon, onChange, placing, onPlaced }: Props)
     }
 
     const onCreated = (e: L.LeafletEvent) => {
-      group.addLayer((e as L.DrawEvents.Created).layer);
+      const created = e as L.DrawEvents.Created;
+      // One dam line and one downstream area per dam: a second one replaces the first, and the page says so (before,
+      // both stayed on the map and the last one drawn was silently the one saved).
+      const kind = created.layerType === "polyline" ? "LineString" : created.layerType === "polygon" ? "Polygon" : null;
+      const old = kind ? layers().filter((l) => l.toGeoJSON().geometry.type === kind) : [];
+      for (const l of old) group.removeLayer(l);
+      noticeRef.current?.(
+        old.length
+          ? kind === "LineString"
+            ? "The new dam line replaced the one drawn before (a dam has one dam line)."
+            : "The new downstream area replaced the one drawn before."
+          : null,
+      );
+      group.addLayer(created.layer);
       save();
+      drawnRef.current?.();
     };
+    const onDrawStop = () => drawnRef.current?.();
     const onEdited = () => save();
     const onDeleted = () => save();
     // Click-to-place: the clicked spot becomes the breach (or reservoir) point, replacing the one there was.
@@ -148,6 +185,7 @@ function DrawControl({ geometry, lat, lon, onChange, placing, onPlaced }: Props)
     map.on("click", onClick);
 
     map.on(L.Draw.Event.CREATED, onCreated);
+    map.on(L.Draw.Event.DRAWSTOP, onDrawStop);
     map.on(L.Draw.Event.EDITED, onEdited);
     map.on(L.Draw.Event.DELETED, onDeleted);
 
@@ -172,6 +210,7 @@ function DrawControl({ geometry, lat, lon, onChange, placing, onPlaced }: Props)
     return () => {
       map.removeControl(drawControl);
       map.off(L.Draw.Event.CREATED, onCreated);
+      map.off(L.Draw.Event.DRAWSTOP, onDrawStop);
       map.off(L.Draw.Event.EDITED, onEdited);
       map.off(L.Draw.Event.DELETED, onDeleted);
       map.off("click", onClick);
@@ -551,6 +590,9 @@ export function MapDraw({
   outlineMessage,
   placing,
   onPlaced,
+  drawing,
+  onDrawn,
+  onNotice,
 }: Props) {
   const view = initialView(geometry, lat, lon);
   const center: [number, number] = "center" in view ? view.center : ND_CENTER;
@@ -617,7 +659,8 @@ export function MapDraw({
         <OutlineLayer outline={outline} on={outlineOn} />
         <PlssLayer rows={plss} on={plssOn} />
         <Nd911Layer pts={nd911} on={nd911On} against={outline ? "terrain outline" : "strip"} />
-        <DrawControl geometry={geometry} lat={lat} lon={lon} onChange={onChange} placing={placing} onPlaced={onPlaced} />
+        <WheelAfterClick />
+        <DrawControl geometry={geometry} lat={lat} lon={lon} onChange={onChange} placing={placing} onPlaced={onPlaced} drawing={drawing} onDrawn={onDrawn} onNotice={onNotice} />
       </MapContainer>
     </div>
   );

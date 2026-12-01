@@ -1,7 +1,10 @@
 import { Fragment, lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ChevronDown, ChevronLeft, ChevronRight, Plus, RotateCcw } from "lucide-react";
 
-import { analyze, crestNavdLabel, INPUT_RANGE, inputRangeWarning, STEPS } from "@/lib/crest/engine";
+import { analyze, crestNavdLabel, damLocation, DEM_STOP_FT, INPUT_RANGE, inputRangeWarning, localCrestRule, STEPS } from "@/lib/crest/engine";
+import { demDatumCheck } from "@/lib/crest/datum-suggest";
+import { AREA_UNKNOWN_NOTE, areaSources, inUse, knownArea, storageSources, sourcePatch, type SourceField, type SourceValue } from "@/lib/crest/sources";
+import { prefetchVertcon } from "@/lib/crest/vertcon";
 import { datumFlags, floodFlags, warningKey, type Warning } from "@/lib/crest/warnings";
 import { locationProblem } from "@/lib/crest/guided";
 import { DEFAULT_ALGORITHMS, ND_ALGORITHMS, handoffDam } from "@/lib/crest/handoff";
@@ -81,7 +84,7 @@ import { layerOfRecord } from "@/lib/crest/layer-of-record";
 import { CONFIDENCE_LABEL, triageDam } from "@/lib/crest/triage";
 import { num } from "@/lib/crest/format";
 import { saveText } from "@/lib/crest/save";
-import { demTieOffer, DESK_SAMPLE_IDS, missingForNext, needsDemTie } from "@/lib/crest/nid-dams";
+import { demTieOffer, isSampleRecord, needsDemTie, unlinkPatch } from "@/lib/crest/nid-dams";
 import { onOutlineSaveChange, outlineSaveError } from "@/lib/crest/outline-store";
 import { activeDam, hydrateDesk, useDesk, useSaveStatus } from "@/lib/crest/store";
 import { DeskFiles } from "./DeskFiles";
@@ -100,8 +103,8 @@ import { HydroChart, ValleyMap } from "./charts";
 import { useOnline } from "./use-online";
 import { AboutData, FieldTag, NidDamPicker, NidHazardLine, NidRecordPanel } from "./NidDamPicker";
 import { useNidData } from "@/lib/crest/use-nid-data";
-import { NdDamPicker } from "./NdDamPicker";
-import { StructurePicker } from "./StructurePicker";
+import { NdDamPicker, NidRecordPanel as NdRecordPanel } from "./NdDamPicker";
+import { useDwrJoined } from "@/lib/crest/use-nd-data";
 import { useProfile, type DeskProfile } from "@/lib/crest/profile";
 import { useClassifyAlg } from "./use-classify-alg";
 import { ResultsStep } from "./ResultsStep";
@@ -116,7 +119,7 @@ import { ServerFilePicker } from "./ServerFilePicker";
 import { getServer, hasDeskServer, pickOnServer, postServer } from "@/lib/crest/server-picker";
 import { isDesktop } from "@/lib/crest/save";
 import { ensureDemSource } from "@/lib/crest/dem-source";
-import type { PointRole } from "./MapDraw";
+import type { DrawShape, PointRole } from "./MapDraw";
 import { autoBreachPoint } from "@/lib/crest/breach-point";
 import { CREST_SNAP_M, deriveFromDem, nearRequest } from "@/lib/crest/batch";
 import { assumptions } from "@/lib/crest/settings";
@@ -144,7 +147,7 @@ import {
 } from "@/lib/crest/pipeline";
 import { saveDeskFile } from "@/lib/crest/desk-save";
 import { parseHits } from "@/lib/crest/review-summary";
-import { stepChecklist, type CheckItem } from "@/lib/crest/checklist";
+import { nextBlockers, nidIdProblem, stepChecklist, type CheckItem } from "@/lib/crest/checklist";
 import { ProgressRing, RailChecklist } from "./RailChecklist";
 import { ReviewSummary } from "./ReviewSummary";
 import { ClassifyReceptorsPanel } from "./ClassifyReceptors";
@@ -343,7 +346,18 @@ export function Desk() {
 
   const dam = activeDam({ dams, activeId });
   useRulingBackfill(dam);
-  const result = useMemo(() => analyze(dam), [dam]);
+  // Recomputed when the server's VERTCON shift for the dam's point arrives (the engine reads it from the cache).
+  const vtick = useVertconPrefetch(dam);
+  const result = useMemo(() => (void vtick, analyze(dam)), [dam, vtick]);
+  // "Restore samples" adds the missing samples; it never removes or replaces a dam (field test 2026-12-01).
+  const restoreClick = () => {
+    const n = restore();
+    setOpenNote(
+      n
+        ? `Added ${n} sample dam${n === 1 ? "" : "s"} to the list. Your dams were not changed.`
+        : "Every sample is already on the desk. Nothing was changed.",
+    );
+  };
   useResultsSync(dam, result);
   const recordAnalysis = useAnalysisOfRecord(dam, result).result;
 
@@ -563,7 +577,7 @@ export function Desk() {
                   >
                     <span className="block font-medium">
                       {d.name}
-                      {DESK_SAMPLE_IDS.has(String(d.nid ?? "").trim().toUpperCase()) ? (
+                      {isSampleRecord(d) ? (
                         <span className={"ml-1.5 rounded-full px-1.5 py-0.5 align-middle text-[10px] font-semibold " + (on ? "bg-card/25 text-card" : "bg-sand text-muted")}>
                           Sample
                         </span>
@@ -579,7 +593,7 @@ export function Desk() {
             <DeskFiles onNote={setOpenNote} />
             <button
               type="button"
-              onClick={restore}
+              onClick={restoreClick}
               className="inline-flex h-11 items-center gap-2 text-sm text-muted"
             >
               <RotateCcw className="size-4" aria-hidden="true" />
@@ -644,6 +658,7 @@ export function Desk() {
             <HybridSetup
               dam={dam}
               result={result}
+              blocked={nextBlockers(dam)}
               renderStep={(k, onStatus) =>
                 k === "record" ? (
                   <RecordStep dam={dam} result={result} />
@@ -663,7 +678,8 @@ export function Desk() {
           {step === "screen" ? <ScreenStep dam={dam} result={result} /> : null}
           {step === "report" ? <ReportStep dam={dam} result={result} /> : null}
 
-          <StepNav step={step} setStep={setStep} blocked={step === "record" ? missingForNext(dam) : []} />
+          {/* One rule on every step: Next waits for the missing inputs (checklist.ts nextBlockers). Guided setup has its own Back / Next. */}
+          {step !== "setup" ? <StepNav step={step} setStep={setStep} blocked={nextBlockers(dam)} /> : null}
             </div>
             {tab === "dashboard" ? null : (
               <div className={"min-w-0 xl:order-3 " + (wide ? "xl:hidden" : "")}>
@@ -677,7 +693,7 @@ export function Desk() {
           </div>
           <button
             type="button"
-            onClick={restore}
+            onClick={restoreClick}
             className="inline-flex h-11 items-center gap-2 text-sm text-muted lg:hidden"
           >
             <RotateCcw className="size-4" aria-hidden="true" />
@@ -732,17 +748,51 @@ function useFloodAreas(dam: DamRecord, result: ReturnType<typeof analyze>) {
   return { online, strip, outline, ol, area, against, lookup, plss, nd911, basis };
 }
 
+/**
+ * The VERTCON shift at the dam from the desk server (US-wide, pyproj), fetched once the dam has a location: the engine's
+ * synchronous path reads it from the cache (vertcon.ts cachedVertconShiftFt), else the bundled ND grid. Returns a
+ * counter that moves when a fetch lands, so the analysis is recomputed with the server's shift.
+ */
+function useVertconPrefetch(dam: DamRecord): number {
+  const [tick, setTick] = useState(0);
+  const loc = damLocation(dam);
+  const lon = loc?.lon;
+  const lat = loc?.lat;
+  useEffect(() => {
+    if (lon == null || lat == null || !hasDesktopServer()) return;
+    let live = true;
+    void prefetchVertcon(lon, lat).then(() => live && setTick((t) => t + 1));
+    return () => {
+      live = false;
+    };
+  }, [lon, lat]);
+  return tick;
+}
+
 function DemTiePanel({ dam }: { dam: DamRecord }) {
   const update = useDesk((s) => s.update);
-  if (!needsDemTie(dam)) return null;
-  const offer = demTieOffer(dam);
+  const [checked, setChecked] = useState(false);
+  useEffect(() => setChecked(false), [dam.id, dam.crestFt, dam.demCrestFt]);
+  // A crest that is not a local 0–300 ft value is matched to a datum by the DEM crest widget's suggestion instead.
+  if (!needsDemTie(dam) || !localCrestRule(dam)) return null;
+  const offer = demTieOffer(dam, undefined, checked);
   return (
-    <div className="mt-3 rounded-md border border-line bg-sand p-3 text-sm" data-testid="dem-tie">
+    <div className="mt-2 rounded-md border border-line bg-sand p-3 text-sm" data-testid="dem-tie">
       <p>
         Datum is {dam.statedDatum === "" ? "blank" : "local"}: tie the elevations to the DEM crest (NAVD 88). Crest 0–300 ft counts as local and
-        is shifted by the DEM mid-crest offset; a mismatch over 100 ft is flagged for review.
+        is shifted by the DEM mid-crest offset (crest, streambed, spillway, normal pool and an entered starting pool); a mismatch over 5 ft
+        waits for your check, over 100 ft is flagged for review.
       </p>
       {offer.review ? <p className="mt-1 font-semibold text-red-700">{offer.review}</p> : <p className="mt-1 text-muted">{offer.note}</p>}
+      {offer.needsConfirm || checked ? (
+        <div className="mt-1">
+          {offer.needsConfirm ? <p className="font-semibold text-amber">{offer.needsConfirm}</p> : null}
+          <label className="mt-1 flex items-center gap-2">
+            <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} data-testid="dem-tie-confirm" />
+            I checked: keep my value and tie it
+          </label>
+        </div>
+      ) : null}
       {offer.patch ? (
         <button type="button" className="mt-2 rounded border border-line bg-card px-3 py-1" onClick={() => update(offer.patch!)}>
           Tie to DEM crest{offer.offsetFt ? ` (${offer.offsetFt > 0 ? "+" : ""}${offer.offsetFt} ft)` : ""}
@@ -753,28 +803,13 @@ function DemTiePanel({ dam }: { dam: DamRecord }) {
 }
 
 /**
- * Record step: set the dam's latitude and longitude by clicking a map (a new dam with no inventory point), and read
- * the ground there from the terrain into the DEM crest field.
+ * Record step: set the dam's latitude and longitude by clicking a map (a new dam with no inventory point). The ground
+ * there is read into the DEM crest field by the DEM crest widget (DemCrestField).
  */
 function LocationPanel({ dam }: { dam: DamRecord }) {
   const update = useDesk((s) => s.update);
   const [open, setOpen] = useState(false);
-  const [ground, setGround] = useState<{ busy: boolean; msg: string | null }>({ busy: false, msg: null });
   const has = Number.isFinite(dam.lat) && Number.isFinite(dam.lon);
-  const readGround = async () => {
-    setGround({ busy: true, msg: null });
-    const id = dam.id;
-    try {
-      const g = await fetchDem(nearRequest(dam.lon!, dam.lat!, 0.3, 5));
-      const d = deriveFromDem(g, dam.lon!, dam.lat!);
-      if (!d) throw new Error("No terrain at this point.");
-      if (useDesk.getState().activeId !== id) return setGround({ busy: false, msg: null });
-      update({ demCrestFt: d.crestFt });
-      setGround({ busy: false, msg: `DEM crest set to ${d.crestFt.toFixed(1)} ft NAVD 88: the highest ground within ${CREST_SNAP_M} m of the point. Use it for the crest if the point is on the embankment top.` });
-    } catch (e) {
-      setGround({ busy: false, msg: (e as Error).message });
-    }
-  };
   const btn = "inline-flex h-11 items-center rounded-sm border border-line bg-paper px-3 text-sm text-ink disabled:opacity-50";
   return (
     <div className="mt-4" data-testid="location-panel">
@@ -782,11 +817,6 @@ function LocationPanel({ dam }: { dam: DamRecord }) {
         <button type="button" className={btn} aria-expanded={open} onClick={() => setOpen(!open)}>
           {open ? "Close the map" : has ? "Move the dam on the map" : "Pick the dam's location on the map"}
         </button>
-        {has ? (
-          <button type="button" className={btn} disabled={ground.busy} onClick={() => void readGround()}>
-            {ground.busy ? "Reading the terrain…" : "Read the ground here (DEM crest)"}
-          </button>
-        ) : null}
       </div>
       {open ? (
         <div className="mt-2">
@@ -798,7 +828,119 @@ function LocationPanel({ dam }: { dam: DamRecord }) {
           </ClientOnly>
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * The one DEM crest widget (field test 2026-12-01; it was a Record field, a "Read the ground here" button under the
+ * location, and a separate "Crest typed from a DEM" box): the DEM crest, the button that reads it from the terrain at
+ * the dam's location, the local-datum tie, and what the DEM crest says about the crest's datum, with a one-click
+ * "Use NAVD88" / "Use NGVD29", or a warning (a stop over 5 ft until "I checked: keep my value").
+ */
+function DemCrestField({ dam }: { dam: DamRecord }) {
+  const update = useDesk((s) => s.update);
+  const [ground, setGround] = useState<{ busy: boolean; msg: string | null }>({ busy: false, msg: null });
+  const has = Number.isFinite(dam.lat) && Number.isFinite(dam.lon);
+  const readGround = async () => {
+    setGround({ busy: true, msg: null });
+    const id = dam.id;
+    try {
+      const g = await fetchDem(nearRequest(dam.lon!, dam.lat!, 0.3, 5));
+      const d = deriveFromDem(g, dam.lon!, dam.lat!);
+      if (!d) throw new Error("No terrain at this point.");
+      if (useDesk.getState().activeId !== id) return setGround({ busy: false, msg: null });
+      update({ demCrestFt: Math.round(d.crestFt * 100) / 100 });
+      setGround({ busy: false, msg: `DEM crest set to ${d.crestFt.toFixed(2)} ft NAVD 88: the highest ground within ${CREST_SNAP_M} m of the point. It is the crest only if the point is on the embankment top.` });
+    } catch (e) {
+      setGround({ busy: false, msg: (e as Error).message });
+    }
+  };
+  const check = demDatumCheck(dam);
+  const btn = "inline-flex h-11 items-center rounded-sm border border-line bg-card px-3 text-sm text-ink disabled:opacity-50";
+  return (
+    <div className="rounded-md border border-line bg-paper p-3 sm:col-span-2" data-testid="dem-crest">
+      <div className="grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
+        <NumField label="DEM crest" fix="demCrestFt" suffix="ft NAVD88, read from the terrain or typed" value={dam.demCrestFt} step={0.01} onChange={(demCrestFt) => update({ demCrestFt })} />
+        {has ? (
+          <button type="button" className={btn} disabled={ground.busy} onClick={() => void readGround()} data-testid="read-dem-crest">
+            {ground.busy ? "Reading the terrain…" : "Read the ground here (DEM crest)"}
+          </button>
+        ) : (
+          <span className="pb-3 text-xs text-muted">Set the dam&rsquo;s location to read the DEM crest.</span>
+        )}
+      </div>
       {ground.msg ? <p className="mt-2 text-sm text-muted">{ground.msg}</p> : null}
+      {check.kind === "navd88" || check.kind === "ngvd29" ? (
+        <p className="mt-2 flex flex-wrap items-center gap-2 text-sm text-flag-green" data-testid="datum-suggestion" role="status">
+          <span>{check.text}</span>
+          {check.apply ? (
+            <button type="button" className="rounded-sm border border-water bg-water px-2 py-1 text-xs text-card" onClick={() => update({ statedDatum: check.datum })}>
+              Use {check.datum}
+            </button>
+          ) : (
+            <span className="text-muted">(the stated datum agrees)</span>
+          )}
+        </p>
+      ) : null}
+      {check.kind === "mismatch" ? (
+        <div className={"mt-2 text-sm " + (check.stop ? "text-flag-red" : "text-amber")} data-testid="datum-suggestion" role="status">
+          <p>
+            {check.stop ? "Stop: " : ""}
+            {check.text}.
+          </p>
+          {Math.abs(check.deltaFt) > DEM_STOP_FT ? (
+            <label className="mt-1 flex items-center gap-2 text-ink">
+              <input type="checkbox" checked={dam.demCheckedKeep === true} onChange={(e) => update({ demCheckedKeep: e.target.checked || undefined })} data-testid="dem-keep" />
+              I checked: keep my value
+            </label>
+          ) : null}
+        </div>
+      ) : null}
+      {check.kind === "local" ? <p className="mt-2 text-sm text-muted">{check.text}</p> : null}
+      <DemTiePanel dam={dam} />
+    </div>
+  );
+}
+
+/** Every source's value under a field, side by side, with a one-click "use" and the one in use marked (sources.ts). */
+function SourceChoices({ dam, field, sources }: { dam: DamRecord; field: SourceField; sources: SourceValue[] }) {
+  const update = useDesk((s) => s.update);
+  if (sources.length < 2 && !(sources.length === 1 && !inUse(sources[0], dam, field))) return null;
+  const asOf = new Date().toISOString().slice(0, 10);
+  return (
+    <span className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted" data-testid={`sources-${field}`}>
+      {sources.map((s) => (
+        <span key={s.key} title={s.note}>
+          {s.label} {s.value.toLocaleString("en-US")}
+          {s.note ? "*" : ""}{" "}
+          {inUse(s, dam, field) ? (
+            <b className="text-ink">in use</b>
+          ) : (
+            <button type="button" className="underline" onClick={() => update(sourcePatch(dam, field, s, asOf))}>
+              use
+            </button>
+          )}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/** The NID field once the record is linked to an NID dam: read-only, with Unlink. */
+function NidLinked({ dam }: { dam: DamRecord }) {
+  const update = useDesk((s) => s.update);
+  return (
+    <div className="block text-sm">
+      <span className="text-muted">NID</span>
+      <div className="mt-1 flex h-11 items-center gap-2 rounded-sm border border-line bg-sand px-3" data-fix="nid" tabIndex={-1}>
+        <span className="font-mono">{dam.nid}</span>
+        <span className="text-xs text-muted">linked to the NID</span>
+        <button type="button" className="ml-auto text-xs underline" onClick={() => update(unlinkPatch())} data-testid="nid-unlink">
+          Unlink
+        </button>
+      </div>
+      <FieldTag dam={dam} field="nid" />
     </div>
   );
 }
@@ -807,36 +949,32 @@ function RecordStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof
   const classifyAlg = useClassifyAlg();
   const update = useDesk((s) => s.update);
   const profile = useProfile((s) => s.profile);
+  const joined = useDwrJoined(profile === "nd" ? dam.nidId : undefined);
+  const dwrSrc = joined ? { ...joined.dwr, number: joined.number } : null;
+  const nidProblem = nidIdProblem(dam);
+  const area = knownArea(dam.surfaceAreaAc);
   return (
-    <section className="grid gap-4 lg:grid-cols-[1fr_280px]">
+    // Laid out by its own width (a container query): beside the Guided setup cards the NAVD88 box goes under the form.
+    <section className="@container">
+      <div className="grid gap-4 @3xl:grid-cols-[1fr_280px]">
       <div className="rounded-md border border-line bg-card p-4">
         <h2 className="text-xl">Dam record</h2>
-        <div className="mt-3">
-          {profile === "nd" ? (
-            <>
-              <NdDamPicker dam={dam} />
-              <StructurePicker />
-            </>
-          ) : (
-            <NidDamPicker dam={dam} />
-          )}
-        </div>
+        <div className="mt-3">{profile === "nd" ? <NdDamPicker dam={dam} /> : <NidDamPicker dam={dam} />}</div>
         <NidHazardLine dam={dam} />
         <p className="mt-2 text-sm text-muted">{result.datum.rule}</p>
-        <DemTiePanel dam={dam} />
-        {dam.nidId ? (
-          <div className="mt-3">
-            <NidRecordPanel dam={dam} />
-          </div>
-        ) : null}
+        {dam.nidId ? <div className="mt-3">{profile === "nd" ? <NdRecordPanel dam={dam} /> : <NidRecordPanel dam={dam} />}</div> : null}
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
           <TextField label="Name" className="sm:col-span-2" value={dam.name} onChange={(name) => update({ name })} tag={<FieldTag dam={dam} field="name" />} />
-          <TextField label="NID" value={dam.nid} onChange={(nid) => update({ nid })} tag={<FieldTag dam={dam} field="nid" />} />
+          {dam.nidId ? (
+            <NidLinked dam={dam} />
+          ) : (
+            <TextField label="NID" fix="nid" value={dam.nid} warning={nidProblem} onChange={(nid) => update({ nid })} tag={<FieldTag dam={dam} field="nid" />} />
+          )}
           <TextField label="County" value={dam.county} onChange={(county) => update({ county })} tag={<FieldTag dam={dam} field="county" />} />
           <NumField label="Year" value={dam.year} onChange={(year) => update({ year })} tag={<FieldTag dam={dam} field="year" />} />
           <NumField label="Height" suffix="ft" fix="heightFt" value={dam.heightFt} step={0.1} {...inputRange("heightFt", dam.heightFt)} onChange={(heightFt) => update({ heightFt })} tag={<FieldTag dam={dam} field="heightFt" />} />
           <NumField label="Length" suffix="ft" fix="lengthFt" value={dam.lengthFt} {...inputRange("lengthFt", dam.lengthFt)} onChange={(lengthFt) => update({ lengthFt })} tag={<FieldTag dam={dam} field="lengthFt" />} />
-          <NumField label="Crest" suffix="ft" fix="crestFt" value={dam.crestFt} step={0.1} onChange={(crestFt) => update({ crestFt })} tag={
+          <NumField label="Crest (top of dam)" suffix="ft" fix="crestFt" value={dam.crestFt} step={0.01} onChange={(crestFt) => update({ crestFt })} tag={
             <>
               <FieldTag dam={dam} field="crestFt" />
               {crestNavdLabel(dam, result.datum).includes("converted") ? (
@@ -846,37 +984,13 @@ function RecordStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof
               ) : null}
             </>
           } />
-          <NumField label="Streambed (breach bottom)" fix="streambedFt" suffix="ft" value={dam.streambedFt} step={0.1} onChange={(streambedFt) => update({ streambedFt })} tag={<FieldTag dam={dam} field="streambedFt" />} />
-          <NumField label="Spillway" suffix="ft" value={dam.spillwayFt} step={0.1} onChange={(spillwayFt) => update({ spillwayFt })} />
-          <NumField label="Normal pool" suffix="ft" value={dam.normalPoolFt} step={0.1} onChange={(normalPoolFt) => update({ normalPoolFt })} />
-          <NumField label="Storage" suffix="ac-ft" fix="storageAcFt" value={dam.storageAcFt} {...inputRange("storageAcFt", dam.storageAcFt)} onChange={(storageAcFt) => update({ storageAcFt })} tag={<FieldTag dam={dam} field="storageAcFt" />} />
-          <NumField
-            label="Surface area at top of dam"
-            suffix="ac, 0 = unknown"
-            value={dam.surfaceAreaAc ?? 0}
-            step={0.1}
-            onChange={(surfaceAreaAc) => update({ surfaceAreaAc })}
-            tag={
-              <>
-                <FieldTag dam={dam} field="surfaceAreaAc" />
-                {dam.nidRef?.surfaceAreaNormalAc != null ? (
-                  <span className="mt-1 block text-xs text-muted">
-                    NID normal-pool area {dam.nidRef.surfaceAreaNormalAc} ac (reference only; not the area at the top of dam)
-                  </span>
-                ) : null}
-              </>
-            }
-          />
-          <NumField label="Drainage" suffix="mi²" value={dam.drainageMi2} step={0.1} onChange={(drainageMi2) => update({ drainageMi2 })} tag={<FieldTag dam={dam} field="drainageMi2" />} />
-          <NumField label="DEM crest" fix="demCrestFt" suffix="ft NAVD88, from the DEM" value={dam.demCrestFt} step={0.1} onChange={(demCrestFt) => update({ demCrestFt })} />
+          <NumField label="Streambed (breach bottom)" fix="streambedFt" suffix="ft" value={dam.streambedFt} step={0.01} onChange={(streambedFt) => update({ streambedFt })} tag={<FieldTag dam={dam} field="streambedFt" />} />
           <SelectField
             label="Stated datum" fix="statedDatum"
             value={dam.statedDatum}
-            options={[...(dam.statedDatum === "" ? [["", "— choose —"] as [string, string]] : []), "Local", "NAVD88", "NGVD29"]}
+            options={[...(dam.statedDatum === "" ? [["", "— choose —"] as [string, string]] : []), "NAVD88", "NGVD29", "Local"]}
             onChange={(statedDatum) => update({ statedDatum: statedDatum as DatumName })}
           />
-          <NumField label="Latitude" suffix="°" value={dam.lat ?? NaN} step={0.00001} min={-90} max={90} warning={latLonWarning(dam, "lat")} onChange={(lat) => update({ lat })} tag={<FieldTag dam={dam} field="lat" />} />
-          <NumField label="Longitude" suffix="°" value={dam.lon ?? NaN} step={0.00001} min={-180} max={180} warning={latLonWarning(dam, "lon")} onChange={(lon) => update({ lon })} tag={<FieldTag dam={dam} field="lon" />} />
           {dam.statedDatum === "NGVD29" ? (
             <NumField
               label="NGVD29 → NAVD88 offset" fix="datumOffsetFt"
@@ -885,7 +999,41 @@ function RecordStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof
               step={0.01}
               onChange={(datumOffsetFt) => update({ datumOffsetFt })}
             />
-          ) : null}
+          ) : (
+            <span className="hidden sm:block" />
+          )}
+          <DemCrestField dam={dam} />
+          <NumField label="Spillway" suffix="ft" value={dam.spillwayFt} step={0.1} onChange={(spillwayFt) => update({ spillwayFt })} />
+          <NumField label="Normal pool" suffix="ft" value={dam.normalPoolFt} step={0.1} onChange={(normalPoolFt) => update({ normalPoolFt })} />
+          <NumField label="Storage" suffix="ac-ft" fix="storageAcFt" value={dam.storageAcFt} {...inputRange("storageAcFt", dam.storageAcFt)} onChange={(storageAcFt) => update({ storageAcFt })} tag={
+            <>
+              <FieldTag dam={dam} field="storageAcFt" />
+              <SourceChoices dam={dam} field="storageAcFt" sources={storageSources(dam, dwrSrc)} />
+            </>
+          } />
+          <NumField
+            label="Surface area at top of dam"
+            suffix="ac, blank = unknown"
+            fix="surfaceAreaAc"
+            value={area ?? Number.NaN}
+            step={0.1}
+            onChange={(v) => update({ surfaceAreaAc: knownArea(v) })}
+            tag={
+              <>
+                <FieldTag dam={dam} field="surfaceAreaAc" />
+                {area == null ? (
+                  <span className="mt-1 block text-xs text-muted" data-testid="area-unknown">
+                    Surface area {AREA_UNKNOWN_NOTE}.
+                  </span>
+                ) : null}
+                <SourceChoices dam={dam} field="surfaceAreaAc" sources={areaSources(dam, dwrSrc)} />
+              </>
+            }
+          />
+          <NumField label="Drainage" suffix="mi²" value={dam.drainageMi2} step={0.1} onChange={(drainageMi2) => update({ drainageMi2 })} tag={<FieldTag dam={dam} field="drainageMi2" />} />
+          <span className="hidden sm:block" />
+          <NumField label="Latitude" suffix="°" fix="lat" value={dam.lat ?? NaN} step={0.00001} min={-90} max={90} warning={latLonWarning(dam, "lat")} onChange={(lat) => update({ lat })} tag={<FieldTag dam={dam} field="lat" />} />
+          <NumField label="Longitude" suffix="°" fix="lon" value={dam.lon ?? NaN} step={0.00001} min={-180} max={180} warning={latLonWarning(dam, "lon")} onChange={(lon) => update({ lon })} tag={<FieldTag dam={dam} field="lon" />} />
         </div>
         <label className="mt-3 flex items-start gap-2 text-sm" data-testid="new-dam">
           <input
@@ -920,6 +1068,7 @@ function RecordStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof
           <p className="mt-4 text-sm text-muted">No review flags on this record.</p>
         )}
       </aside>
+      </div>
     </section>
   );
 }
@@ -989,6 +1138,11 @@ function FloodStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof 
   const view = useRef<HTMLElement>(null);
   const [placing, setPlacing] = useState<PointRole | null>(null);
   const onPlaced = useCallback(() => setPlacing(null), []);
+  // "Draw dam line" / "Draw downstream area": start the map's own line or polygon tool (field test 2026-12-01: the
+  // drawing tools were unlabelled icons). `drawNote` says when a new dam line replaced the one there was.
+  const [drawing, setDrawing] = useState<DrawShape | null>(null);
+  const onDrawn = useCallback(() => setDrawing(null), []);
+  const [drawNote, setDrawNote] = useState<string | null>(null);
   // Bumped when geometry is set from outside the map (pick automatically), so the map reloads it.
   const [mapRev, setMapRev] = useState(0);
   const [auto, setAuto] = useState<{ busy: boolean; note: string | null; error: string | null }>({ busy: false, note: null, error: null });
@@ -1065,18 +1219,51 @@ function FloodStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof 
           <button type="button" className={`${pointBtn} border-water bg-water text-card`} disabled={auto.busy} onClick={() => void pickAuto()}>
             {auto.busy ? "Reading the terrain…" : "Pick breach point automatically"}
           </button>
+          {(["damLine", "aoi"] as const).map((k) => (
+            <button
+              key={k}
+              type="button"
+              aria-pressed={drawing === k}
+              className={`${pointBtn} ${drawing === k ? "border-amber bg-amber text-card" : "border-line bg-card text-ink"}`}
+              onClick={() => {
+                setPlacing(null);
+                setDrawing(drawing === k ? null : k);
+              }}
+              data-testid={`draw-${k}`}
+            >
+              {drawing === k
+                ? k === "damLine"
+                  ? "Drawing the dam line: click along the crest, then the last point again to finish (cancel)"
+                  : "Drawing the downstream area: click its corners, click the first to close (cancel)"
+                : k === "damLine"
+                  ? dam.geometry?.damLine
+                    ? "Redraw dam line"
+                    : "Draw dam line"
+                  : dam.geometry?.aoi
+                    ? "Redraw downstream area"
+                    : "Draw downstream area"}
+            </button>
+          ))}
           {(["breach", "reservoir"] as const).map((r) => (
             <button
               key={r}
               type="button"
               aria-pressed={placing === r}
               className={`${pointBtn} ${placing === r ? "border-amber bg-amber text-card" : "border-line bg-card text-ink"}`}
-              onClick={() => setPlacing(placing === r ? null : r)}
+              onClick={() => {
+                setDrawing(null);
+                setPlacing(placing === r ? null : r);
+              }}
             >
               {placing === r ? `Click the map to place the ${r} point (cancel)` : `Click to place ${r} point`}
             </button>
           ))}
         </div>
+        {drawNote ? (
+          <p className="mt-2 text-sm text-amber" role="status" data-testid="draw-note">
+            {drawNote}
+          </p>
+        ) : null}
         {auto.note ? <p className="mt-2 text-sm text-muted">{auto.note}</p> : null}
         <TerrainSource />
         {auto.error ? <p className="mt-2 text-sm text-red-700">{auto.error}</p> : null}
@@ -1087,6 +1274,9 @@ function FloodStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof 
                 key={`${dam.id}-${mapRev}`}
                 placing={placing}
                 onPlaced={onPlaced}
+                drawing={drawing}
+                onDrawn={onDrawn}
+                onNotice={setDrawNote}
                 geometry={dam.geometry}
                 lat={dam.lat}
                 lon={dam.lon}
@@ -2903,7 +3093,7 @@ function StepRail({
   setStep: (s: StepId) => void;
   onFix: (i: CheckItem) => void;
 }) {
-  // The checklist (2026-11-21): what holds each step, from missingForNext and the datum/flood flags of the desk
+  // The checklist (2026-11-21): what holds each step, from nextBlockers and the datum/flood flags of the desk
   // record, and the step-done rules of the record of analysis (the same rules as the marks and the status bar).
   const classifyAlg = useClassifyAlg();
   const checks = useMemo(() => stepChecklist(dam, desk, result, classifyAlg), [dam, desk, result, classifyAlg]);
@@ -3087,7 +3277,7 @@ function InspectorPanel({ dam, result, step }: { dam: DamRecord; result: ReturnT
       )}
       <div className="rounded-md border border-line bg-sand px-3 py-2 text-sm">
         <p className="text-xs font-semibold uppercase tracking-wide text-muted">Step {STEPS.find((s) => s.id === step)?.label}</p>
-        <p className="mt-1 text-muted">Required first: {missingForNext(dam).join(", ") || "nothing — the record is complete."}</p>
+        <p className="mt-1 text-muted">Required first: {nextBlockers(dam).join(", ") || "nothing — the record is complete."}</p>
       </div>
       <div className="rounded-md border border-line bg-card px-3 py-2 text-sm">
         <p className="text-xs font-semibold uppercase tracking-wide text-muted">Provenance</p>
@@ -3106,9 +3296,8 @@ function InspectorPanel({ dam, result, step }: { dam: DamRecord; result: ReturnT
 function StepNav({ step, setStep, blocked }: { step: StepId; setStep: (s: StepId) => void; blocked: string[] }) {
   const i = STEPS.findIndex((s) => s.id === step);
   const prev = i > 0 ? STEPS[i - 1] : null;
-  // Guided setup already covers Record, Breach and the terrain, so "Next" there skips to Flood rather than looping
-  // back to the Record step (which read as the confusing "Next: Record").
-  const next = step === "setup" ? (STEPS.find((s) => s.id === "flood") ?? null) : i >= 0 && i < STEPS.length - 1 ? STEPS[i + 1] : null;
+  // Guided setup has its own Back / Next (HybridSetup GuidedNav); here every step goes to the next one in order.
+  const next = i >= 0 && i < STEPS.length - 1 ? STEPS[i + 1] : null;
   const btn = "inline-flex h-11 items-center gap-1 rounded-sm border px-4 text-sm";
   return (
     <nav className="mt-6 flex items-center justify-between gap-3" aria-label="Step navigation">
@@ -3396,21 +3585,34 @@ function TextField({
   onChange,
   tag,
   className,
+  fix,
+  warning,
 }: {
   label: string;
   value: string;
   onChange: (v: string) => void;
   tag?: ReactNode;
   className?: string;
+  /** The rail checklist's Fix… target (data-fix). */
+  fix?: string;
+  /** The field's own problem, shown under the box in amber. */
+  warning?: string | null;
 }) {
   return (
     <label className={"block text-sm " + (className ?? "")}>
       <span className="text-muted">{label}</span>
       <input
         value={value}
+        data-fix={fix}
+        aria-invalid={warning ? true : undefined}
         onChange={(e) => onChange(e.target.value)}
-        className="mt-1 h-11 w-full rounded-sm border border-line bg-paper px-3 text-ink"
+        className={"mt-1 h-11 w-full rounded-sm border bg-paper px-3 text-ink " + (warning ? "border-amber" : "border-line")}
       />
+      {warning ? (
+        <span className="mt-1 block text-xs text-amber" role="status">
+          {warning}
+        </span>
+      ) : null}
       {tag}
     </label>
   );

@@ -170,6 +170,12 @@ def safe_name(value) -> str:
     return text or "dam"
 
 
+def _area(value):
+    """A surface area: a positive number, else None (0 or blank is unknown, never an area; field test 2026-12-01)."""
+    number = _num(value)
+    return number if number is not None and number > 0 else None
+
+
 def _num(value):
     if isinstance(value, bool) or value is None or value == "":
         return None
@@ -466,7 +472,7 @@ def write_dam_folder(work: Path, dam: dict, analysis: dict, append_status: bool 
         "county": dam.get("county") or None,
         "height_ft": _num(dam.get("heightFt")),
         "storage_acft": _num(dam.get("storageAcFt")),
-        "surface_area_ac": _num(dam.get("surfaceAreaAc")),
+        "surface_area_ac": _area(dam.get("surfaceAreaAc")),
         "dam_length_ft": _num(dam.get("lengthFt")),
         "top_of_dam_ft": crest,
         "normal_pool_ft": _num(datum_block.get("poolNavdFt")),
@@ -701,7 +707,7 @@ def write_dam_point(folder: Path, dam: dict, analysis: dict | None = None) -> Pa
         "storage_acft": _num(dam.get("storageAcFt")),
         "top_of_dam_elev_ft": _num(datum.get("crestNavdFt")),
         "normal_pool_elev_ft": _num(datum.get("poolNavdFt")),
-        "surface_area_ac": _num(dam.get("surfaceAreaAc")),
+        "surface_area_ac": _area(dam.get("surfaceAreaAc")),
         "hydrograph_csv": str(hydro) if hydro.is_file() else None,
         "failure_mode": resolved_failure_mode(dam),
     }

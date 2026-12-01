@@ -143,7 +143,7 @@ describe("desk storage: a big inundation layer never overflows localStorage (202
       assert.ok(activeDam(useDesk.getState()).outline, "the layer stays on the dam in this tab");
     } finally {
       g.localStorage = had;
-      useDesk.getState().restore();
+      useDesk.setState({ dams: SAMPLE_DAMS, activeId: SAMPLE_DAMS[0].id, step: "setup" });
     }
   });
 
@@ -160,7 +160,7 @@ describe("desk storage: a big inundation layer never overflows localStorage (202
     } finally {
       console.warn = warn;
       g.localStorage = had;
-      useDesk.getState().restore();
+      useDesk.setState({ dams: SAMPLE_DAMS, activeId: SAMPLE_DAMS[0].id, step: "setup" });
     }
   });
 
@@ -184,7 +184,7 @@ describe("desk storage: a big inundation layer never overflows localStorage (202
       console.warn = warn;
       g.localStorage = had;
       useSaveStatus.setState({ blocked: false, detail: "" });
-      useDesk.getState().restore();
+      useDesk.setState({ dams: SAMPLE_DAMS, activeId: SAMPLE_DAMS[0].id, step: "setup" });
     }
   });
 });
@@ -211,7 +211,7 @@ describe("desk storage: a stale tab never clobbers a newer tab's save (audit H17
     } finally {
       g.localStorage = had;
       resetDeskSync();
-      useDesk.getState().restore();
+      useDesk.setState({ dams: SAMPLE_DAMS, activeId: SAMPLE_DAMS[0].id, step: "setup" });
     }
   });
 
@@ -234,7 +234,7 @@ describe("desk storage: a stale tab never clobbers a newer tab's save (audit H17
     } finally {
       g.localStorage = had;
       resetDeskSync();
-      useDesk.getState().restore();
+      useDesk.setState({ dams: SAMPLE_DAMS, activeId: SAMPLE_DAMS[0].id, step: "setup" });
     }
   });
 

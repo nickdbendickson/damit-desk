@@ -2027,7 +2027,7 @@ def run_model(
                 "storage_top_acft": dam.get("storageAcFt"),
                 "top_of_dam_ft": datum.get("crestNavdFt"),
                 # Field test 2026-12-01: AREA_AC went to rundam but not to the CLI.
-                "surface_area_top_ac": _finite(dam.get("surfaceAreaAc")),
+                "surface_area_top_ac": _area(dam.get("surfaceAreaAc")),
                 "point": point,
             },
             "breach": {"method": CLI_METHOD[key], "failure_mode": key[1]},
@@ -2190,7 +2190,7 @@ def run_model(
         "HEIGHT_FT": _finite(dam.get("heightFt")),
         "STORAGE_ACFT": _finite(dam.get("storageAcFt")),
         "TOP_FT": _finite(datum.get("crestNavdFt")),
-        "AREA_AC": _finite(dam.get("surfaceAreaAc")),
+        "AREA_AC": _area(dam.get("surfaceAreaAc")),
         # Field test 2026-12-01: the name, so ndbreach:rundam's map title and dam.json have it (empty = dam.json's).
         "DAM_NAME": str(dam.get("name") or "").strip() or None,
         "DAM_LINES": str(line) if (line := _dam_line_layer(folder)) else None,
@@ -2444,6 +2444,12 @@ def _no_dem(log) -> None:
     log("No DEM, so the flood model was not started. The dam folder above was still written.")
     log("Type a DEM path, choose Get layers (download for this area, or the DamIT data folder), or set DAMIT_DEM.")
     log("The built-in engine is still a raster model. It is not the desk's schematic flood, and it also needs a DEM.")
+
+
+def _area(value) -> float | None:
+    """A surface area: positive, else None (0 is unknown; the Runner estimates it). Field test 2026-12-01."""
+    number = _finite(value)
+    return number if number is not None and number > 0 else None
 
 
 def _finite(value) -> float | None:
