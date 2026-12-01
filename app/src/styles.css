@@ -78,6 +78,8 @@
   --flag-red: #B91C1C;
   --flag-amber: #B45309;
   --flag-green: #15803D;
+  /* Wet receptor pins on the flood diagram (charts.tsx): blue so they stand out on the teal water. */
+  --pin-wet: #1E4F8A;
 }
 
 body.field-mode {
@@ -99,6 +101,7 @@ body.field-mode {
   --flag-red: #FCA5A5;
   --flag-amber: #FCD34D;
   --flag-green: #86EFAC;
+  --pin-wet: #93C5FD;
   --hl-high-bg: #3A1F24;
   --hl-sig-bg: #3A2F14;
   --hl-low-bg: #17301F;
@@ -602,6 +605,7 @@ tr.hl-low td:first-child, tr.hl-low th:first-child { border-left: 4px solid var(
 .wf-map { min-height: 320px; }
 .wf-map .wf-map-canvas { position: relative; height: 52vh; min-height: 320px; }
 .wf-map .dash-leaflet { position: absolute; inset: 0; }
+.sr-map .dash-leaflet { position: absolute; inset: 0; }
 .wf-map-header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--border); background: var(--panel); }
 .wf-callouts { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; flex: 1 1 auto; min-width: 0; }
 .wf-callout { background: var(--card, var(--panel)); color: var(--ink); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; }

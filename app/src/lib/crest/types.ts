@@ -219,6 +219,8 @@ export type HazardResult = {
   /** Markdown run report and the receptors-by-class GeoPackage, paths on this computer. */
   report?: string | null;
   gpkg?: string | null;
+  /** The maximum depth raster classify read (path on this computer), for the Structure Review map's depth layer. */
+  depthRaster?: string | null;
   /** The preset / mode the report says it ran (read back from damit_hazard_report.json). */
   ranPreset?: string | null;
   ranPresetLabel?: string | null;

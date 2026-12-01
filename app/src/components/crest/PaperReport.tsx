@@ -23,6 +23,8 @@ import { useProfile } from "@/lib/crest/profile";
 import { receptorFilesText } from "@/lib/crest/handoff";
 import { useClassifyAlg } from "./use-classify-alg";
 import { useClassifyReceptors } from "./use-classify-receptors";
+import { useReviewList } from "./use-review-list";
+import { compareRows, decisionText, reviewable, useReviewOutcome } from "@/lib/crest/structure-review";
 import { countsLine, LAYER_WORD, needsRuling, rulingFlag } from "@/lib/crest/classify-list";
 
 /** Rows of classify's receptor list on the printed report (the strongest first). */
@@ -132,6 +134,12 @@ function PaperSheet({ dam, result, source, runWarnings = [], bundles, now = new 
   const judged = lead.kind === "hazard" ? (classifyLoad.list?.receptors ?? []) : [];
   const judgedCounts = classifyLoad.list ? countsLine(classifyLoad.list.counts) : "";
   const ruling = lead.kind === "hazard" ? rulingFlag(dam.hazardResult) : null;
+  // The engineer's structure review (Structure Review screen): the saved decisions and the last Save and re-run.
+  const reviewGpkg = lead.kind === "hazard" && reviewable(dam.hazardResult) ? (dam.hazardResult?.gpkg ?? "") : "";
+  const reviewOutcome = useReviewOutcome((s) => (s.outcome?.damId === dam.id ? s.outcome : null));
+  const reviewLoad = useReviewList(reviewGpkg, `${dam.hazardResult?.classifiedAt ?? ""}|${reviewOutcome?.at ?? ""}`);
+  const reviewList = reviewLoad?.list ?? null;
+  const reviewed = reviewList ? reviewList.rows.filter((r) => r.decision) : [];
   const flags = paperFlagsCoded(result, runWarnings);
   const deepest = [...result.flood.receptors]
     .filter((r) => r.flooded)
@@ -317,6 +325,69 @@ function PaperSheet({ dam, result, source, runWarnings = [], bundles, now = new 
           </>
         ) : null}
       </section>
+
+      {reviewList && (reviewed.length || reviewList.orphans.length) ? (
+        <section className="p-section" data-testid="paper-reviewed">
+          <h2>Structures reviewed</h2>
+          <p className="fine">
+            The engineer&apos;s habitability decisions on wet structures Hazard could not settle, saved in{" "}
+            {reviewList.decisionsFile.split(/[\\/]/).pop()} and applied by Classify.
+            {reviewList.orphans.length ? ` ${reviewList.orphans.length} saved decision(s) match no wet habitable structure of this run (not listed).` : ""}
+          </p>
+          {reviewed.length ? (
+            <div className="p-scroll">
+              <table className="recepttab">
+                <thead>
+                  <tr>
+                    <th scope="col">Structure</th>
+                    <th scope="col">Depth ft</th>
+                    <th scope="col">Decision</th>
+                    <th scope="col">Note</th>
+                    <th scope="col">Reviewer, date</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {reviewed.slice(0, PAPER_CLASSIFY_ROWS).map((r) => (
+                    <tr key={String(r.id)}>
+                      <th scope="row">
+                        {r.name} <span className="fine">({r.id})</span>
+                      </th>
+                      <td>{r.depthFt ?? "—"}</td>
+                      <td>{decisionText(r.decision)}</td>
+                      <td>{r.decision?.note || "—"}</td>
+                      <td>
+                        {r.decision?.reviewer || "—"}, {r.decision?.date || "—"}
+                        {r.decision?.savedBy === "qgis" ? " (QGIS)" : ""}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : null}
+          {reviewed.length > PAPER_CLASSIFY_ROWS ? <p className="fine">The first {PAPER_CLASSIFY_ROWS} of {reviewed.length}; all in the review CSV.</p> : null}
+          {reviewOutcome ? (
+            <table className="kpitab" data-testid="paper-review-compare">
+              <thead>
+                <tr>
+                  <th scope="col">After the review ({reviewOutcome.at})</th>
+                  <th scope="col">Before</th>
+                  <th scope="col">After</th>
+                </tr>
+              </thead>
+              <tbody>
+                {compareRows(reviewOutcome, reviewList.profile === "us").map(([label, b, a]) => (
+                  <tr key={label}>
+                    <th scope="row">{label}</th>
+                    <td>{b}</td>
+                    <td>{a}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : null}
+        </section>
+      ) : null}
 
       <section className="p-section">
         <h2>What this means</h2>

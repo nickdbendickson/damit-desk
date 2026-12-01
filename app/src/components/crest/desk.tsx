@@ -6,6 +6,19 @@ import { datumFlags, floodFlags, warningKey, type Warning } from "@/lib/crest/wa
 import { locationProblem } from "@/lib/crest/guided";
 import { DEFAULT_ALGORITHMS, ND_ALGORITHMS, handoffDam } from "@/lib/crest/handoff";
 import { fillPlan, type Autofill, type FillField } from "@/lib/crest/handoff-fill";
+import {
+  BOANN_SOLVERS,
+  DEFAULT_BOANN_SOLVER,
+  DEFAULT_FLOOD_MODEL,
+  DEFAULT_SCREEN_ENGINE,
+  FLOOD_MODELS,
+  SCREEN_ENGINES,
+  boannSolverValue,
+  floodRoute,
+  floodRunSummary,
+  runSetting,
+  screenEngineValue,
+} from "@/lib/crest/flood-engines";
 import { choiceKey, choiceText, classifyReceptors, receptorKey, reportLead } from "@/lib/crest/classify-receptors";
 import { crestApiHeaders, hasDesktopServer, serverNotices, workFolderHint } from "@/lib/crest/desktop-server";
 import { ClassificationPanel } from "@/components/crest/ClassificationPanel";
@@ -116,7 +129,8 @@ import { DeskHeader, DeskStatusBar, DeskTabs } from "./DeskChrome";
 import { WorkflowMap } from "./WorkflowMap";
 import { parseRuling } from "@/lib/crest/classify-list";
 import { classifyActionLabel, DESK_ACTIONS, isPaletteShortcut, shortcutLabel } from "@/lib/crest/commands";
-import { JOB_LABEL, jobFinished, jobNoServer, jobStarted, requestJob, setJobStarter, useJobStatus } from "@/lib/crest/job-status";
+import { JOB_LABEL, checkProblem, jobFinished, jobNoServer, jobStarted, requestJob, setJobStarter, useJobStatus } from "@/lib/crest/job-status";
+import { type JobEstimate, type JobProgress, estimateText, parseJobEstimate, parseJobProgress, progressText, quietText, stepLeftText } from "@/lib/crest/job-progress";
 import {
   firstOpenWorkflowStep,
   railState,
@@ -134,6 +148,8 @@ import { stepChecklist, type CheckItem } from "@/lib/crest/checklist";
 import { ProgressRing, RailChecklist } from "./RailChecklist";
 import { ReviewSummary } from "./ReviewSummary";
 import { ClassifyReceptorsPanel } from "./ClassifyReceptors";
+import { StructureReview } from "./StructureReview";
+import { clearReviewDrafts, parseOutcome, takePendingReview, useReviewOutcome } from "@/lib/crest/structure-review";
 import { useRulingBackfill } from "./use-classify-receptors";
 import { ClassBanner } from "./ClassBanner";
 import { useRationaleExport } from "./use-rationale-export";
@@ -194,6 +210,7 @@ function FlagList({ flags, className, testId }: { flags: Warning[]; className: s
 
 const FIELD_MODE_KEY = "damit-desk-field-mode";
 const MAP_OPEN_KEY = "damit-desk-workflow-map";
+const WIDE_KEY = "damit-desk-wide";
 
 function readFlag(key: string, fallback: boolean): boolean {
   try {
@@ -226,6 +243,13 @@ function useFieldMode(): [boolean, () => void] {
 function useMapOpen(): [boolean, () => void] {
   const [on, setOn] = useState(() => typeof window === "undefined" || readFlag(MAP_OPEN_KEY, true));
   useEffect(() => writeFlag(MAP_OPEN_KEY, on), [on]);
+  return [on, useCallback(() => setOn((v) => !v), [])];
+}
+
+/** Side panels hidden (Hide side panels / Show side panels), kept per browser. */
+function useWide(): [boolean, () => void] {
+  const [on, setOn] = useState(() => typeof window !== "undefined" && readFlag(WIDE_KEY, false));
+  useEffect(() => writeFlag(WIDE_KEY, on), [on]);
   return [on, useCallback(() => setOn((v) => !v), [])];
 }
 
@@ -285,6 +309,7 @@ export function Desk() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [field, toggleField] = useFieldMode();
   const [mapOpen, toggleMap] = useMapOpen();
+  const [wide, toggleWide] = useWide();
   // On narrow windows the step list is folded so the step's form and map are not pushed off the bottom; the toggle
   // opens it as a drawer. On wide windows (xl and up) the list always shows beside the content (DamIT Desk UI review
   // 2026-11-25).
@@ -385,6 +410,13 @@ export function Desk() {
     const noServer = server ? undefined : "needs the desk server (bin/damit-desk)";
     const list: Command[] = [
       ...TABS.map((t) => ({ id: `tab-${t.id}`, group: "Views", label: `Go to ${t.label}`, run: () => goTab(t.id) })),
+      {
+        id: "wide",
+        group: "Views",
+        label: wide ? "Show side panels" : "Hide side panels",
+        keywords: ["wide", "full width", "sidebar", "columns", "focus"],
+        run: toggleWide,
+      },
       ...STEPS.map((s, i) => ({
         id: `step-${s.id}`,
         group: "Steps",
@@ -451,7 +483,7 @@ export function Desk() {
       })),
     ];
     return list;
-  }, [server, jobBusy, classifyAlg, goTab, goStep, openRun, startJob, dam, recordAnalysis, step, dams, field, toggleField, add, select]);
+  }, [server, jobBusy, classifyAlg, goTab, goStep, openRun, startJob, dam, recordAnalysis, step, dams, field, toggleField, add, select, wide, toggleWide]);
   const reviewFlags = useMemo(
     () => [...datumFlags(recordAnalysis), ...floodFlags(recordAnalysis)].filter((w) => w.severity !== "info").length,
     [recordAnalysis],
@@ -484,7 +516,7 @@ export function Desk() {
         field={field}
         onField={toggleField}
       />
-      <DeskTabs tab={tab} onTab={goTab} reviewFlags={reviewFlags} />
+      <DeskTabs tab={tab} onTab={goTab} reviewFlags={reviewFlags} wide={wide} onWide={toggleWide} />
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={commands} />
       {settingsOpen ? <SettingsPanel onClose={() => setSettingsOpen(false)} /> : null}
 
@@ -500,8 +532,11 @@ export function Desk() {
           </Suspense>
         </main>
       ) : (
-      <div className="mx-auto grid w-full max-w-[1600px] min-w-0 gap-0 lg:grid-cols-[240px_minmax(0,1fr)]">
-        <aside className="min-w-0 border-b border-line bg-card lg:border-r lg:border-b-0">
+      <div
+        className={"mx-auto grid w-full min-w-0 gap-0 " + (wide ? "max-w-none" : "max-w-[1600px] lg:grid-cols-[240px_minmax(0,1fr)]")}
+        data-wide={wide ? "1" : "0"}
+      >
+        <aside className={"min-w-0 border-b border-line bg-card lg:border-r lg:border-b-0 " + (wide ? "lg:hidden" : "")}>
           <div className="flex items-center justify-between px-4 pt-4">
             <h2 className="text-base">Dams</h2>
             <button
@@ -579,10 +614,10 @@ export function Desk() {
             data-tab={tab ?? ""}
             className={
               "grid min-w-0 gap-4 " +
-              (tab === "dashboard" ? "xl:grid-cols-[210px_minmax(0,1fr)]" : "xl:grid-cols-[210px_minmax(0,1fr)_280px]")
+              (wide ? "" : tab === "dashboard" ? "xl:grid-cols-[210px_minmax(0,1fr)]" : "xl:grid-cols-[210px_minmax(0,1fr)_280px]")
             }
           >
-            <div className="min-w-0 flex flex-col gap-3 xl:order-1">
+            <div className={"min-w-0 flex flex-col gap-3 xl:order-1 " + (wide ? "xl:hidden" : "")}>
               <SituationStrip dam={dam} result={result} />
               <ProgressRing dam={dam} analysis={recordAnalysis} />
               <button
@@ -631,7 +666,7 @@ export function Desk() {
           <StepNav step={step} setStep={setStep} blocked={step === "record" ? missingForNext(dam) : []} />
             </div>
             {tab === "dashboard" ? null : (
-              <div className="min-w-0 xl:order-3">
+              <div className={"min-w-0 xl:order-3 " + (wide ? "xl:hidden" : "")}>
                 <InspectorPanel dam={dam} result={result} step={step} />
               </div>
             )}
@@ -1719,7 +1754,11 @@ function ScreeningState({ dam }: { dam: DamRecord }) {
       {figures ? <p className="text-muted">Screening flood so far: {figures}{hold?.kind === "partial" ? " (a lower bound: the flood had not finished spreading)" : ""}.</p> : null}
       {hold ? (
         <p className="mt-1 text-muted">
-          Stays open until a screening finishes with a class. Next: raise DAMIT_SCREENING_TIMEOUT_S, or import the model run on Results.
+          Stays open until a screening finishes with a class. Next: raise DAMIT_SCREENING_TIMEOUT_S,{" "}
+          {r.reason === "time limit"
+            ? "choose Boann as the screening flood engine (Export & Hand-off, Run the DamIT plugins in QGIS), "
+            : ""}
+          or import the model run on Results.
         </p>
       ) : null}
     </div>
@@ -1802,6 +1841,7 @@ function ReportStep({ dam, result: deskResult }: { dam: DamRecord; result: Retur
     <section ref={view} className="space-y-4">
       <ReviewSummary dam={dam} result={result} where="report" />
       <ClassifyReceptorsPanel dam={dam} result={result} where="report" />
+      <StructureReview dam={dam} result={result} />
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <p className="text-xs tracking-widest text-muted uppercase">Read from this desk</p>
@@ -1887,7 +1927,16 @@ const handoff = {
   railLookup: "",
   work: "",
   dem: "",
-  model: "lisflood",
+  /** The DEM's elevation units for the flood model (qgis_run.DEM_UNITS): "auto" reads the raster's unit tag. */
+  demUnits: "auto",
+  model: DEFAULT_FLOOD_MODEL,
+  /** The screening flood's engine: the screener's built-in engine unless Boann is chosen (flood-engines.ts). */
+  screenEngine: DEFAULT_SCREEN_ENGINE,
+  /** Boann's solver when the flood model is Boann (flood-engines.ts BOANN_SOLVERS). */
+  boannSolver: DEFAULT_BOANN_SOLVER,
+  /** The flood model's run settings as typed (blank = the Runner's default): most runs, longest duration (h). */
+  maxRuns: "",
+  durationMaxHr: "",
   source: "data",
   log: "No DamIT plugin has been started.",
   /** What the desk filled in itself (handoff-fill.ts) and for which dam: cleared on another dam unless edited. */
@@ -1901,10 +1950,47 @@ const handoff = {
   /** The running job's plain label and when it started (ms), for the elapsed-time line. */
   label: "",
   startedAt: 0,
+  /** The running job's progress as the server reads it from the plugin's output (desktop/damit_desktop/progress.py). */
+  progress: null as JobProgress | null,
+  /** What this kind of job took on this computer before (desktop/damit_desktop/jobtimes.py), or null. */
+  estimate: null as JobEstimate | null,
   /** The last finished job, for the banner at the top of the panel: null until one finishes. */
   done: null as { label: string; ok: boolean; cancelled: boolean; partial: boolean; secs: number } | null,
 };
 let handoffTimer = 0;
+
+/** The work folder, DEM and DEM units the user typed or chose, kept in this browser so a desk restart does not
+ * lose them (install test 2026-11-30: the flood model then said "No DEM"). Only what the user entered is saved, never
+ * what the desk filled in itself. */
+const HANDOFF_PATHS_KEY = "damit-desk-handoff-paths";
+const DEM_UNIT_WORDS = ["auto", "meters", "feet", "us_feet"] as const;
+
+function restoreHandoffPaths(): void {
+  try {
+    const raw = window.localStorage.getItem(HANDOFF_PATHS_KEY);
+    const saved: unknown = raw ? JSON.parse(raw) : null;
+    if (!saved || typeof saved !== "object") return;
+    const v = saved as Record<string, unknown>;
+    if (typeof v.work === "string") handoff.work = v.work;
+    if (typeof v.dem === "string") handoff.dem = v.dem;
+    if (typeof v.demUnits === "string" && (DEM_UNIT_WORDS as readonly string[]).includes(v.demUnits)) handoff.demUnits = v.demUnits;
+  } catch {
+    /* no storage here (private window, blocked site data): the fields start blank */
+  }
+}
+
+function saveHandoffPaths(): void {
+  // Only what the user entered: a DEM the desk filled in itself for this dam (handoff.auto) and left as it was is
+  // not kept. After a reload it would come back as if typed and stay for the next dam, whose terrain it isn't.
+  const dem = handoff.dem && handoff.dem === handoff.auto.dem ? "" : handoff.dem;
+  try {
+    window.localStorage.setItem(HANDOFF_PATHS_KEY, JSON.stringify({ work: handoff.work, dem, demUnits: handoff.demUnits }));
+  } catch {
+    /* storage full or blocked: the values last for this window only */
+  }
+}
+
+restoreHandoffPaths();
 
 type JobPath =
   | "/api/screen"
@@ -1915,7 +2001,8 @@ type JobPath =
   | "/api/check"
   | "/api/data"
   | "/api/pmp"
-  | "/api/finder";
+  | "/api/finder"
+  | "/api/review";
 
 /** The algorithm ids the desktop server will call (GET /api/handoff): DamIT defaults or the user's overrides. */
 type HandoffInfo = {
@@ -2029,18 +2116,25 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
 
   const start = useCallback(
     async (path: JobPath) => {
+      // Structure Review's Save and re-run: the decisions the review screen left for this dam (structure-review.ts).
+      const review = path === "/api/review" ? takePendingReview(dam.id) : null;
+      if (path === "/api/review" && !review) return;
+      // Save and re-run classifies again, with the same rasters and receptors as Classify.
+      const classifying = path === "/api/classify" || path === "/api/review";
       if (handoffTimer) window.clearInterval(handoffTimer);
       handoff.busy = true;
       handoff.log = "Starting…\n";
       handoff.warning = "";
       handoff.label = JOB_LABEL[path] ?? path;
       handoff.startedAt = Date.now();
+      handoff.progress = null;
+      handoff.estimate = null;
       handoff.done = null;
       jobStarted(path);
       bump((n) => n + 1);
       // Classify: the downstream receptors (and drawn area) go to damit:classify, so the chosen preset or custom
       // methods judge them. The keys tie the result to this choice and these receptors.
-      const receptors = path === "/api/classify" ? classifyReceptors(dam, result) : undefined;
+      const receptors = classifying ? classifyReceptors(dam, result) : undefined;
       // The screening's outcome is kept with the dam it ran for (rail, status bar and Screen step).
       const screenFor = path === "/api/screen" ? dam.id : null;
       const ran = receptors
@@ -2060,15 +2154,20 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
             analysis: { ...result, assumptions: assumptions(dam, sharedNow(), CREST_VERSION, result.breach.startPool) },
             work: handoff.work,
             dem: handoff.dem,
-            depth: path === "/api/classify" ? handoff.depth : undefined,
-            velocity: path === "/api/classify" ? handoff.velocity : undefined,
-            dv: path === "/api/classify" ? handoff.dv : undefined,
-            wse: path === "/api/classify" ? handoff.wse : undefined,
-            nonbreach: path === "/api/classify" ? handoff.nonbreach : undefined,
-            arrival: path === "/api/classify" ? handoff.arrival : undefined,
-            railLookup: path === "/api/classify" ? handoff.railLookup : undefined,
+            demUnits: handoff.demUnits,
+            depth: classifying ? handoff.depth : undefined,
+            velocity: classifying ? handoff.velocity : undefined,
+            dv: classifying ? handoff.dv : undefined,
+            wse: classifying ? handoff.wse : undefined,
+            nonbreach: classifying ? handoff.nonbreach : undefined,
+            arrival: classifying ? handoff.arrival : undefined,
+            railLookup: classifying ? handoff.railLookup : undefined,
             receptors,
+            review: review ?? undefined,
             model: handoff.model,
+            screenEngine: path === "/api/screen" ? screenEngineValue(handoff.screenEngine) : undefined,
+            boannSolver: path === "/api/model" && handoff.model === "boann" ? boannSolverValue(handoff.boannSolver) : undefined,
+            run: path === "/api/model" ? { maxRuns: runSetting(handoff.maxRuns), durationMaxHr: runSetting(handoff.durationMaxHr) } : undefined,
             source: handoff.source,
             files: path === "/api/layers" || path === "/api/check" ? undefined : files,
           }),
@@ -2091,8 +2190,17 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
           try {
             const found = await (await fetch(`/api/job?id=${job.id}`, { headers: crestApiHeaders() })).json();
             handoff.log = String(found.log || "");
+            handoff.progress = parseJobProgress(found.progress);
+            handoff.estimate = parseJobEstimate(found.estimate);
             if (found.done && found.partial && typeof found.warning === "string") handoff.warning = found.warning;
             if (found.done && screenFor && useDesk.getState().activeId === screenFor) update({ screeningResult: screeningOutcome(found) });
+            // A save that wrote nothing leaves no outcome, so the review screen says the save did not finish.
+            if (found.done && review && !found.review) useReviewOutcome.getState().set(null);
+            if (found.done && review && found.review) {
+              const outcome = parseOutcome(found.review);
+              if (outcome && (outcome.written || outcome.cleared)) clearReviewDrafts(review.gpkg);
+              if (outcome) useReviewOutcome.getState().set({ ...outcome, damId: dam.id });
+            }
             if (found.done && ran && found.ok && found.classification?.suggestedClass && useDesk.getState().activeId === ran.damId) {
               const c = found.classification as Record<string, unknown>;
               const str = (v: unknown) => (typeof v === "string" && v ? v : null);
@@ -2120,6 +2228,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
                   railTrainsLookup: str(c.railTrainsLookup),
                   ruling: parseRuling(c.ruling),
                   source: str(c.source),
+                  depthRaster: str(c.depthRaster),
                   tm11Class: str(c.tm11Class),
                   classifiedAt: new Date().toISOString(),
                   choiceKey: ran.choiceKey,
@@ -2239,6 +2348,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
             data-testid="handoff-work"
             onChange={(e) => {
               handoff.work = e.target.value;
+              saveHandoffPaths();
               bump((n) => n + 1);
             }}
           />
@@ -2246,18 +2356,41 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
             {(handoff.work ?? "").trim() ? "" : workFolderHint(handoffInfo?.work).replace(/^blank = /, "Used when blank: ")}
           </span>
         </label>
-        <label className="text-xs text-muted">
-          DEM <ChooseFile what="the DEM" onPick={(p) => ((handoff.dem = p), bump((n) => n + 1))} />
-          <input
-            className={field}
-            value={handoff.dem}
-            placeholder="blank = dem.tif, the data folder DEM, or DAMIT_DEM"
-            onChange={(e) => {
-              handoff.dem = e.target.value;
-              bump((n) => n + 1);
-            }}
-          />
-        </label>
+        <div className="text-xs text-muted">
+          <label>
+            DEM <ChooseFile what="the DEM" onPick={(p) => ((handoff.dem = p), saveHandoffPaths(), bump((n) => n + 1))} />
+            <input
+              className={field}
+              value={handoff.dem}
+              placeholder="blank = dem.tif, the data folder DEM, or DAMIT_DEM"
+              data-testid="handoff-dem"
+              onChange={(e) => {
+                handoff.dem = e.target.value;
+                saveHandoffPaths();
+                bump((n) => n + 1);
+              }}
+            />
+          </label>
+          <label className="mt-1 flex items-center gap-2">
+            Elevation units
+            <select
+              className="h-8 rounded-sm border border-line bg-paper px-2 text-xs text-ink"
+              value={handoff.demUnits}
+              data-testid="handoff-dem-units"
+              title="The flood model needs the DEM's elevation units. A VRT mosaic often has no unit tag, so choose them here."
+              onChange={(e) => {
+                handoff.demUnits = e.target.value;
+                saveHandoffPaths();
+                bump((n) => n + 1);
+              }}
+            >
+              <option value="auto">Read from the DEM</option>
+              <option value="meters">Meters</option>
+              <option value="feet">Feet</option>
+              <option value="us_feet">US survey feet</option>
+            </select>
+          </label>
+        </div>
         <label className="text-xs text-muted">
           Depth raster (Classify) <ChooseFile what="the depth raster" onPick={(p) => ((handoff.depth = p), bump((n) => n + 1))} />
           <input
@@ -2271,21 +2404,61 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
           />
         </label>
         <label className="text-xs text-muted">
+          Screening flood engine
+          <select
+            className={field}
+            value={handoff.screenEngine}
+            data-testid="handoff-screen-engine"
+            onChange={(e) => {
+              handoff.screenEngine = e.target.value;
+              bump((n) => n + 1);
+            }}
+          >
+            {SCREEN_ENGINES.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="text-xs text-muted">
           Flood model
           <select
             className={field}
             value={handoff.model}
+            data-testid="handoff-flood-model"
             onChange={(e) => {
               handoff.model = e.target.value;
               bump((n) => n + 1);
             }}
           >
-            <option value="lisflood">LISFLOOD-FP only</option>
-            <option value="anuga">LISFLOOD-FP, then ANUGA</option>
-            <option value="hecras">LISFLOOD-FP, then HEC-RAS 2D</option>
-            <option value="builtin">Built-in screening engine (still needs a DEM)</option>
+            {FLOOD_MODELS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
           </select>
         </label>
+        {handoff.model === "boann" ? (
+          <label className="text-xs text-muted">
+            Boann solver
+            <select
+              className={field}
+              value={handoff.boannSolver}
+              data-testid="handoff-boann-solver"
+              onChange={(e) => {
+                handoff.boannSolver = e.target.value;
+                bump((n) => n + 1);
+              }}
+            >
+              {BOANN_SOLVERS.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
         <label className="text-xs text-muted">
           Layers
           <select
@@ -2301,6 +2474,55 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
           </select>
         </label>
       </div>
+      <p className="mt-2 text-xs text-muted" data-testid="handoff-run-summary">
+        Run the flood model:{" "}
+        {floodRunSummary({
+          model: handoff.model,
+          solver: handoff.boannSolver,
+          cellM: dam.lisflood?.cellSizeM,
+          maxRuns: runSetting(handoff.maxRuns),
+          maxHr: runSetting(handoff.durationMaxHr),
+          route: floodRoute({ profile, model: handoff.model, pointX: dam.lisflood?.pointX, pointY: dam.lisflood?.pointY }),
+        })}
+        .
+      </p>
+      <details className="mt-3" data-testid="handoff-run-settings">
+        <summary className="cursor-pointer text-sm text-water">Advanced: flood model run settings</summary>
+        <p className="mt-1 text-xs text-muted">
+          Blank uses the Runner&apos;s default. The cell size is the LISFLOOD cell size under Export (now{" "}
+          {dam.lisflood?.cellSizeM && dam.lisflood.cellSizeM > 0 ? dam.lisflood.cellSizeM : 10} m).
+        </p>
+        <div className="mt-2 grid gap-3 sm:grid-cols-2">
+          <label className="text-xs text-muted">
+            Most runs (the Runner grows the domain until the flood fits)
+            <input
+              className={field}
+              inputMode="numeric"
+              value={handoff.maxRuns}
+              placeholder="blank = 6"
+              data-testid="handoff-max-runs"
+              onChange={(e) => {
+                handoff.maxRuns = e.target.value;
+                bump((n) => n + 1);
+              }}
+            />
+          </label>
+          <label className="text-xs text-muted">
+            Longest run duration (h)
+            <input
+              className={field}
+              inputMode="decimal"
+              value={handoff.durationMaxHr}
+              placeholder="blank = 96"
+              data-testid="handoff-max-hours"
+              onChange={(e) => {
+                handoff.durationMaxHr = e.target.value;
+                bump((n) => n + 1);
+              }}
+            />
+          </label>
+        </div>
+      </details>
       <details className="mt-3" data-testid="handoff-advanced">
         <summary className="cursor-pointer text-sm text-water">Advanced: use my own model output</summary>
         <p className="mt-1 text-xs text-muted">
@@ -2321,7 +2543,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
             />
           </label>
           <label className="text-xs text-muted">
-            Depth × velocity raster
+            Depth × velocity raster <ChooseFile what="the depth × velocity raster" onPick={(p) => ((handoff.dv = p), bump((n) => n + 1))} />
             <input
               className={field}
               value={handoff.dv}
@@ -2333,7 +2555,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
             />
           </label>
           <label className="text-xs text-muted">
-            Water-surface elevation raster
+            Water-surface elevation raster <ChooseFile what="the water-surface elevation raster" onPick={(p) => ((handoff.wse = p), bump((n) => n + 1))} />
             <input
               className={field}
               value={handoff.wse}
@@ -2345,7 +2567,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
             />
           </label>
           <label className="text-xs text-muted">
-            Non-breach depth raster
+            Non-breach depth raster <ChooseFile what="the non-breach depth raster" onPick={(p) => ((handoff.nonbreach = p), bump((n) => n + 1))} />
             <input
               className={field}
               value={handoff.nonbreach}
@@ -2436,7 +2658,11 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
         the DEM's coordinates). It does not start {algs.batch}. A failure mode that was not chosen is sent as piping.
         The drawn line stays longitude and latitude, so it is not sent as DAM_LINES. Download layers keeps the offline
         structure layers for the dam's state. Atlas 14 is a precipitation-frequency estimate, not a PMP study. Find
-        fills looks for embankments on the DEM; a candidate is not a listed dam.
+        fills looks for embankments on the DEM; a candidate is not a listed dam. Boann, the suite&apos;s own 2D flood engine
+        (LISFLOOD-FP&apos;s ACC scheme on a Mac&apos;s GPU, else its CPU build), runs only when you choose it as the screening
+        flood engine or the flood model; if it cannot run on this computer the job stops and says why, and no other
+        engine runs in its place.
+        {profile === "nd" ? "" : ` In the DamIT profile Boann always runs through ${algs.rundam}, so Point X and Point Y are not used for it.`}
       </p>
       </details>
       <ExportsFolder />
@@ -2445,6 +2671,9 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
           <span className="inline-block size-2 animate-pulse rounded-full bg-water" aria-hidden="true" />
           Running {handoff.label || "a plugin job"} — {elapsedText(handoff.startedAt)} so far. You can switch dams or close this window; the run keeps going in QGIS.
         </p>
+      ) : null}
+      {handoff.busy ? (
+        <JobProgressBar progress={handoff.progress} estimate={handoff.estimate} elapsedSecs={(Date.now() - handoff.startedAt) / 1000} />
       ) : handoff.done ? (
         <p
           className={
@@ -2536,6 +2765,48 @@ function elapsedText(startedAt: number, secs?: number): string {
   if (s < 60) return `${s} s`;
   const m = Math.floor(s / 60);
   return `${m} min ${String(s % 60).padStart(2, "0")} s`;
+}
+
+/** The running job's bar: determinate when the plugin reported steps or a percent, else a moving stripe. Under it, the
+ * step and percent in words, and how long the plugin has been quiet. */
+function JobProgressBar({ progress, estimate, elapsedSecs }: { progress: JobProgress | null; estimate: JobEstimate | null; elapsedSecs: number }) {
+  const text = progressText(progress);
+  const quiet = quietText(progress, Date.now());
+  const stepLeft = stepLeftText(progress);
+  const usual = estimateText(estimate, elapsedSecs);
+  // The bar follows the plugin's own steps / percent; with none, the earlier runs here give it a rough position.
+  const fraction = progress?.fraction ?? (estimate ? Math.min(0.99, elapsedSecs / estimate.secs) : null);
+  const pct = fraction != null ? Math.round(fraction * 100) : null;
+  return (
+    <div className="mt-2" data-testid="handoff-progress">
+      <div
+        className="relative h-2 overflow-hidden rounded-sm bg-line"
+        role="progressbar"
+        aria-label="Plugin job progress"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={pct ?? undefined}
+        aria-valuetext={text || "running"}
+      >
+        {pct != null ? (
+          <div className="h-full bg-water transition-[width] duration-500" style={{ width: `${Math.max(2, pct)}%` }} />
+        ) : (
+          <div className="absolute inset-y-0 w-1/3 animate-pulse rounded-sm bg-water/60" />
+        )}
+      </div>
+      <p className="mt-1 text-xs text-muted" data-testid="handoff-progress-text">
+        {pct != null ? `${pct}% · ` : ""}
+        {text || "The plugin has not reported steps or a percent yet; its output is in the log below."}
+        {stepLeft ? ` · ${stepLeft}` : ""}
+        {quiet ? ` · ${quiet}` : ""}
+      </p>
+      <p className="text-xs text-muted" data-testid="handoff-estimate">
+        {usual
+          ? `Time: ${usual}.`
+          : "Time: no estimate yet. The desk learns how long each kind of job takes on this computer, so the next run of it shows one."}
+      </p>
+    </div>
+  );
 }
 
 function LiveLog({ text, busy }: { text: string; busy: boolean }) {
@@ -2736,7 +3007,7 @@ function GettingStarted({ server, onCheck }: { server: boolean; onCheck: () => v
             </button>
             {check && !check.ok ? (
               <span className="text-sm text-flag-amber" data-testid="getting-started-result">
-                {check.total === 0 ? "qgis_process not found — install QGIS and the DamIT plugins." : `${check.missing.length} plugin(s) not found: ${check.missing.join(", ")}.`}
+                {checkProblem(check)}
               </span>
             ) : null}
           </div>

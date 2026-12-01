@@ -4,7 +4,7 @@ import L from "leaflet";
 import { extentLine, openEdgeLine } from "./extent-layer";
 import { layerKey, mountFloodLayer } from "./flood-layer";
 import "leaflet/dist/leaflet.css";
-import { basemaps } from "@/lib/crest/basemap";
+import { basemaps, referenceOverlays } from "@/lib/crest/basemap";
 import { HILLSHADE_URL } from "@/lib/crest/dashboard";
 import type { FloodStrip } from "@/lib/crest/floodstrip";
 import { ND_CENTER } from "@/lib/crest/mapview";
@@ -13,6 +13,7 @@ import { escHtml } from "@/lib/crest/esc-html";
 import { useReceptorFocus } from "@/lib/crest/receptor-focus";
 
 const LAYERS = basemaps(import.meta.env);
+const OVERLAYS = referenceOverlays(import.meta.env);
 const PANE = "crest-dash";
 
 export type DashPoint = {
@@ -35,9 +36,19 @@ type Props = {
   arrival: { id: string; lon: number; lat: number; text: string }[];
   hillshade: boolean;
   overlays: Overlay[];
+  /**
+   * An inundation outline to draw as a line only (the flood extent around the depth bands), no fill, so it reads over
+   * the aerial. The Structure Review map passes the dam's terrain outline; the Dashboard uses `depth` instead, which
+   * draws the filled bands with the same line.
+   */
+  outline?: FloodStrip | null;
   fit: Bounds | null;
   /** Click a receptor dot: open it in the receptor inspector (ReceptorInspector.tsx). */
   onPick?: (id: string, source: "desk" | "classify") => void;
+  /** The basemap shown first (basemap.ts id); the first one when absent. The Structure Review map opens on imagery. */
+  base?: string;
+  /** The map's focus zoom (receptor-focus.ts) goes this close; 17 by default. */
+  focusZoom?: number;
 };
 
 const ll = (b: Bounds) => L.latLngBounds([b.south, b.west], [b.north, b.east]);
@@ -55,13 +66,13 @@ function Fit({ fit }: { fit: Bounds | null }) {
 }
 
 /** Click-to-zoom from the classify receptor tables (receptor-focus.ts): zoom to the receptor and mark it. */
-function FocusReceptor() {
+function FocusReceptor({ maxZoom = 17 }: { maxZoom?: number }) {
   const map = useMap();
   const focus = useReceptorFocus((s) => s.focus);
   useEffect(() => {
     if (!focus) return;
     const b = focus.bounds;
-    map.fitBounds(ll(b), { padding: [24, 24], maxZoom: 17 });
+    map.fitBounds(ll(b), { padding: [24, 24], maxZoom });
     const at: [number, number] = focus.at ? [focus.at[1], focus.at[0]] : [(b.south + b.north) / 2, (b.west + b.east) / 2];
     const ring = L.circleMarker(at, { radius: 12, color: "#B91C1C", weight: 3, fill: false, interactive: false })
       .bindTooltip(escHtml(focus.name), { permanent: true, direction: "top", offset: [0, -10] })
@@ -69,7 +80,19 @@ function FocusReceptor() {
     return () => {
       ring.remove();
     };
-  }, [map, focus]);
+  }, [map, focus, maxZoom]);
+  return null;
+}
+
+/** Redraw the tiles when the map's box changes size (Hide side panels, a panel opening beside it). */
+function KeepSized() {
+  const map = useMap();
+  useEffect(() => {
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => map.invalidateSize());
+    ro.observe(map.getContainer());
+    return () => ro.disconnect();
+  }, [map]);
   return null;
 }
 
@@ -129,17 +152,23 @@ function DepthLayer({ depth }: { depth: FloodStrip | null }) {
   return null;
 }
 
-export function DashboardMap({ depth, points, classify = [], arrival, hillshade, overlays, fit, onPick }: Props) {
+export function DashboardMap({ depth, points, classify = [], arrival, hillshade, overlays, outline, fit, base, focusZoom, onPick }: Props) {
+  const first = base && LAYERS.some((b) => b.id === base) ? base : LAYERS[0].id;
   // The groups below are rebuilt only when their points change, so the click handler is read through a ref.
   const pick = useRef(onPick);
   pick.current = onPick;
   return (
     <MapContainer center={ND_CENTER} zoom={12} className="dash-leaflet" scrollWheelZoom preferCanvas>
       <LayersControl position="topright">
-        {LAYERS.map((b, i) => (
-          <LayersControl.BaseLayer key={b.id} name={b.name} checked={i === 0}>
-            <TileLayer url={b.url} attribution={b.attribution} maxZoom={b.maxZoom} />
+        {LAYERS.map((b) => (
+          <LayersControl.BaseLayer key={b.id} name={b.name} checked={b.id === first}>
+            <TileLayer url={b.url} attribution={b.attribution} maxZoom={b.maxZoom} maxNativeZoom={b.maxNativeZoom} />
           </LayersControl.BaseLayer>
+        ))}
+        {OVERLAYS.map((o) => (
+          <LayersControl.Overlay key={o.id} name={o.name} checked>
+            <TileLayer url={o.url} attribution={o.attribution} maxZoom={o.maxZoom} maxNativeZoom={o.maxNativeZoom} zIndex={250} />
+          </LayersControl.Overlay>
         ))}
       </LayersControl>
       {hillshade ? (
@@ -167,6 +196,18 @@ export function DashboardMap({ depth, points, classify = [], arrival, hillshade,
         }}
       />
       <DepthLayer depth={depth} />
+      <Group
+        deps={[outline]}
+        build={(pane) => {
+          if (!outline) return null;
+          const g = L.featureGroup();
+          const edge = extentLine(outline, pane);
+          if (edge) g.addLayer(edge);
+          const open = openEdgeLine(outline, pane);
+          if (open) g.addLayer(open);
+          return g.getLayers().length ? g : null;
+        }}
+      />
       <Group
         deps={[classify]}
         build={() => {
@@ -228,7 +269,8 @@ export function DashboardMap({ depth, points, classify = [], arrival, hillshade,
         }}
       />
       <Fit fit={fit} />
-      <FocusReceptor />
+      <FocusReceptor maxZoom={focusZoom} />
+      <KeepSized />
     </MapContainer>
   );
 }

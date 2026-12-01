@@ -21,7 +21,8 @@ overridable (below) in case review renames them.
 One-dam runner CLI: `damit_cli.py` (or `damit_runner_cli.py`), searched in DamIT plugin folders (`damit_runner`,
 `damit_*`, `damit`, each in `scripts/` or at the plugin root) under the QGIS profiles on macOS
 (`~/Library/Application Support/QGIS/QGIS3/profiles/*/python/plugins`), Linux (`~/.local/share/QGIS/QGIS3/...`) and
-Windows (`%APPDATA%\QGIS\QGIS3\...`). ND analog: `ndbreach_cli.py`, which is never searched for or called.
+Windows (`%APPDATA%\QGIS\QGIS3\...`); when the `qgis_process` launcher sets `QGIS_CUSTOM_CONFIG_PATH`, only its
+`profiles` folder. ND analog: `ndbreach_cli.py` (North Dakota profile, below).
 
 The compiled-in defaults live in `desktop/damit_desktop/algorithms.py` (`DEFAULT_ALGORITHMS`) and, for what the page
 shows before the desktop server answers, `src/lib/crest/handoff.ts`. Tests pin both.
@@ -54,6 +55,19 @@ did (Nick, 2026-11-22: damit-desk is the one desk). The US profile above is unch
 - **Data folder.** `NDSUITE_DATA`, else `ndsuite/data_folder` in `~/.ndsuite/config.json`, else the DamIT data folder.
 - **Overrides.** `DAMIT_ND_ALG_<ROLE>` and `DAMIT_ND_CLI`, or an `"nd"` section in `damit-handoff.json` with the same
   `algorithms` / `cli` / `cliNames` keys. A DamIT id is refused there (the two suites live in separate QGIS profiles).
+- **dam.json.** Written as `nd_dam_suite/dam_record` (the DWR plugins load no other format; same layout as
+  `damit/dam_record`). A `damit/dam_record` the desk wrote earlier is relabelled, its contents unchanged.
+- **Flood model (`ndbreach:rundam`).** Besides the dam values it gets `DAM_POINT=<lon>,<lat> [EPSG:4326]` (the drawn
+  breach point, else the dam's location; never the reservoir point), `ELEV_DATUM` for `TOP_FT` (the datum of the
+  desk's tied crest: NAVD88, or NGVD29 / local when the tie did not shift it) and `DEM_Z` when the DEM's elevation
+  units are chosen under the DEM field (a VRT mosaic has no unit tag, and "Read from the DEM" then stops the Runner).
+  Each is sent by option text, only when the installed Runner lists it.
+- **Runner CLI (`ndbreach_cli.py`).** Searched only under `<QGIS_CUSTOM_CONFIG_PATH>/profiles` when the `qgis_process`
+  launcher sets one (a suite or sandbox install), so it is the same Runner `qgis_process` loads; else the usual QGIS
+  profile folders. Run with the desk's own Python when the desk runs in a QGIS conda env (the suite's `ndqgis`). Its
+  config gets `dem.z_units` and `model.elev_datum`, and no dam line (its one-dam run takes none).
+- **Classify (`ndhazard:classify`).** Also gets `SUBJECT_NID` (so the dam is not listed as a dam in series below
+  itself) and, when the depth raster is the flood model's own, its `Velocity (Max).tif` and `Arrival Time.tif`.
 
 ## Overriding
 
@@ -84,7 +98,15 @@ and nothing is started.
 dam: which `qgis_process` the desk found, which QGIS profile it reads (`QGIS_CUSTOM_CONFIG_PATH`, and where the
 dam-suite launcher's `profiles/default` link points), and whether each algorithm the buttons call (`preflight`,
 `runchain`, `rundam`, `classify`: the DamIT defaults or the `damit-handoff.json` overrides) is registered there
-(`qgis_process help <id>`). It writes nothing. Server: `POST /api/check` (`damit_desktop/qgis_run.run_check`).
+(`qgis_process help <id>`). It writes nothing. Server: `POST /api/check` (`damit_desktop/qgis_run.run_check`). Each
+`qgis_process help` (and the screening's preflight) may take `DAMIT_HELP_TIMEOUT_S` seconds, 600 by default:
+qgis_process loads every plugin first, which took up to 516 s on a PC busy with another model run (install test
+2026-11-30). An algorithm that gets no answer in time is shown as **NO ANSWER**, not missing, and the job says to
+check again; a timed-out help is asked again after a minute rather than kept until the desk restarts.
+For the buttons' jobs only one help per algorithm runs at a time: a job that needs the same answer waits for it (or,
+after a timeout, is told there was no answer yet) rather than loading QGIS again. Check QGIS hand-off always asks
+afresh and keeps nothing. Cancel stops a help that is still waiting, and the
+job ends as cancelled, not as a missing plugin.
 
 ## What each button sends
 
@@ -128,6 +150,16 @@ Details:
 - **One dam.** `damit_settings.json` carries `dam_ids` (DamIT Screener's filter) and `only_ids`, so `runchain`
   screens this dam only. It also carries `data_folder` (and `suite_folder`), `terrain` / `local_dem` when a DEM is
   known, and `classification`.
+- **Screening flood engine.** A choice in the hand-off panel; the default is the screener's own built-in engine, and
+  then the settings name no engine (the file is what it was before the choice). Boann, when chosen, writes both
+  screeners' keys: `"engine": 4` (DamSafety Screening 0.21.0+: the index of `gpu` in its `core/runner.py` ENGINES; it
+  must be the number) and `"engine2d": "gpu"` (DamIT Screener 0.3.9+). Each screener ignores the other's key. Neither
+  falls back to another engine: if Boann cannot run, the DWR preflight refuses the chain, or DamIT Screener's flood
+  fails, and says why. DamIT Screener before 0.3.5 finishes the chain OK even when its flood failed, so after a Boann
+  screening that exits 0 the app also reads this run's `steps.json`: an `engine2d` step with status `fail` (or chain
+  output saying `unknown engine2d setting` / `unknown screening engine`) makes the screening a failure, not a result.
+  (Install test 2026-11-30: Absaraka, DWR-2801, did not finish on the built-in engine inside the 2-hour per-dam limit
+  and took about 3 minutes on Boann.)
 - **READY.** Read from the preflight's `READY:` output, else `FAILS:`, else the report's first line. Anything else
   stops before `runchain`.
 - **Read-back.** After the chain the app reads `screening` from this dam's `damit_handoff.json` (preliminary label,
@@ -143,7 +175,25 @@ Details:
   and the DamSafety Runner's run settings with its defaults: `CELL` 10, `MAX_RUNS` 6, `DURATION_HR` 0 (automatic),
   `DURATION_MAX_HR` 96 (the dam's `lisflood.cellSizeM` / `maxRuns` / `durationHr` / `durationMaxHr`, else
   `DAMIT_RUN_CELL` / `DAMIT_RUN_MAX_RUNS` / `DAMIT_RUN_DURATION_HR` / `DAMIT_RUN_DURATION_MAX_HR`, override them),
-  plus the hand-off package. A missing DEM stops before the runner; HEC-RAS 2D is not asked for. DamIT Runner 0.2.0
+  plus the hand-off package. A missing DEM stops before the runner; HEC-RAS 2D is not asked for. **Boann** (a flood
+  model choice; LISFLOOD-FP stays the default) is asked for only when chosen: `FLOOD_ENGINE` = the index of "Boann,
+  fast (LISFLOOD-FP's ACC scheme; Mac GPU or any CPU)" read from `qgis_process help` (DamSafety Runner 3.44.0+), else,
+  for DamIT Runner's rundam, which has no `FLOOD_ENGINE`, `LISFLOOD_EXE=gpu` (DamIT Runner 0.7.15+). A rundam that
+  cannot be asked for Boann that way (no `FLOOD_ENGINE` with that option, or for DamIT no `LISFLOOD_EXE` either) is
+  not started, and the log names the version that adds Boann. The DWR runner CLI gets
+  `model.lisflood_exe: "gpu"`; no DamIT runner CLI is published, so Boann in the US profile always goes through
+  rundam. Nothing falls back to another engine when Boann cannot run. **Boann solver** (`boannSolver`, shown when
+  the flood model is Boann; `fast` the default): `fast` (the option above, word `gpu`), `shock` ("Boann,
+  shock-capturing (HLLC; sharp dam-break fronts and jumps)", `gpu-fv`), `subgrid` ("Boann, sub-grid channels (narrow
+  rivers the grid cannot resolve)", `gpu-sgc`) or `auto` ("Recommended (auto): picks for this computer", `auto`: Boann
+  on a Mac GPU, else LISFLOOD-FP when installed). The option text goes to `FLOOD_ENGINE`, the word to DamIT's
+  `LISFLOOD_EXE` or the CLI's `model.lisflood_exe`; a Runner that does not list the option is not started. The
+  research solvers (MUSCL, DG2, sub-grid FV) stay in QGIS. **Run settings** (`run.maxRuns`, `run.durationMaxHr`
+  from the panel's Advanced fold) fill the dam's `lisflood` box when positive; a line under the selects summarises
+  engine, solver, cell size, runs and hours before Run. On the runner CLI route (Point X and Point Y) the DWR CLI
+  gets `model.cell_size_m` and `model.max_iterations` when they differ from its defaults (10 m, 6); it has no
+  longest-duration key, so a typed one is named in the log as not sent, and the summary says the CLI sets it. The
+  DamIT runner CLI gets none of them, and the log says so. DamIT Runner 0.2.0
   writes the run under `<work>/runs` and copies `Depth (Max).tif`, `Velocity (Max).tif`, `hmax_ft.tif` and the flood
   polygons into the dam folder; the app reports `RUN_FOLDER` and those paths.
 - **Rail trains per day.** When the dam has `railTrainsLookup` or `DAMIT_RAIL_TRAINS_LOOKUP` names a CSV (`field,

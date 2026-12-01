@@ -30,6 +30,8 @@ from damit_desktop.handoff import (
     nid_problem,
     HandoffError,
     _dem_point,
+    _point,
+    _tied_datum_text,
     classification_block,
     resolved_failure_mode,
     safe_name,
@@ -38,8 +40,15 @@ from damit_desktop.handoff import (
     write_dam_point,
     write_named_files,
 )
-from damit_desktop.layers import data_dem, download_aoi, find_data_folder, use_data_folder, write_settings
-from damit_desktop import localdem, real_receptors
+from damit_desktop.layers import (
+    data_dem,
+    download_aoi,
+    find_data_folder,
+    screen_engine_choice,
+    use_data_folder,
+    write_settings,
+)
+from damit_desktop import localdem, progress, real_receptors
 from damit_desktop.receptors import LAYERS as RECEPTOR_LAYERS
 from damit_desktop.receptors import structure_points, write_receptor_layers
 
@@ -64,24 +73,58 @@ CLI_METHOD = {
     ("tr60", "overtopping"): "tr60",
 }
 
-# qgis_process enum text, then the CLI model.tier value.
+# qgis_process TIER enum text, the CLI model.tier value, then the engine word the run is asked for (None = the
+# Runner's own LISFLOOD-FP search). The word is what goes in the CLI's model.lisflood_exe.
 MODELS = {
-    "lisflood": ("LISFLOOD-FP only", "lisflood", False),
+    "lisflood": ("LISFLOOD-FP only", "lisflood", None),
     "anuga": (
         "LISFLOOD-FP for the extent, then ANUGA (final results from ANUGA)",
         "lisflood+anuga",
-        False,
+        None,
     ),
     "hecras": (
         "LISFLOOD-FP then HEC-RAS 2D (final results from HEC-RAS; needs HEC-RAS 6.6, see help)",
         "lisflood+hecras",
-        False,
+        None,
     ),
-    "builtin": ("LISFLOOD-FP only", "lisflood", True),
+    "builtin": ("LISFLOOD-FP only", "lisflood", "builtin"),
+    # Boann, the suite's own 2D flood engine: LISFLOOD-FP's ACC scheme on the Apple GPU through Metal, else its CPU
+    # build. Only when chosen (Nick, 2026-11-30); "lisflood" stays the default.
+    "boann": ("LISFLOOD-FP only", "lisflood", "gpu"),
 }
 
+# The Runners' Flood engine option for plain Boann ACC. DamSafety Runner: FLOOD_ENGINE since 3.29.0, this text since
+# 3.44.0 (before it the labels said "Apple GPU"). Matched as text, like TIER, so a reordered list is never misread.
+BOANN_FLOOD_ENGINE = "Boann, fast (LISFLOOD-FP's ACC scheme; Mac GPU or any CPU)"
+ND_RUNNER_BOANN = "DamSafety Runner 3.44.0"
+# DamIT Runner 0.19.0's damit_run:rundam has no FLOOD_ENGINE; LISFLOOD_EXE = gpu runs Boann since DamIT Runner 0.7.15.
+# Since 0.3.0 a LISFLOOD_EXE that names no file is an error, so an older Runner refuses "gpu" and runs nothing.
+US_RUNNER_BOANN = "DamIT Runner 0.7.15"
 
-def model_choice(name: str | None) -> tuple[str, str, bool]:
+#: Boann's solvers the desk offers (Nick, 2026-11-30: "should there also be a solver options?"), "fast" the default.
+#: key -> (the DamSafety Runner's FLOOD_ENGINE option text, 3.44.0 or later; the engine word both Runners read in
+#: LISFLOOD_EXE / model.lisflood_exe (core/lisflood.py GPU_WORDS, GPU_FV_WORDS, GPU_SGC_WORDS, AUTO_WORDS); a plain
+#: name for the log). The research solvers (MUSCL, DG2, sub-grid FV, sub-grid local inertial) stay in QGIS.
+BOANN_SOLVERS = {
+    "fast": (BOANN_FLOOD_ENGINE, "gpu", "fast (LISFLOOD-FP's ACC scheme)"),
+    "shock": ("Boann, shock-capturing (HLLC; sharp dam-break fronts and jumps)", "gpu-fv",
+              "shock-capturing (FV1, HLLC)"),
+    "subgrid": ("Boann, sub-grid channels (narrow rivers the grid cannot resolve)", "gpu-sgc", "sub-grid channels"),
+    # The Runner's own pick: Boann on a Mac's GPU (sub-grid local inertial at 3 m cells or finer), else LISFLOOD-FP
+    # when one is installed, else Boann on the CPU. The run report names the engine that ran.
+    "auto": ("Recommended (auto): picks for this computer", "auto",
+             "recommended for this computer (Boann on a Mac GPU, else LISFLOOD-FP when installed)"),
+}
+DEFAULT_BOANN_SOLVER = "fast"
+
+
+def boann_solver(dam: dict | None) -> str:
+    """The Boann solver chosen in the desk (a BOANN_SOLVERS key); "fast" when none or unknown."""
+    word = str((dam or {}).get("boannSolver") or "").strip().lower()
+    return word if word in BOANN_SOLVERS else DEFAULT_BOANN_SOLVER
+
+
+def model_choice(name: str | None) -> tuple[str, str, str | None]:
     return MODELS.get(str(name or "lisflood"), MODELS["lisflood"])
 
 
@@ -362,28 +405,69 @@ _OUTPUT_HEAD_CHARS = 100_000
 _OUTPUT_TAIL_CHARS = 100_000
 
 
-def _collect_bounded(stream, head_cap: int = _OUTPUT_HEAD_CHARS, tail_cap: int = _OUTPUT_TAIL_CHARS, on_line=None) -> str:
+def _stream_blocks(stream):
+    """Live output, as it arrives: from the pipe's file descriptor (os.read returns what is there, so qgis_process's
+    progress dots, printed with no newline, are seen at once; installer test 2026-11-30), else line by line."""
+    try:
+        fd = stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        fd = None
+    if fd is None:
+        while True:
+            try:
+                block = stream.readline()
+            except (ValueError, OSError):
+                return
+            if not block:
+                return
+            yield block
+    import codecs
+
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    while True:
+        try:
+            raw = os.read(fd, 8192)
+        except (ValueError, OSError):
+            return  # stream closed while the process was being stopped
+        if not raw:
+            tail = decoder.decode(b"", final=True)
+            if tail:
+                yield tail
+            return
+        text = decoder.decode(raw).replace("\r\n", "\n").replace("\r", "\n")
+        if text:
+            yield text
+
+
+def _collect_bounded(stream, head_cap: int = _OUTPUT_HEAD_CHARS, tail_cap: int = _OUTPUT_TAIL_CHARS, on_line=None,
+                     on_chunk=None) -> str:
     """Read all of stream but retain only the first head_cap and last tail_cap characters, with a count of the
-    dropped middle. Reads in blocks so the full output is never held in memory at once."""
+    dropped middle. Reads in blocks so the full output is never held in memory at once.
+
+    Live (on_line or on_chunk given): on_chunk(text) gets each piece as it arrives (progress dots included) and
+    on_line(line) each whole line."""
+    live = on_line is not None or on_chunk is not None
+    blocks = _stream_blocks(stream) if live else iter(lambda: _read_block(stream), "")
+    pending = ""
     head: list[str] = []
     head_len = 0
     tail: deque[str] = deque()
     tail_len = 0
     dropped = 0
-    while True:
-        try:
-            # Line by line when the caller streams the log: a text pipe's read(8192) waits for 8192 characters,
-            # so a quiet plugin showed nothing until it ended.
-            block = stream.readline() if on_line is not None else stream.read(8192)
-        except (ValueError, OSError):
-            break  # stream closed while the process was being stopped
-        if not block:
-            break
-        if on_line is not None:
+    for block in blocks:
+        if on_chunk is not None:
             try:
-                on_line(block)
+                on_chunk(block)
             except Exception:
-                pass  # a log callback never stops the run
+                pass  # a progress callback never stops the run
+        if on_line is not None:
+            pending += block
+            *whole, pending = pending.split("\n")
+            for line in whole:
+                try:
+                    on_line(line + "\n")
+                except Exception:
+                    pass  # a log callback never stops the run
         if head_len < head_cap:
             take = min(len(block), head_cap - head_len)
             head.append(block[:take])
@@ -397,10 +481,22 @@ def _collect_bounded(stream, head_cap: int = _OUTPUT_HEAD_CHARS, tail_cap: int =
             removed = tail.popleft()
             tail_len -= len(removed)
             dropped += len(removed)
+    if on_line is not None and pending:
+        try:
+            on_line(pending)
+        except Exception:
+            pass
     text = "".join(head)
     if dropped:
         text += f"\n[... {dropped:,} characters of output omitted ...]\n"
     return text + "".join(tail)
+
+
+def _read_block(stream) -> str:
+    try:
+        return stream.read(8192)
+    except (ValueError, OSError):
+        return ""  # stream closed while the process was being stopped
 
 
 def classify_env() -> dict[str, str]:
@@ -422,7 +518,7 @@ def _argv(cmd: list[str]) -> list[str]:
 
 def _run(
     cmd: list[str], timeout: float | None, cancel: threading.Event | None = None, env: dict[str, str] | None = None,
-    on_line=None,
+    on_line=None, on_chunk=None,
 ) -> tuple[int, str]:
     """Run cmd and return (exit code, output). timeout (seconds) gives 124, cancel.set() gives 130;
     both stop the process (and its children) and keep the output so far. Very long output is kept head + tail only.
@@ -438,7 +534,7 @@ def _run(
         return 127, f"Could not start {cmd[0]}: {exc}\n"
     captured: list[str] = []
     reader = threading.Thread(
-        target=lambda: captured.append(_collect_bounded(proc.stdout, on_line=on_line) if proc.stdout else ""), daemon=True
+        target=lambda: captured.append(_collect_bounded(proc.stdout, on_line=on_line, on_chunk=on_chunk) if proc.stdout else ""), daemon=True
     )
     reader.start()
     start = time.monotonic()
@@ -485,11 +581,32 @@ def is_noise(line: str) -> bool:
 
 
 def _run_logged(cmd: list[str], log, timeout: float | None, cancel: threading.Event | None = None,
-                env: dict[str, str] | None = None) -> tuple[int, str]:
+                env: dict[str, str] | None = None, follow: Path | None = None) -> tuple[int, str]:
     """_run with its output in the job log while it runs (the desk polls the log every second). Whatever was not
     streamed (past _LIVE_CHARS, and the Stopped: note) is logged when the run ends. Returns _run's (code, text).
-    Start-up notices (_NOISE) are not logged; the returned text keeps them."""
+    Start-up notices (_NOISE) are not logged; the returned text keeps them.
+
+    Progress (installer test 2026-11-30): qgis_process's progress dots and a chain's step lines go to
+    log.progress(snapshot) when the job gave one (start_job does), and the dots are taken out of the logged lines.
+    follow: a log file the plugin writes line by line as it goes (the DWR screening chain's LOG). Its new lines are
+    logged as they appear, so the steps show even where qgis_process holds its output back until it ends (macOS);
+    a line already logged from either source is not logged twice."""
     state = {"n": 0, "live": True, "sent": [], "hidden": 0}
+    on_progress = getattr(log, "progress", None)
+    tracker = progress.Tracker(on_change=on_progress) if callable(on_progress) else None
+    seen: dict[str, int] = {}
+    from_file: dict[str, int] = {}
+    lock = threading.Lock()
+
+    def emit(text: str) -> None:
+        """Log one line unless the other source already logged it (counted, so a repeated line still shows). Lines
+        are matched without their surrounding spaces: a progress run in front can take a line's indent."""
+        key = text.strip()
+        if key and from_file.get(key, 0) > 0:
+            from_file[key] -= 1
+            return
+        seen[key] = seen.get(key, 0) + 1
+        log(text)
 
     def on_line(line: str) -> None:
         if is_noise(line):
@@ -497,6 +614,7 @@ def _run_logged(cmd: list[str], log, timeout: float | None, cancel: threading.Ev
             state["n"] += len(line)
             state["sent"].append(line)
             return
+        state["sent"].append(line)
         if not state["live"]:
             return
         if state["n"] + len(line) > _LIVE_CHARS:
@@ -504,20 +622,73 @@ def _run_logged(cmd: list[str], log, timeout: float | None, cancel: threading.Ev
             log("[… live output paused here; the rest of it is shown when the run ends …]")
             return
         state["n"] += len(line)
-        state["sent"].append(line)
-        log(line.rstrip("\r\n"))
+        shown = progress.strip_progress(line.rstrip("\r\n"))
+        if shown or not line.strip():
+            with lock:
+                emit(shown)
 
-    code, text = _run(cmd, timeout=timeout, cancel=cancel, env=env, on_line=on_line)
+    stop_follow = threading.Event()
+
+    def follow_file() -> None:
+        pos, partial = 0, ""
+        while True:
+            last = stop_follow.wait(1.0)
+            try:
+                with open(follow, "r", encoding="utf-8", errors="replace") as fh:
+                    fh.seek(pos)
+                    chunk = fh.read()
+                    pos = fh.tell()
+            except OSError:
+                chunk = ""
+            if chunk:
+                partial += chunk
+                *whole, partial = partial.split("\n")
+                for ln in whole:
+                    if tracker is not None:
+                        tracker.feed_line(ln)
+                    key = ln.strip()
+                    with lock:
+                        if key and seen.get(key, 0) > 0:
+                            seen[key] -= 1
+                        elif state["live"]:
+                            from_file[key] = from_file.get(key, 0) + 1
+                            log(ln)
+            if last:
+                return
+
+    watcher = None
+    if follow is not None:
+        try:
+            follow.unlink()  # an earlier run's log is not this run's progress
+        except OSError:
+            pass
+        watcher = threading.Thread(target=follow_file, daemon=True)
+        watcher.start()
+    code, text = _run(cmd, timeout=timeout, cancel=cancel, env=env, on_line=on_line,
+                      on_chunk=tracker.feed if tracker is not None else None)
+    if watcher is not None:
+        stop_follow.set()
+        watcher.join(timeout=5)
     sent = "".join(state["sent"])
     rest = text[len(sent):] if text.startswith(sent) else ("" if not sent else text)
     if rest.strip():
-        kept = [ln for ln in rest.strip("\n").splitlines() if not is_noise(ln)]
+        kept = [progress.strip_progress(ln) for ln in rest.strip("\n").splitlines() if not is_noise(ln)]
         state["hidden"] += len(rest.strip("\n").splitlines()) - len(kept)
+        kept = [ln for ln in kept if ln]
         if kept:
             log("\n".join(kept))
     if state["hidden"]:
         log(f"({state['hidden']} QGIS start-up notice line(s) hidden: plugin library warnings that do not affect the result.)")
     return code, text
+
+
+def _already_logged(log, written: str) -> bool:
+    """True when every line of a chain log is already in this job's log (followed live by _run_logged)."""
+    shown = getattr(log, "text", None)
+    if not callable(shown):
+        return False
+    have = set(shown().splitlines())
+    return all(ln in have for ln in written.splitlines() if ln.strip())
 
 
 def plugin_timeout(role: str, environ=None) -> float | None:
@@ -545,6 +716,28 @@ _PARAM_ROW = re.compile(r"^([A-Z][A-Z0-9_]*):")
 
 
 _HELP_FAIL: dict[tuple[str, str], str] = {}
+#: When `qgis_process help` last timed out, per (exe, alg). A timeout is not an answer: it is kept only HELP_RETRY_S, so
+#: a moment when the computer was busy does not stop the buttons until the desk restarts.
+_HELP_TIMED_OUT: dict[tuple[str, str], float] = {}
+#: The `qgis_process help` running now, per (exe, alg): set when it ends. Jobs run in threads of their own, and on a
+#: busy computer one help can take minutes, so a second job never starts another help for the same algorithm.
+_HELP_RUNNING: dict[tuple[str, str], threading.Event] = {}
+#: Guards the help caches above (_ENUM_HELP, _HELP_FAIL, _HELP_TIMED_OUT, _HELP_RUNNING). Never held while qgis_process
+#: runs.
+_HELP_LOCK = threading.Lock()
+HELP_RETRY_S = 60.0
+HELP_TIMEOUT_S = 600.0
+
+
+def help_timeout() -> float:
+    """Seconds to wait for `qgis_process help` or the preflight (DAMIT_HELP_TIMEOUT_S, else HELP_TIMEOUT_S).
+    qgis_process loads every plugin before it answers. On a PC busy with another model run that took up to 516 s
+    (install test 2026-11-30), so the old 180 s limit reported installed plugins as missing."""
+    try:
+        v = float(os.environ.get("DAMIT_HELP_TIMEOUT_S", ""))
+    except ValueError:
+        v = 0.0
+    return v if v > 0 else HELP_TIMEOUT_S
 
 
 def _help_fail_reason(exe: str, alg: str, out: subprocess.CompletedProcess | None, exc: BaseException | None) -> str:
@@ -553,7 +746,9 @@ def _help_fail_reason(exe: str, alg: str, out: subprocess.CompletedProcess | Non
         if isinstance(exc, FileNotFoundError):
             return f"{exe} was not found, so {alg} could not be checked."
         if isinstance(exc, subprocess.TimeoutExpired):
-            return f"qgis_process help {alg} timed out after {exc.timeout:g} s (the process may have hung or crashed)."
+            return (f"qgis_process help {alg} did not answer within {exc.timeout:g} s. The computer may be busy (another "
+                    f"model run), or QGIS hung; {alg} may well be installed. Try again, or set DAMIT_HELP_TIMEOUT_S to "
+                    "wait longer.")
         return f"could not start qgis_process help {alg} ({type(exc).__name__}: {exc})."
     assert out is not None
     code = out.returncode
@@ -570,36 +765,106 @@ def _help_fail_reason(exe: str, alg: str, out: subprocess.CompletedProcess | Non
     return f"qgis_process help {alg} failed (exit {code}).{detail}"
 
 
-def help_text(exe: str, alg: str) -> str | None:
+def _ask_help(exe: str, alg: str, limit: float, cancel: threading.Event | None):
+    """Run `qgis_process help alg` once: (CompletedProcess, None), (None, the exception), or (None, None) when Cancel
+    was pressed. A timeout or a cancel stops qgis_process and what it started, like _run, and the cancel is seen within
+    a fraction of a second, so Cancel works while qgis_process is still loading plugins (up to HELP_TIMEOUT_S)."""
+    argv = _argv([exe, "help", alg])
+    kwargs = {"start_new_session": True} if os.name == "posix" else {}
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    try:
+        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                                text=True, errors="replace", **kwargs)
+    except OSError as exc:
+        return None, exc
+    start = time.monotonic()
+    while True:
+        try:
+            stdout, stderr = proc.communicate(timeout=0.2)
+            return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr), None
+        except subprocess.TimeoutExpired:
+            pass
+        cancelled = cancel is not None and cancel.is_set()
+        if cancelled or time.monotonic() - start > limit:
+            _stop(proc)
+            try:
+                proc.communicate(timeout=5)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
+            return (None, None) if cancelled else (None, subprocess.TimeoutExpired(argv, limit))
+
+
+def help_text(exe: str, alg: str, cancel: threading.Event | None = None) -> str | None:
     """`qgis_process help alg` (cached per exe/alg), or None when help did not succeed.
 
-    help_failure(exe, alg) is the reason (crash, exit code, or not installed) when this is None.
+    help_failure(exe, alg) is the reason (crash, exit code, or not installed) when this is None. cancel stops a help
+    still running, or the wait for another job's; nothing is cached then (the caller checks cancel before calling a
+    None a missing algorithm). Only one help per algorithm runs at a time: while one runs, a job that has no answer
+    yet waits for it, and a job that has a timed-out answer gets that at once ("no answer in time", help_timed_out),
+    so a busy computer is not asked twice.
     """
     key = (exe, alg)
-    if key not in _ENUM_HELP:
-        try:
-            out = subprocess.run(_argv([exe, "help", alg]), capture_output=True, text=True, timeout=180,
-                                 stdin=subprocess.DEVNULL)
-            if out.returncode == 0 and out.stdout.strip():
+    while True:
+        with _HELP_LOCK:
+            running = _HELP_RUNNING.get(key)
+            if running is None:
+                timed_out = _HELP_TIMED_OUT.get(key)
+                if key in _ENUM_HELP and (timed_out is None or time.monotonic() - timed_out <= HELP_RETRY_S):
+                    return _ENUM_HELP[key]
+                running = _HELP_RUNNING[key] = threading.Event()
+                break
+            if key in _ENUM_HELP:
+                # Another job is asking again after a timeout: until it ends, the answer is still "no answer".
+                return _ENUM_HELP[key]
+        # The first help for this algorithm is running in another job: wait for its answer, Cancel still works.
+        while not running.wait(0.2):
+            if cancel is not None and cancel.is_set():
+                return None
+    try:
+        out, exc = _ask_help(exe, alg, help_timeout(), cancel)
+        with _HELP_LOCK:
+            if out is None and exc is None:              # cancelled: nothing was learned, the cache stays as it was
+                return _ENUM_HELP.get(key)
+            if out is not None and out.returncode == 0 and out.stdout.strip():
                 _ENUM_HELP[key] = out.stdout
                 _HELP_FAIL.pop(key, None)
             else:
                 _ENUM_HELP[key] = None
-                _HELP_FAIL[key] = _help_fail_reason(exe, alg, out, None)
-        except (OSError, subprocess.SubprocessError) as exc:
-            _ENUM_HELP[key] = None
-            _HELP_FAIL[key] = _help_fail_reason(exe, alg, None, exc)
-    return _ENUM_HELP[key]
+                _HELP_FAIL[key] = _help_fail_reason(exe, alg, out, exc)
+            if isinstance(exc, subprocess.TimeoutExpired):
+                _HELP_TIMED_OUT[key] = time.monotonic()
+            else:
+                _HELP_TIMED_OUT.pop(key, None)
+            return _ENUM_HELP[key]
+    finally:
+        with _HELP_LOCK:
+            _HELP_RUNNING.pop(key, None)
+        running.set()
 
 
-def help_failure(exe: str, alg: str) -> str | None:
+def help_timed_out(exe: str, alg: str) -> bool:
+    """True when the last `qgis_process help alg` gave no answer in time (not the same as the algorithm missing)."""
+    return (exe, alg) in _HELP_TIMED_OUT
+
+
+def help_failure(exe: str, alg: str, cancel: threading.Event | None = None) -> str | None:
     """The reason help_text is None, else None. Populates the same cache as help_text."""
-    help_text(exe, alg)
+    help_text(exe, alg, cancel)
     return _HELP_FAIL.get((exe, alg))
 
 
-def algorithm_available(exe: str, alg: str) -> bool:
-    return help_text(exe, alg) is not None
+def algorithm_available(exe: str, alg: str, cancel: threading.Event | None = None) -> bool:
+    return help_text(exe, alg, cancel) is not None
+
+
+def _cancelled(cancel: threading.Event | None, log, what: str = "") -> bool:
+    """True, after logging it, when Cancel was pressed (e.g. while qgis_process help was still loading plugins), so
+    the caller stops instead of reporting an algorithm as missing."""
+    if cancel is not None and cancel.is_set():
+        log(f"Cancelled. {what} was not started." if what else "Cancelled.")
+        return True
+    return False
 
 
 def help_params(exe: str, alg: str) -> set[str]:
@@ -699,6 +964,8 @@ def _missing_alg(log, exe: str, cfg: HandoffConfig, role: str, what: str) -> Non
         return
     reason = help_failure(exe, alg) or f"qgis_process help {alg} failed"
     log(f"{reason} {what} was not started.")
+    if help_timed_out(exe, alg):
+        return                                           # the reason says what to do; nothing needs installing
     if cfg.profile == "nd":
         log(
             f"Install or enable the DWR DamSafety plugin that provides it (tools/mac/install_dwr_suite_mac.sh), or point "
@@ -812,7 +1079,7 @@ def qgis_config_path(exe: str) -> tuple[str | None, str]:
 
 
 CHECK_ROLES = ("preflight", "runchain", "rundam", "classify")   # the roles the Report step's buttons call
-CHECK_TIMEOUT_S = 180.0
+CHECK_TIMEOUT_S = HELP_TIMEOUT_S   # the default; run_check reads help_timeout(), so DAMIT_HELP_TIMEOUT_S applies
 
 
 def run_check(log, cancel: threading.Event | None = None, config: HandoffConfig | None = None) -> dict:
@@ -844,17 +1111,34 @@ def run_check(log, cancel: threading.Event | None = None, config: HandoffConfig 
             log("Cancelled.")
             return {"ok": False, "cancelled": True, "check": rows}
         alg = cfg.alg(role)
-        code, out = _run([exe, "help", alg], CHECK_TIMEOUT_S, cancel)
+        limit = help_timeout()
+        code, out = _run([exe, "help", alg], limit, cancel)
+        if code == STOPPED_CANCEL:
+            log("Cancelled.")
+            return {"ok": False, "cancelled": True, "check": rows}
         found = code == 0 and alg in out
-        rows.append({"role": role, "algorithm": alg, "found": found})
+        slow = code == STOPPED_TIMEOUT
+        rows.append({"role": role, "algorithm": alg, "found": found, **({"timedOut": True} if slow else {})})
         where = "" if cfg.sources.get(role, "default") == "default" else f", from {cfg.sources[role]}"
-        log(f"{'OK     ' if found else 'MISSING'} {alg}  ({role}{where})")
-        if not found:
+        log(f"{'OK     ' if found else 'NO ANSWER' if slow else 'MISSING'} {alg}  ({role}{where})")
+        if slow:
+            # Not "missing": qgis_process loads every plugin before it answers, and a busy computer can take minutes
+            # (install test 2026-11-30: 516 s while HEC-RAS ran, so the old 180 s limit called an installed plugin
+            # missing).
+            log(f"        qgis_process did not answer within {limit:g} s, so this was not checked. The computer may "
+                "be busy (another model run).")
+        elif not found:
             for ln in [x for x in out.strip().splitlines() if x.strip()][-2:]:
                 log(f"        {ln}")
     ok = all(r["found"] for r in rows)
+    missing = [r for r in rows if not r["found"] and not r.get("timedOut")]
     if ok:
         log(f"The hand-off is ready: every algorithm the buttons call is in QGIS ({cfg.suite}).")
+    elif not missing:
+        log("Not checked: qgis_process was too slow to answer for "
+            + ", ".join(r["algorithm"] for r in rows if r.get("timedOut"))
+            + ". Nothing is reported missing. Check again when the computer is less busy, or set DAMIT_HELP_TIMEOUT_S "
+            "to wait longer.")
     elif cfg.profile == "nd":
         log("Not ready: install or enable the missing DWR DamSafety plugins in that profile (DamSafety Screening for "
             "nddam:, DamSafety Runner for ndbreach:, DamSafety Hazard for ndhazard:), then check again.")
@@ -878,23 +1162,37 @@ def _log_config(log, cfg: HandoffConfig, roles: tuple[str, ...]) -> None:
 
 
 def _settings_path(root: Path, log, only_ids: str | None = None, classification: dict | None = None,
-                   dem: str | None = None) -> Path:
+                   dem: str | None = None, screen_engine: str = "builtin", profile: str = "us") -> Path:
     """damit_settings.json for --SETTINGS (always written: it carries dam_ids, so the chain screens this dam only).
 
     dem: the DEM this run hands the screener as TERRAIN (dem_path). It also goes into the settings (terrain,
     local_dem, larger_clips 2) so every larger clip of the screening flood reads it too. Before 2026-11-20 only the
     data folder's DEM or <work>/dem.tif went there, so with a DEM typed or chosen in the desk the first clip used it
-    and every larger clip downloaded USGS 3DEP afresh (Absaraka: 3 -> 6 -> 12 km of downloads, then the time limit)."""
+    and every larger clip downloaded USGS 3DEP afresh (Absaraka: 3 -> 6 -> 12 km of downloads, then the time limit).
+
+    screen_engine: "boann" asks the screener for Boann (layers.write_settings writes its keys); "builtin", the
+    default, writes no engine key, so the screener runs its own default, the built-in engine."""
     data = find_data_folder()
     local_dem = str(root / "dem.tif") if (root / "dem.tif").is_file() else None
     terrain = dem or data_dem(data) or local_dem
-    path = write_settings(root, data, terrain, only_ids, classification)
+    engine = screen_engine_choice(screen_engine)
+    path = write_settings(root, data, terrain, only_ids, classification, screen_engine=engine)
     if data:
         log(f"Screening settings use the DamIT data folder: {data}")
     if terrain:
         log(f"Screening terrain: {terrain} (the larger clips read it too, not a USGS 3DEP download).")
     else:
         log("Screening terrain: none given, so the screener downloads USGS 3DEP for each clip.")
+    if engine == "boann" and profile == "nd":
+        log('Screening flood engine: Boann, chosen in the desk (settings "engine": 4, DamSafety Screening 0.21.0 or '
+            "later). It runs on the Apple GPU through Metal on a Mac, else on its CPU build. If Boann cannot run "
+            "here, the DWR preflight refuses the chain and says why; the built-in engine is not run in its place.")
+    elif engine == "boann":
+        log('Screening flood engine: Boann, chosen in the desk (settings "engine2d": "gpu", DamIT Screener 0.3.9 or '
+            "later). It runs on the Apple GPU through Metal on a Mac, else on its CPU build. If Boann cannot run "
+            "here, the screening flood fails and says why; the built-in engine is not run in its place.")
+    else:
+        log("Screening flood engine: the screener's built-in engine (its default; the settings name no engine).")
     return path
 
 
@@ -1090,12 +1388,16 @@ def run_screening(
     cancel: threading.Event | None = None,
     config: HandoffConfig | None = None,
     receptors=None,
+    screen_engine: str = "builtin",
 ) -> dict:
     """The preflight algorithm, then the screening chain for this dam only if the preflight is READY.
 
     receptors: the desk's classify-receptors payload (or None: the record's mapped seeds). The structures go to the
     chain as one point layer (RECEPTORS), so DamIT Screener's 2D screening flood can sample them and suggest a
     preliminary class.
+
+    screen_engine: the screening flood engine chosen in the desk, "builtin" (the default: no engine key in the
+    settings) or "boann" (the screeners' Boann keys, layers.write_settings).
 
     timeout: seconds for the chain (else DAMIT_SCREENING_TIMEOUT_S, else no limit). cancel: an Event;
     setting it stops qgis_process. After the chain the dam's hand-off package (DamIT Screener) or its
@@ -1118,10 +1420,14 @@ def run_screening(
         log("qgis_process was not found. The screening chain was not started.")
         log(_no_qgis_hint())
         return {"ok": False, "stopped": True, "folder": str(folder), "work": str(root)}
-    if not algorithm_available(exe, preflight_alg):
+    if not algorithm_available(exe, preflight_alg, cancel):
+        if _cancelled(cancel, log, "The screening"):
+            return {"ok": False, "stopped": True, "cancelled": True, "folder": str(folder), "work": str(root)}
         _missing_alg(log, exe, cfg, "preflight", "The screening")
         return {"ok": False, "stopped": True, "missingAlgorithm": preflight_alg, "folder": str(folder), "work": str(root)}
-    if not algorithm_available(exe, chain_alg):
+    if not algorithm_available(exe, chain_alg, cancel):
+        if _cancelled(cancel, log, "The screening"):
+            return {"ok": False, "stopped": True, "cancelled": True, "folder": str(folder), "work": str(root)}
         _missing_alg(log, exe, cfg, "runchain", "The screening")
         return {"ok": False, "stopped": True, "missingAlgorithm": chain_alg, "folder": str(folder), "work": str(root)}
     report = root / "preflight.txt"
@@ -1135,7 +1441,8 @@ def run_screening(
         known = [n for n in chain_names(root, dam_id) if n.upper() != dam_id.upper()]
         only = ",".join([dam_id, *known])
     dem = dem_path(root, dam, "data")
-    settings = _settings_path(root, log, only, _classification(dam), dem)
+    engine = screen_engine_choice(screen_engine)
+    settings = _settings_path(root, log, only, _classification(dam), dem, screen_engine=engine, profile=cfg.profile)
     point = write_dam_point(folder, dam, analysis or {})
     if point:
         log(f"Wrote {point} (this dam as a point layer for DAMS; DamIT field names, EPSG:4326).")
@@ -1170,7 +1477,7 @@ def run_screening(
     code, text = _run_logged(
         [exe, "run", preflight_alg, *_args(exe, preflight_alg, {**common(preflight_alg), "REPORT": str(report)}, log)],
         log,
-        timeout=180,
+        timeout=help_timeout(),
         cancel=cancel,
     )
     if code == STOPPED_CANCEL:
@@ -1187,6 +1494,9 @@ def run_screening(
             log("Could not read READY from the preflight output.")
         log(f"Preflight did not pass. {chain_alg} was not started.")
         log("A new DamITDams folder fails here until the screening has its catalog preset, DEM and layers. That stop is intended.")
+        if engine == "boann":
+            log("The screening flood engine is Boann, chosen in the desk. If the preflight's flood engine check failed, "
+                "Boann cannot run on this computer; choose the built-in screening engine to screen without it.")
         return {"ok": False, "stopped": True, "folder": str(folder), "work": str(root)}
     chain_log = root / "chain_log.txt"
     log(f"Preflight passed. Starting {chain_alg} for {only or dam_id}.")
@@ -1204,10 +1514,12 @@ def run_screening(
     chain_env = {**os.environ, "DAMIT_SCREENING_TIMEOUT_S": f"{limit:g}"} if limit else None
     started = time.time()
     code, text = _run_logged([exe, "run", chain_alg, *_args(exe, chain_alg, chain_values, log)], log, timeout=limit,
-                             cancel=cancel, env=chain_env)
+                             cancel=cancel, env=chain_env, follow=chain_log)
     if chain_log.is_file():
+        # the chain rewrites its log whole when it ends; show what neither live source showed (an older chain that
+        # wrote it only at the end)
         written = chain_log.read_text(encoding="utf-8", errors="replace").rstrip()
-        if written and written not in text:
+        if written and written not in text and not _already_logged(log, written):
             log(written)
     found = chain_names(root, dam_id) if has_id else []
     names = [n for n in found if n.upper() == dam_id.upper()]
@@ -1228,14 +1540,31 @@ def run_screening(
     # Either way this run's package and steps.json say so, so this is checked after a successful chain too.
     partial = screening_partial(root, folder, dam_id, started, desk_timeout=code == STOPPED_TIMEOUT)
     if partial is not None:
-        return _partial_result(out, partial, dam_id, log, chain_failed=code != 0)
+        return _partial_result(out, partial, dam_id, log, chain_failed=code != 0, screen_engine=engine)
     if code == STOPPED_TIMEOUT:
         log("The screening chain was stopped at its time limit before it wrote a preliminary result. Its outputs so "
             "far stay in the work folder; chain_log.txt has the steps that ran. Raise DAMIT_SCREENING_TIMEOUT_S, or "
             "give the screening a local DEM so its larger clips do not download USGS 3DEP.")
+        if engine != "boann":
+            log(BOANN_SCREEN_HINT)
         return {**out, "ok": False, "stopped": True, "cancelled": False, "timedOut": True}
+    written = ""
+    if engine == "boann" and chain_log.is_file():
+        written = chain_log.read_text(encoding="utf-8", errors="replace")
     if code != 0:
         log("The screening chain failed. The flood model was not started.")
+        if engine == "boann":
+            _boann_screen_failed(text + "\n" + written, cfg.profile, log)
+        return {**out, "ok": False, "stopped": True}
+    flood_failed = _boann_flood_failed(folder, started, text + "\n" + written) if engine == "boann" else None
+    if flood_failed is not None:
+        # DamIT Screener before 0.3.5 finishes the chain OK when its screening flood failed (0.3.5 changelog), so
+        # an old Screener that does not know "gpu" would read as a finished Boann screening. Its steps.json and log
+        # say the flood failed: that is a failed screening, and its package (if any) holds no flood to read back.
+        log(f"The screening flood did not run on Boann: {flood_failed}")
+        log("The screening chain itself reported OK (DamIT Screener before 0.3.5 does so when its flood step "
+            "fails), but this screening has no Boann flood, so it is not read back as a result.")
+        _boann_screen_failed(text + "\n" + written + "\n" + flood_failed, cfg.profile, log)
         return {**out, "ok": False, "stopped": True}
     package = handoff_package(root, dam_id)
     screening = read_package_screening(package) if package.is_file() else None
@@ -1299,7 +1628,56 @@ def screening_partial(root: Path, folder: Path, dam_id: str, since: float, desk_
             "otherGaps": [g for g in gaps if g.get("step") != "engine2d"]}
 
 
-def _partial_result(out: dict, partial: dict, dam_id: str, log, chain_failed: bool = True) -> dict:
+# Install test 2026-11-30: Absaraka's screening flood (DWR-2801) ran past the 2-hour per-dam limit on the built-in
+# engine and finished in about 3 minutes on Boann. Logged when a screening on the built-in engine runs out of time.
+BOANN_SCREEN_HINT = ("Or choose Boann as the screening flood engine in the hand-off panel: in the 2026-11-30 install "
+                     "test it finished Absaraka's screening flood in about 3 minutes, where the built-in engine ran "
+                     "past the 2-hour limit.")
+
+
+# What an engine that does not know "gpu" says. The Screener checks engine2d itself (damit_screener core/steps.py,
+# "gpu" since 0.3.9); its flood is then started by DamIT Runner's launcher (damit_runner flood/screen.py
+# choose_engine, "gpu" since 0.7.15), which says the second when only the Runner is older.
+UNKNOWN_SCREENER_ENGINE = "unknown engine2d setting"
+UNKNOWN_RUNNER_ENGINE = "unknown screening engine"
+
+
+def _boann_flood_failed(folder: Path, since: float, text: str) -> str | None:
+    """Why this run's screening flood failed on Boann although the chain exited 0, else None.
+
+    Reads this run's <dam folder>/steps.json (DamIT Screener): an engine2d step with status "fail" is a flood that
+    failed. Without one, the chain's output naming an engine that does not know "gpu" says the same."""
+    steps = _fresh_json(Path(folder) / "steps.json", since) or {}
+    step = steps.get("engine2d") if isinstance(steps.get("engine2d"), dict) else {}
+    if step.get("status") == "fail":
+        return str(step.get("detail") or "") or "the engine2d step failed (steps.json)"
+    if step.get("status") == "ok":
+        return None
+    for marker in (UNKNOWN_SCREENER_ENGINE, UNKNOWN_RUNNER_ENGINE):
+        line = next((ln.strip() for ln in text.splitlines() if marker in ln), None)
+        if line:
+            return line
+    return None
+
+
+def _boann_screen_failed(text: str, profile: str, log) -> None:
+    """Why a screening chain on Boann may have failed, when its output says so."""
+    if UNKNOWN_SCREENER_ENGINE in text:
+        log('The installed DamIT Screener does not know Boann: "engine2d": "gpu" needs DamIT Screener 0.3.9 or '
+            "later. Update the DamIT plugins, or choose the built-in screening engine.")
+        return
+    if UNKNOWN_RUNNER_ENGINE in text:
+        log("The installed DamIT Runner, which runs DamIT Screener's screening flood, does not know Boann: it needs "
+            f"{US_RUNNER_BOANN} or later. Update the DamIT plugins, or choose the built-in screening engine.")
+        return
+    added = "DamSafety Screening 0.21.0" if profile == "nd" else "DamIT Screener 0.3.9"
+    log("The screening flood engine was Boann, chosen in the desk. If the log above says Boann cannot run on this "
+        f"computer, or the screener does not know it ({added} added it), choose the built-in screening engine or "
+        "update the plugins.")
+
+
+def _partial_result(out: dict, partial: dict, dam_id: str, log, chain_failed: bool = True,
+                    screen_engine: str = "builtin") -> dict:
     flood = partial["flood"]
     label = partial["screening"].get("suggested_label")
     bits = []
@@ -1337,9 +1715,53 @@ def _partial_result(out: dict, partial: dict, dam_id: str, log, chain_failed: bo
     log(f"Hand-off package: {partial['handoff']}")
     log(_package_line(dam_id, partial["screening"]))
     log("Raise DAMIT_SCREENING_TIMEOUT_S, or run the flood model (LISFLOOD-FP) for a finished flood.")
+    if screen_engine != "boann":
+        log(BOANN_SCREEN_HINT)
     log("Screening chain finished with a PARTIAL (preliminary) result.")
     return {**out, "ok": True, "partial": True, "stopped": False, "timedOut": True, "warning": warning,
             "handoff": partial["handoff"], "screening": partial["screening"], "flood": flood, "chainResult": []}
+
+
+#: The DEM's elevation units the desk can send: its "demUnits" word -> the DWR runner CLI's dem.z_units (the same
+#: words) and the label of rundam's DEM_Z option (DamSafety Runner algorithms.ZUNITS). "auto" = read the raster's
+#: unit tag, which a VRT such as the statewide 1 m mosaic does not have, so the Runner refuses it.
+DEM_UNITS = {"auto": "Detect from the raster", "meters": "Meters", "feet": "Feet", "us_feet": "US survey feet"}
+
+
+def dem_units(dam: dict) -> str:
+    """The DEM's elevation units chosen on the hand-off panel (a DEM_UNITS key); "auto" when none or unknown."""
+    word = str((dam or {}).get("demUnits") or "").strip().lower()
+    return word if word in DEM_UNITS else "auto"
+
+
+#: The datum the desk's tied elevations are in (handoff._tied_datum_text) -> the DWR Runner's ELEV_DATUM word
+#: (algorithms.ELEV_DATUMS; ndbreach_cli model.elev_datum). The desk sends TOP_FT from crestNavdFt, so without this
+#: the Runner's "auto" took a NAVD88 crest as NGVD29 and raised it (Absaraka, 2026-11-30: +1.09 ft).
+ELEV_DATUM_WORDS = {"NAVD88 ft": "NAVD88", "NGVD29 ft": "NGVD29", "local": "local"}
+
+
+def elev_datum(dam: dict, datum: dict) -> str | None:
+    """The ELEV_DATUM word for the crest the desk sends ("NAVD88", "NGVD29", "local"), or None when it is unknown."""
+    return ELEV_DATUM_WORDS.get(_tied_datum_text(dam or {}, datum or {}) or "")
+
+
+def _crest_lonlat(dam: dict) -> tuple[float, float] | None:
+    """A point on the crest for rundam's DAM_POINT: the drawn breach point, else the dam's own longitude and latitude.
+    Never the reservoir point (it is in the pool, not on the crest)."""
+    geom = dam.get("geometry") if isinstance(dam.get("geometry"), dict) else {}
+    return _point(geom.get("breachPoint")) or _lonlat(dam)
+
+
+def plugin_profiles(exe: str | None) -> list[Path] | None:
+    """The QGIS profiles folder qgis_process reads (<QGIS_CUSTOM_CONFIG_PATH>/profiles), where the runner CLI that
+    matches its plugins lives. None when qgis_process sets no such folder (a plain QGIS install).
+
+    Install test 2026-11-30: the sandbox's qgis_process read the sandbox profile, but the CLI search looked only in
+    the user's own QGIS profiles and ran an older ndbreach_cli.py from there."""
+    if not exe:
+        return None
+    config, _how = qgis_config_path(exe)
+    return [Path(config).expanduser() / "profiles"] if config else None
 
 
 def _dam_line_layer(folder: Path) -> Path | None:
@@ -1385,22 +1807,42 @@ def run_model(
     dams = root / "dams"
     ids = handoff_ids(dam)
     dam_id = ids["dam_id"]
-    label, cli_tier, builtin = model_choice(model)
+    label, cli_tier, engine = model_choice(model)
+    builtin, boann = engine == "builtin", engine == "gpu"
+    solver = boann_solver(dam)
+    solver_text, solver_word, solver_name = BOANN_SOLVERS[solver]
+    if boann:
+        engine = solver_word
     dem = dem_path(root, dam, source)
     point = _dem_point(dam)
     datum = (analysis or {}).get("datum") if isinstance((analysis or {}).get("datum"), dict) else {}
     key = _method_key(dam)
     _log_config(log, cfg, ("rundam",))
-    log(f"Flood model: {label}" + (" with the built-in screening engine (not LISFLOOD-FP)." if builtin else "."))
+    if boann:
+        log("Flood model: Boann, the suite's own 2D flood engine (LISFLOOD-FP's ACC scheme, on the Apple GPU through "
+            "Metal on a Mac, else on its CPU build), chosen in the desk instead of LISFLOOD-FP. If Boann cannot run "
+            "here, the run stops and says why; no other engine is run in its place.")
+        log(f"Boann solver: {solver_name}" + (" (the default)." if solver == DEFAULT_BOANN_SOLVER else ", chosen in the desk."))
+    else:
+        log(f"Flood model: {label}" + (" with the built-in screening engine (not LISFLOOD-FP)." if builtin else "."))
     log(f"Failure mode: {key[1]}" + (" (the default; none was chosen)" if not dam.get("failureMode") else "") + ".")
     log(f"{cfg.alg('batch')} was not started. Batch runs many dams; this button runs one dam.")
-    cli = find_damit_cli(cfg)
+    units = dem_units(dam)
+    crest_datum = elev_datum(dam, datum) if _finite(datum.get("crestNavdFt")) is not None else None
+    cli = find_damit_cli(cfg, profiles=plugin_profiles(find_qgis_process()))
+    if cli and point and boann and cfg.profile != "nd":
+        # Boann through a DamIT runner CLI: none is published (damit 0.19.0's INSTALL.txt: "none published yet"), so
+        # the desk cannot know which key, if any, asks one for Boann. damit_run:rundam (below) is the one route whose
+        # Boann switch is known (LISFLOOD_EXE = gpu, DamIT Runner 0.7.15 or later), so Boann goes there.
+        log(f"{Path(cli).name} is not used for Boann: no DamIT runner CLI is published, so the desk does not know how "
+            f"to ask one for Boann. Boann runs through {rundam} instead (the Point X / Point Y pair is not used there).")
+        cli = None
     if cli and point:
         if not dem:
             _no_dem(log)
             return {"ok": False, "stopped": True, "folder": str(folder), "work": str(root)}
         config_json = {
-            "dem": {"path": dem, "z_units": "auto"},
+            "dem": {"path": dem, "z_units": units},
             "dam": {
                 "dam_id": dam_id,
                 "name": dam.get("name"),
@@ -1410,24 +1852,42 @@ def run_model(
                 "point": point,
             },
             "breach": {"method": CLI_METHOD[key], "failure_mode": key[1]},
-            "model": {"tier": cli_tier, **({"lisflood_exe": "builtin"} if builtin else {})},
+            # An engine word in model.lisflood_exe: "builtin", or "gpu" for Boann (ndbreach_cli.py 3.29.0 or later
+            # resolves it to Boann's ACC engine). An older ndbreach_cli.py reads "gpu" as a path beside this file,
+            # finds no file and stops ("no LISFLOOD-FP executable"), so it never runs LISFLOOD-FP in Boann's place.
+            "model": {"tier": cli_tier, **({"lisflood_exe": engine} if engine else {})},
             "output": {"folder": str(dams)},
         }
         cls = _classification(dam)
         if cls and cfg.profile != "nd":
             config_json["classification"] = cls
+        line = _dam_line_layer(folder)
         if cfg.profile == "nd":
             # ndbreach_cli.py checks every key and knows neither (the old dwr_crest desk sent neither).
             config_json["breach"].pop("failure_mode", None)
-        line = _dam_line_layer(folder)
-        if line:
+            # Its "dam" keys are DamData's (no dam_line), and its one-dam run takes no dam line at all (layers.dam_lines
+            # is the batch's): sending one stopped the run with "unknown key" (install test 2026-11-30).
+            if line:
+                log("The DWR runner CLI's one-dam run takes no dam line, so dam_line.geojson was not sent; the point "
+                    "above places the dam. Clear Point X and Point Y to run through rundam with DAM_LINES instead.")
+            if crest_datum and config_json["dam"]["top_of_dam_ft"] is not None:
+                config_json["model"]["elev_datum"] = crest_datum
+        elif line:
             config_json["dam"]["dam_line"] = str(line)
+        _cli_run_settings(config_json, dam, cfg.profile, log)
         path = folder / "runner_config.json"
         path.write_text(json.dumps(config_json, indent=2) + "\n", encoding="utf-8")
         log(f"One dam, no QGIS window: {cli} run")
         log("The point is the DEM-coordinate pair from the export fields, not longitude and latitude.")
+        log(f"DEM elevation units: {DEM_UNITS[units]}" + (" (dem.z_units auto)." if units == "auto" else "."))
+        if boann:
+            log(f'Boann: model.lisflood_exe "{solver_word}" (ndbreach_cli.py 3.29.0 or later). An older runner CLI '
+                'stops with "no LISFLOOD-FP executable" and runs nothing.')
         code, text = _run_logged([_python_for(cli), cli, "run", str(path)], log, timeout=None, cancel=cancel)
         log("Runner finished." if code == 0 else "The runner failed.")
+        if code != 0 and boann and "Found: '" in text and f"{solver_word}'" in text:
+            log(f"This runner CLI does not know Boann: model.lisflood_exe \"{solver_word}\" needs ndbreach_cli.py "
+                "3.29.0 or later (DamSafety Runner). Update the DWR plugins, or choose another flood model.")
         return {"ok": code == 0, "stopped": code != 0, "folder": str(folder), "work": str(root)}
     if cli and not point:
         log(f"{Path(cli).name} needs the dam point in the DEM's coordinates. Longitude and latitude were not sent as that point.")
@@ -1438,7 +1898,9 @@ def run_model(
             log("Enter both Point X and Point Y (DEM CRS) on the export panel to use the "
                 + ("DWR runner CLI (ndbreach_cli.py)" if cfg.profile == "nd" else "DamIT runner CLI") + " instead.")
         return {"ok": False, "stopped": True, "folder": str(folder), "work": str(root)}
-    if not algorithm_available(exe, rundam):
+    if not algorithm_available(exe, rundam, cancel):
+        if _cancelled(cancel, log, "The flood model"):
+            return {"ok": False, "stopped": True, "cancelled": True, "folder": str(folder), "work": str(root)}
         _missing_alg(log, exe, cfg, "rundam", "The flood model")
         return {"ok": False, "stopped": True, "missingAlgorithm": rundam, "folder": str(folder), "work": str(root)}
     accepted = help_params(exe, rundam)
@@ -1451,14 +1913,25 @@ def run_model(
     hydro = folder / "inputs" / "breach_hydrograph.csv"
     choice = _choice(dam)
     lonlat = _lonlat(dam)
+    crest_point = _crest_lonlat(dam)
     if model == "hecras":
         log(f"HEC-RAS 2D is not run by {rundam} (DamIT never starts HEC-RAS or Wine). Choose LISFLOOD-FP, ANUGA or "
             "the built-in engine. The flood model was not started.")
+        return {"ok": False, "stopped": True, "folder": str(folder), "work": str(root)}
+    boann_arg = _boann_arg(exe, rundam, accepted, cfg.profile, log, solver) if boann else None
+    if boann and boann_arg is None:
         return {"ok": False, "stopped": True, "folder": str(folder), "work": str(root)}
     model_settings = runner_settings(dam)
     log("Runner settings: CELL {CELL:g} m, MAX_RUNS {MAX_RUNS}, DURATION_HR {DURATION_HR:g} (0 = automatic), "
         "DURATION_MAX_HR {DURATION_MAX_HR:g} ({how}).".format(how=model_settings["how"], **{
             k: model_settings[k] for k in ("CELL", "MAX_RUNS", "DURATION_HR", "DURATION_MAX_HR")}))
+    if builtin:
+        lisflood_exe = "builtin"
+    elif boann:
+        # FLOOD_ENGINE names Boann on its own, so no LISFLOOD-FP path from the record or environment goes with it.
+        lisflood_exe = boann_arg[1] if boann_arg[0] == "LISFLOOD_EXE" else None
+    else:
+        lisflood_exe = model_settings["LISFLOOD_EXE"]
     values = {
         # DamIT Runner 0.2.0 (damit_run:rundam): the screener's package when there is one, else the dam as parameters.
         "HANDOFF": str(package) if package.is_file() else None,
@@ -1484,7 +1957,9 @@ def run_model(
         "DEM": dem,
         "METHOD": enum_value(exe, rundam, "METHOD", METHOD_LABEL[key]) if "METHOD" in accepted else None,
         "TIER": enum_value(exe, rundam, "TIER", label) if "TIER" in accepted else None,
-        "LISFLOOD_EXE": "builtin" if builtin else model_settings["LISFLOOD_EXE"],
+        # Only for Boann (_boann_arg): the other models never send it, so the Runner keeps its default, LISFLOOD-FP.
+        "FLOOD_ENGINE": boann_arg[1] if boann_arg and boann_arg[0] == "FLOOD_ENGINE" else None,
+        "LISFLOOD_EXE": lisflood_exe,
         # the DamSafety Runner's run knobs, with its defaults unless the dam record or the environment sets them
         "CELL": model_settings["CELL"],
         "MAX_RUNS": model_settings["MAX_RUNS"],
@@ -1495,11 +1970,30 @@ def run_model(
         "TOP_FT": _finite(datum.get("crestNavdFt")),
         "AREA_AC": _finite(dam.get("surfaceAreaAc")),
         "DAM_LINES": str(line) if (line := _dam_line_layer(folder)) else None,
+        # The DamSafety Runner's dam point (a point parameter; it reprojects "x,y [EPSG:4326]" to the DEM). Without it
+        # ndbreach:rundam stopped with "Give the dam point (on the crest)" (install test 2026-11-30).
+        "DAM_POINT": f"{crest_point[0]:.7f},{crest_point[1]:.7f} [EPSG:4326]" if crest_point else None,
+        # The datum of TOP_FT (crestNavdFt) and the DEM's elevation units, by option text: an index is only sent when
+        # the installed Runner lists that option.
+        "ELEV_DATUM": (enum_match(exe, rundam, "ELEV_DATUM", lambda t: t.lower().startswith(crest_datum.lower()))
+                       if crest_datum and "ELEV_DATUM" in accepted else None),
+        "DEM_Z": (enum_match(exe, rundam, "DEM_Z", lambda t: t == DEM_UNITS[units])
+                  if units != "auto" and "DEM_Z" in accepted else None),
     }
     if "OUTPUT_FOLDER" in accepted:
         (root / "runs").mkdir(exist_ok=True)
     if values["HANDOFF"]:
         log(f"Hand-off package: {package}")
+    if "DAM_POINT" in accepted:
+        log(f"Dam point sent as DAM_POINT: {values['DAM_POINT']}." if values["DAM_POINT"] else
+            "No dam location in the record, so DAM_POINT was not sent; the Runner reads dam.json for it.")
+    if "ELEV_DATUM" in accepted and values["TOP_FT"] is not None:
+        log(f"Top of dam {values['TOP_FT']:g} ft sent with ELEV_DATUM {crest_datum}." if values["ELEV_DATUM"] else
+            "The datum of the top of dam was not sent, so the Runner applies its own rule (NGVD29 when not stated).")
+    if "DEM_Z" in accepted:
+        log(f"DEM elevation units: {DEM_UNITS[units]}" + (
+            " (DEM_Z not sent; the Runner reads the raster's unit tag)." if units == "auto" else
+            "." if values["DEM_Z"] else f" not offered by this {rundam}; DEM_Z not sent."))
     cmd = [exe, "run", rundam, *_args(exe, rundam, values, log)]
     log(f"This button runs {rundam} for one dam.")
     if values.get("DAM_LINES"):
@@ -1511,6 +2005,15 @@ def run_model(
             "or fall back to the lowest ground within 150 m of the dam point.")
     if builtin:
         log("LISFLOOD_EXE=builtin: the built-in numpy engine (a screening approximation, not LISFLOOD-FP).")
+    elif boann_arg and boann_arg[0] == "FLOOD_ENGINE":
+        log(f"FLOOD_ENGINE={values['FLOOD_ENGINE']} ({solver_text}): the Runner runs "
+            + ("its own pick for this computer, named in its run report." if solver == "auto" else
+               "Boann, not LISFLOOD-FP.") + " No LISFLOOD-FP executable is sent.")
+    elif boann_arg:
+        log(f"LISFLOOD_EXE={solver_word}: the Runner runs "
+            + ("its own pick for this computer" if solver == "auto" else "Boann, not LISFLOOD-FP")
+            + f" ({US_RUNNER_BOANN} or later). An older DamIT Runner stops with \"LISFLOOD-FP executable not found: "
+            f"{solver_word}\" and runs nothing.")
     elif model_settings["LISFLOOD_EXE"]:
         log(f"LISFLOOD_EXE={model_settings['LISFLOOD_EXE']} ({model_settings['exe_how']}).")
     else:
@@ -1519,6 +2022,8 @@ def run_model(
     code, text = _run_logged(cmd, log, timeout=None, cancel=cancel)
     results = _outputs(text)
     out = {"ok": code == 0, "stopped": code != 0, "folder": str(folder), "work": str(root)}
+    if code != 0 and "Detect from the raster" in text and units == "auto":
+        log("The DEM has no elevation unit tag. Choose its elevation units under the DEM field and run again.")
     if results.get("RUN_FOLDER"):
         out["runFolder"] = results["RUN_FOLDER"]
         log(f"Run folder: {results['RUN_FOLDER']} (status {results.get('STATUS') or 'unknown'}).")
@@ -1536,7 +2041,41 @@ def run_model(
     elif code == 0:
         log(f"{rundam} did not launch a model (it prepared and recorded the run only).")
     log("Runner finished." if code == 0 else "The runner failed.")
+    if code != 0 and boann_arg and boann_arg[0] == "LISFLOOD_EXE" and "executable not found: gpu" in text:
+        log(f"The installed DamIT Runner does not know Boann: LISFLOOD_EXE = gpu needs {US_RUNNER_BOANN} or later. "
+            "Update the DamIT plugins, or choose another flood model.")
     return out
+
+
+def _boann_arg(exe: str, rundam: str, accepted: set[str], profile: str, log,
+               solver: str = DEFAULT_BOANN_SOLVER) -> tuple[str, str] | None:
+    """The one argument that asks the installed rundam for Boann with `solver` (BOANN_SOLVERS): ("FLOOD_ENGINE", index
+    of the solver's option text) when it has a Flood engine choice (DamSafety Runner), else ("LISFLOOD_EXE", the
+    solver's engine word, "gpu" for fast) for DamIT Runner's rundam, which has none. None after logging why the
+    installed Runner cannot be asked for it: the flood model is then not started, never run on another engine or
+    solver in its place."""
+    text, word, _name = BOANN_SOLVERS.get(solver, BOANN_SOLVERS[DEFAULT_BOANN_SOLVER])
+    if "FLOOD_ENGINE" in accepted:
+        index = enum_match(exe, rundam, "FLOOD_ENGINE", lambda option: option == text)
+        if index is not None:
+            return ("FLOOD_ENGINE", index)
+        log(f"The installed {rundam} has a Flood engine choice but no \"{text}\" option (the "
+            f"DamSafety Runner names it so since 3.44.0), so the desk cannot ask it for Boann. Update the plugins, or "
+            "choose another flood model. The flood model was not started.")
+        return None
+    if profile != "nd" and "LISFLOOD_EXE" in accepted:
+        return ("LISFLOOD_EXE", word)
+    if not accepted:
+        log(f"Could not read the parameter list of {rundam}, so the desk cannot tell whether it runs Boann. The flood "
+            "model was not started. Run Check QGIS hand-off, or choose another flood model.")
+        return None
+    if profile == "nd":
+        why, newer = "it has no Flood engine choice", ND_RUNNER_BOANN
+    else:
+        why, newer = "it has neither a Flood engine choice nor a LISFLOOD_EXE field", US_RUNNER_BOANN
+    log(f"The installed {rundam} is too old for Boann: {why}. {newer} or later runs Boann. Update the plugins, or "
+        "choose another flood model. The flood model was not started.")
+    return None
 
 
 # The DamSafety Runner's defaults (DWR_Plugins main, DamSafety Runner algorithms.py RunDamAlgorithm): CELL 10 m,
@@ -1573,6 +2112,36 @@ def runner_settings(dam: dict, environ=None) -> dict:
     out["exe_how"] = exe_how
     out["how"] = "; ".join(how) if how else "DamSafety Runner defaults"
     return out
+
+
+# The DWR runner CLI's names (ndbreach_cli.py MODEL_KEYS) for the desk's run settings, with its own defaults: a value
+# equal to the default is not written, so a run with no settings typed writes the same runner_config.json as before.
+ND_CLI_RUN_KEYS = {"CELL": ("cell_size_m", 10.0), "MAX_RUNS": ("max_iterations", 6)}
+
+
+def _cli_run_settings(config_json: dict, dam: dict, profile: str, log, environ=None) -> None:
+    """The flood model run settings typed in the desk (or set by DAMIT_RUN_*), on the runner CLI route. The DWR
+    runner CLI takes the cell size and the most runs; it has no key for the longest duration (its automatic clock
+    stops at its own limit), so that one is named in the log as not sent. No DamIT runner CLI is published, so
+    nothing is added for one and the log says so."""
+    run = runner_settings(dam, environ)
+    named = [n for n in ("CELL", "MAX_RUNS", "DURATION_MAX_HR") if f"{n} from" in run["how"]]
+    if not named:
+        return
+    if profile != "nd":
+        log("Run settings (" + ", ".join(named) + ") are not sent to the DamIT runner CLI, which has no published "
+            "keys for them. Clear Point X and Point Y to run through rundam, which takes them.")
+        return
+    sent = []
+    for name, (key, default) in ND_CLI_RUN_KEYS.items():
+        if name in named and run[name] != default:
+            config_json["model"][key] = run[name]
+            sent.append(f"model.{key} {run[name]:g}")
+    if sent:
+        log("Run settings for the runner CLI: " + ", ".join(sent) + ".")
+    if "DURATION_MAX_HR" in named:
+        log(f"Longest duration {run['DURATION_MAX_HR']:g} h was not sent: ndbreach_cli.py has no setting for it, so "
+            "its own limit applies. Clear Point X and Point Y to run through rundam (DURATION_MAX_HR) instead.")
 
 
 def _no_dem(log) -> None:
@@ -1650,7 +2219,9 @@ def _run_classify_nd(dam: dict, folder: Path, cfg: HandoffConfig, log, base: dic
     if not exe:
         log("qgis_process was not found. The classification was not started. " + _no_qgis_hint())
         return {**base, "ok": False, "stopped": True}
-    if not algorithm_available(exe, alg):
+    if not algorithm_available(exe, alg, cancel):
+        if _cancelled(cancel, log, "The classification"):
+            return {**base, "ok": False, "stopped": True, "cancelled": True}
         _missing_alg(log, exe, cfg, "classify", "The classification")
         return {**base, "ok": False, "stopped": True, "missingAlgorithm": alg}
     depth = _raster(dam.get("depthRaster"))
@@ -1664,13 +2235,22 @@ def _run_classify_nd(dam: dict, folder: Path, cfg: HandoffConfig, log, base: dic
         return {**base, "ok": False, "stopped": True, "noDepth": True}
     if from_folder:
         log(f"Depth raster: {depth} (the flood model's Depth (Max) in the dam folder).")
+    nid_id = handoff_ids(dam)["nid_id"]
     values = {
         "DAM_FOLDER": str(folder),
         "DEPTH": depth,
         **{param: _raster(dam.get(key)) for param, key in ND_EXTRA_RASTERS},
+        # The dam being classified, so its own NID record is not listed as a dam in series below it (install test
+        # 2026-11-30: Absaraka's report listed Absaraka).
+        "SUBJECT_NID": nid_id,
     }
-    if not values.get("VELOCITY") and from_folder:
-        values["VELOCITY"] = _raster(str(folder / "Velocity (Max).tif"))
+    if from_folder:
+        # The flood model's own rasters beside Depth (Max), as the Runner writes them.
+        for param, name in (("VELOCITY", "Velocity (Max).tif"), ("ARRIVAL", "Arrival Time.tif")):
+            if not values.get(param):
+                values[param] = _raster(str(folder / name))
+    if nid_id:
+        log(f"Dam being classified: NID {nid_id} (SUBJECT_NID), so it is not counted as a dam in series.")
     cmd = [exe, "run", alg, *_args(exe, alg, values, log)]
     log(f"Classification: {' '.join(cmd[1:3])} (DamSafety Hazard). It finds the downstream structures itself (NSI, "
         "ND 911 address points, roads, rail); the desk's receptor list and jurisdiction choice are not sent.")
@@ -1695,6 +2275,7 @@ def _run_classify_nd(dam: dict, folder: Path, cfg: HandoffConfig, log, base: dic
             "outputFolder": results.get("OUTPUT_FOLDER"),
             "mode": "nd",
             "source": alg,
+            "depthRaster": depth,
             # ndhazard:classify gathers every layer itself (NSI, ND 911 points, roads, rail); a layer it could not get
             # is in its own summary. The desk sends it no receptor layer, so none is "not checked" here.
             "complete": True,
@@ -1912,7 +2493,9 @@ def run_classify(
     if not exe:
         log("qgis_process was not found. The classification was not started.")
         return {**base, "ok": False, "stopped": True}
-    if not algorithm_available(exe, alg):
+    if not algorithm_available(exe, alg, cancel):
+        if _cancelled(cancel, log, "The classification"):
+            return {**base, "ok": False, "stopped": True, "cancelled": True}
         _missing_alg(log, exe, cfg, "classify", "The classification")
         return {**base, "ok": False, "stopped": True, "missingAlgorithm": alg}
     depth = _raster(dam.get("depthRaster"))
@@ -1989,6 +2572,9 @@ def run_classify(
         **({"VELOCITY": _raster(str(folder / "Velocity (Max).tif"))} if from_folder and not _raster(dam.get("velocityRaster")) else {}),
         **{key: written["layers"].get(key) for key in RECEPTOR_LAYERS},
         "DOMAIN": written["domain"],
+        # The desk's Structure Review writes habitable_review.json in the dam folder (structure_review_us); classify
+        # otherwise only looks beside the depth raster, which may be a model folder elsewhere.
+        "HABITABLE_REVIEW": str(folder / "habitable_review.json") if (folder / "habitable_review.json").is_file() else None,
         "DAM_JSON": str(record),
         "DAM_NAME": dam.get("name") or None,
         # DamIT Hazard 0.1.2: trains per day for rail layers without the field (NARN); no default, user-given only
@@ -2020,6 +2606,7 @@ def run_classify(
             "report": results.get("REPORT"),
             "gpkg": results.get("GPKG"),
             "source": alg,
+            "depthRaster": depth,
             "layers": written["counts"],
             "skipped": len(written["skipped"]),
             "mode": choice["mode"],
@@ -2090,7 +2677,9 @@ def _plugin(
         log(f"qgis_process was not found. {what} was not started.")
         log(_no_qgis_hint())
         return {"ok": False, "stopped": True, "folder": folder, "work": work}
-    if not algorithm_available(exe, alg):
+    if not algorithm_available(exe, alg, cancel):
+        if _cancelled(cancel, log, what):
+            return {"ok": False, "stopped": True, "cancelled": True, "folder": folder, "work": work}
         _missing_alg(log, exe, cfg, role, what)
         return {"ok": False, "stopped": True, "missingAlgorithm": alg, "folder": folder, "work": work}
     limit = plugin_timeout(role)
@@ -2126,9 +2715,14 @@ def run_data(dam: dict, analysis: dict, work: str | None, log, files=None, confi
     Path(data).mkdir(parents=True, exist_ok=True)
     values: dict = {"FOLDER": data}
     state = _state_code(dam)
-    if state:
-        index = enum_match(find_qgis_process() or "", cfg_alg("data", config), "STATE",
-                           lambda text: text.strip().upper().startswith(state))
+    exe, alg = find_qgis_process() or "", cfg_alg("data", config)
+    if state and exe and not algorithm_available(exe, alg, cancel):
+        # Ask help here, where Cancel works (it can take minutes on a busy computer); a missing algorithm or no answer
+        # in time is reported by _plugin below, not as a state missing from the STATE list.
+        if _cancelled(cancel, log, "The data download"):
+            return {"ok": False, "stopped": True, "cancelled": True, "folder": str(folder), "work": str(root)}
+    elif state and exe:
+        index = enum_match(exe, alg, "STATE", lambda text: text.strip().upper().startswith(state))
         if index is not None:
             values["STATE"] = index
             log(f"Data download for {state}.")
@@ -2250,10 +2844,20 @@ def write_known_dams(path: Path, dam: dict, log, load_state=None) -> str | None:
     return str(path)
 
 
+def _env_has_qgis(prefix: str) -> bool:
+    """True when `prefix` is a conda env with QGIS in it (bin/qgis_process, or Library/bin/qgis_process* on Windows)."""
+    root = Path(prefix)
+    return (root / "bin" / "qgis_process").is_file() or any((root / "Library" / "bin").glob("qgis_process*"))
+
+
 def _python_for(cli: str) -> str:
     chosen = os.environ.get("DAMIT_PYTHON")
     if chosen and Path(chosen).is_file():
         return chosen
+    # The suite installer starts the desk in its QGIS conda env (ndqgis), the env its qgis_process launchers activate:
+    # its Python has the plugins' GDAL. QGIS.app's Python is a different QGIS install (install test 2026-11-30).
+    if _env_has_qgis(sys.prefix):
+        return sys.executable
     for candidate in (
         "/Applications/QGIS.app/Contents/MacOS/bin/python3",
         "/Applications/QGIS-LTR.app/Contents/MacOS/bin/python3",

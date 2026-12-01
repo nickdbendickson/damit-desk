@@ -30,10 +30,13 @@ from damit_desktop import WEB_DIR_NAME
 from damit_desktop import browser_io
 from damit_desktop import classify_receptors
 from damit_desktop import defaults
+from damit_desktop import jobtimes
 from damit_desktop import localdem
 from damit_desktop import nid
 from damit_desktop import profile as desk_profile
 from damit_desktop import qgis_run
+from damit_desktop.layers import screen_engine_choice
+from damit_desktop import structure_review
 from damit_desktop.qgis_run import (
     WorkFolderError,
     handoff_config,
@@ -229,6 +232,21 @@ def _job_log(job: dict, line: str) -> None:
         job["log"] += ("" if job["log"].endswith("\n") or not job["log"] else "\n") + str(line) + "\n"
 
 
+def job_times_path() -> Path | None:
+    """job_times.json in the settings folder (main() sets SETTINGS_FILE); None in tests that set no settings file."""
+    return SETTINGS_FILE.parent / "job_times.json" if SETTINGS_FILE is not None else None
+
+
+def _job_progress(job: dict, snap: dict) -> None:
+    with _jobs_lock:
+        job["progress"] = dict(snap)
+
+
+def _job_text(job: dict) -> str:
+    with _jobs_lock:
+        return str(job.get("log", ""))
+
+
 def start_job(
     kind: str,
     dam: dict,
@@ -240,17 +258,31 @@ def start_job(
     timeout: float | None = None,
     receptors: dict | None = None,
     profile: str = "us",
+    review: dict | None = None,
+    screen_engine: str = "builtin",
 ) -> dict:
     """Write the dam folder, fetch layers, or call the plugins on a background thread. Returns immediately.
 
     profile: the page's desk profile; the job runs under it (profile.profile_scope), so "nd" hands off to the DWR
     DamSafety plugins and "us" (the default) to the DamIT plugins.
 
+    screen_engine: the screening flood engine chosen in the desk, "builtin" (the default) or "boann"; only the
+    screening reads it (qgis_run.run_screening).
+
     cancel_job(id) stops any job that runs qgis_process or the CLI (screening, model, classify, Download layers,
     Atlas 14, Find fills) and what it started; timeout (seconds) limits the screening chain (else
     DAMIT_SCREENING_TIMEOUT_S, else none). The plugin buttons have their own limits (qgis_run.plugin_timeout)."""
     job_id = uuid.uuid4().hex[:12]
     job = {"id": job_id, "done": False, "ok": False, "log": "", "folder": "", "work": "", "cancelled": False}
+    # The time estimate: what this kind of job took on this computer before (jobtimes.py), never a guess.
+    times = job_times_path()
+    dam_key = str((dam or {}).get("nid") or (dam or {}).get("id") or "")
+    started = time.time()
+    timed = jobtimes.timed_kind(kind, model, screen_engine)
+    est = jobtimes.estimate(times, timed, desk_profile.normalize(profile), dam_key)
+    if est:
+        job["estimate"] = est
+    job["startedAt"] = started
     cancel = threading.Event()
     with _jobs_lock:
         _jobs[job_id] = job
@@ -263,7 +295,12 @@ def start_job(
 
     def _work_job():
         try:
-            log = lambda line: _job_log(job, line)
+            def log(line):
+                _job_log(job, line)
+
+            # Live progress (installer test 2026-11-30): qgis_run._run_logged fills job["progress"] for the bar.
+            log.progress = lambda snap: _job_progress(job, snap)
+            log.text = lambda: _job_text(job)
             if kind == "check":
                 result = qgis_run.run_check(log, cancel=cancel)
             elif kind == "layers":
@@ -274,6 +311,10 @@ def start_job(
                 result = run_model(dam or {}, analysis or {}, work, log, model, files, source, cancel=cancel)
             elif kind == "classify":
                 result = run_classify(dam or {}, analysis or {}, work, log, files, cancel=cancel, receptors=receptors)
+            elif kind == "review":
+                # Structure Review's Save and re-run: decisions through DamSafety Hazard's review code, then Classify.
+                result = structure_review.run_review(dam or {}, analysis or {}, work, log, files, cancel=cancel,
+                                                     review=review, receptors=receptors)
             elif kind == "data":
                 result = run_data(dam or {}, analysis or {}, work, log, files, cancel=cancel)
             elif kind == "pmp":
@@ -282,7 +323,7 @@ def start_job(
                 result = run_finder(dam or {}, analysis or {}, work, log, files, cancel=cancel)
             else:
                 result = run_screening(dam or {}, analysis or {}, work, log, files, timeout=timeout, cancel=cancel,
-                                       receptors=receptors)
+                                       receptors=receptors, screen_engine=screen_engine)
             with _jobs_lock:
                 job["ok"] = bool(result.get("ok"))
                 job["cancelled"] = bool(result.get("cancelled"))
@@ -297,6 +338,8 @@ def start_job(
                 if isinstance(result.get("classification"), dict):
                     # damit:classify's class for the chosen jurisdiction; the Report step stores and leads with it.
                     job["classification"] = dict(result["classification"])
+                if isinstance(result.get("review"), dict):
+                    job["review"] = dict(result["review"])
                 for flag in ("noReceptors", "noDepth", "incomplete", "timedOut", "partial"):
                     if result.get(flag):
                         job[flag] = True
@@ -310,6 +353,9 @@ def start_job(
             with _jobs_lock:
                 job["done"] = True
                 _cancels.pop(job_id, None)
+                counted = job["ok"] and not job.get("cancelled") and not job.get("partial")
+            if counted:
+                jobtimes.record(times, timed, desk_profile.normalize(profile), dam_key, time.time() - started)
 
     threading.Thread(target=work_job, daemon=True).start()
     return {"id": job_id}
@@ -496,6 +542,23 @@ class _Handler(SimpleHTTPRequestHandler):
             self._reply(lambda: classify_receptors.read_receptors(
                 classify_receptors.gpkg_path((parse_qs(parsed.query).get("gpkg") or [""])[0])))
             return
+        if parsed.path == "/api/review/structures":
+            # Structure Review: the wet structures of a classify result to review, worst first, with the decisions
+            # already saved (Structure_Review_Decisions.csv for ndhazard:classify, habitable_review.json for damit:).
+            self._reply(lambda: structure_review.review_list(
+                structure_review.structures_gpkg((parse_qs(parsed.query).get("gpkg") or [""])[0])))
+            return
+        if parsed.path == "/api/review/depth":
+            # Structure Review map: the flood depth around one structure (float32 cells, base64) for an overlay.
+            q = parse_qs(parsed.query)
+
+            def depth():
+                raw, info = structure_review.depth_window(
+                    structure_review.structures_gpkg((q.get("gpkg") or [""])[0]), q)
+                return {**info, "cells": base64.b64encode(raw).decode("ascii")}
+
+            self._reply(depth)
+            return
         if parsed.path == "/api/handoff/autofill":
             # Paths for the hand-off form: the chosen DEM, the imported run's rasters found by name, a rail lookup CSV.
             q = parse_qs(parsed.query)
@@ -536,6 +599,7 @@ class _Handler(SimpleHTTPRequestHandler):
             "/api/pmp": "pmp",
             "/api/finder": "finder",
             "/api/check": "check",
+            "/api/review": "review",
         }
         kind = kinds.get(parsed.path)
         if not self._api_allowed():
@@ -586,6 +650,10 @@ class _Handler(SimpleHTTPRequestHandler):
         if payload.get("dem"):
             dam = dict(dam)
             dam["demPath"] = payload.get("dem")
+        # The DEM's elevation units chosen under the DEM field (qgis_run.DEM_UNITS); "auto" reads the raster's tag.
+        if isinstance(payload.get("demUnits"), str) and payload["demUnits"].strip():
+            dam = dict(dam)
+            dam["demUnits"] = payload["demUnits"].strip()
         # Classify: the model run's rasters (paths on this computer), for damit:classify's DEPTH / VELOCITY / DV / WSE /
         # NONBREACH / ARRIVAL.
         for key, field in (("depth", "depthRaster"), ("velocity", "velocityRaster"), ("dv", "dvRaster"),
@@ -594,6 +662,18 @@ class _Handler(SimpleHTTPRequestHandler):
             if isinstance(payload.get(key), str) and payload[key].strip():
                 dam = dict(dam)
                 dam[field] = payload[key].strip()
+        # Boann's solver (qgis_run.BOANN_SOLVERS), read only when the flood model is Boann.
+        if isinstance(payload.get("boannSolver"), str) and payload["boannSolver"].strip():
+            dam = dict(dam)
+            dam["boannSolver"] = payload["boannSolver"].strip()
+        # The hand-off panel's run settings: they fill the dam record's lisflood box, which qgis_run.runner_settings
+        # reads first (cellSizeM is already there, from the export panel). Positive numbers only; blank = the default.
+        run = payload.get("run") if isinstance(payload.get("run"), dict) else {}
+        box = {k: run[k] for k in ("maxRuns", "durationMaxHr")
+               if isinstance(run.get(k), (int, float)) and not isinstance(run.get(k), bool) and run[k] > 0}
+        if box:
+            dam = dict(dam)
+            dam["lisflood"] = {**(dam.get("lisflood") if isinstance(dam.get("lisflood"), dict) else {}), **box}
         model = str(payload.get("model") or "lisflood")
         source = str(payload.get("source") or "data").lower()
         if source == "pack":  # the Crest desk's name for the shared data folder
@@ -611,11 +691,15 @@ class _Handler(SimpleHTTPRequestHandler):
             return
         # Classify: the downstream receptor layers the desk built (classify-receptors.ts); receptors.py validates them.
         # Screen: the same payload when the desk sends one (else the record's mapped seeds), structures only.
-        receptors = (payload.get("receptors") if kind in ("classify", "screen")
+        receptors = (payload.get("receptors") if kind in ("classify", "screen", "review")
                      and isinstance(payload.get("receptors"), dict) else None)
         # The page's desk profile (Settings, or ?profile=nd): "nd" hands off to the DWR DamSafety plugins (profile.py).
         profile = desk_profile.normalize(payload.get("profile"))
-        body = json.dumps(start_job(kind, dam, analysis, work, model, files, source, timeout, receptors, profile))
+        review = payload.get("review") if kind == "review" and isinstance(payload.get("review"), dict) else None
+        # The screening flood engine (hand-off panel): "boann" only when the page names it, else the built-in engine.
+        screen_engine = screen_engine_choice(payload.get("screenEngine"))
+        body = json.dumps(start_job(kind, dam, analysis, work, model, files, source, timeout, receptors, profile,
+                                    review, screen_engine=screen_engine))
         self._send(200, body.encode(), "application/json")
 
     def _json_body(self, limit: int) -> dict | None:
