@@ -2311,7 +2311,8 @@ MAX_HITS = 300
 def report_hits(res: dict, labels: dict | None = None) -> tuple[list[dict], int]:
     """damit:classify's criteria hits (damit_hazard_report.json "hits": method, class, strength, reason, scenario and
     the receptor ids it was scored for), for the Review tab's table: one row per hit, strongest class first, at most
-    MAX_HITS, with the total. Read from the structured list, never from the report's text."""
+    MAX_HITS, with the total. Every receptor id of a hit is kept (Nick, 2026-12-01: reviewers need the full list).
+    Read from the structured list, never from the report's text."""
     labels = labels or {}
     rows: list[dict] = []
     for h in res.get("hits") or []:
@@ -2319,7 +2320,7 @@ def report_hits(res: dict, labels: dict | None = None) -> tuple[list[dict], int]
             continue
         cls = h.get("class")
         ordinal = cls if isinstance(cls, int) and not isinstance(cls, bool) else None
-        recs = [str(r) for r in (h.get("receptors") or []) if isinstance(r, (str, int))]
+        recs = [str(r) for r in (h.get("receptors") or []) if isinstance(r, (str, int)) and not isinstance(r, bool)]
         rows.append({
             "method": str(h.get("method") or "")[:40],
             "ordinal": ordinal,
@@ -2327,7 +2328,7 @@ def report_hits(res: dict, labels: dict | None = None) -> tuple[list[dict], int]
             "strength": str(h.get("strength") or "")[:20],
             "reason": str(h.get("reason") or "")[:200],
             "scenario": str(h.get("scenario") or "")[:20],
-            "receptors": recs[:5],
+            "receptors": recs,
             "receptorCount": len(recs),
         })
     rows.sort(key=lambda r: (-(r["ordinal"] if r["ordinal"] is not None else -1), r["strength"] != "rule"))
@@ -2380,14 +2381,18 @@ def read_hazard_report(out_dir: Path) -> dict | None:
     cfg = res.get("config") if isinstance(res.get("config"), dict) else {}
     labels = cfg.get("labels") if isinstance(cfg.get("labels"), dict) else {}
     driving = []
-    for h in (res.get("driving") or [])[:8]:
+    for h in res.get("driving") or []:
         if isinstance(h, dict):
             cls = h.get("class")
+            recs = [str(r) for r in (h.get("receptors") or []) if isinstance(r, (str, int)) and not isinstance(r, bool)]
             driving.append({
                 "method": str(h.get("method") or ""),
                 "label": str(labels.get(str(cls), labels.get(cls, cls)) if cls is not None else ""),
                 "reason": str(h.get("reason") or "")[:300],
                 "receptors": len(h.get("receptors") or []),
+                # Which receptors drove the class (rationale.json, the receptor inspector), not just how many: every
+                # id (Nick, 2026-12-01: reviewers need the full list); "receptors" stays the count. Read only.
+                "receptorIds": recs,
             })
     flags = [f for f in res.get("flags") or [] if isinstance(f, dict) and f.get("level") in ("error", "warning")]
     # What the run found affected among the real receptors (for the printed report's table): receptors with a hit, by
