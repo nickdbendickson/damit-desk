@@ -98,7 +98,15 @@ and nothing is started.
 dam: which `qgis_process` the desk found, which QGIS profile it reads (`QGIS_CUSTOM_CONFIG_PATH`, and where the
 dam-suite launcher's `profiles/default` link points), and whether each algorithm the buttons call (`preflight`,
 `runchain`, `rundam`, `classify`: the DamIT defaults or the `damit-handoff.json` overrides) is registered there
-(`qgis_process help <id>`). It writes nothing. Server: `POST /api/check` (`damit_desktop/qgis_run.run_check`).
+(`qgis_process help <id>`). It writes nothing. Server: `POST /api/check` (`damit_desktop/qgis_run.run_check`). Each
+`qgis_process help` (and the screening's preflight) may take `DAMIT_HELP_TIMEOUT_S` seconds, 600 by default:
+qgis_process loads every plugin first, which took up to 516 s on a PC busy with another model run (install test
+2026-11-30). An algorithm that gets no answer in time is shown as **NO ANSWER**, not missing, and the job says to
+check again; a timed-out help is asked again after a minute rather than kept until the desk restarts.
+For the buttons' jobs only one help per algorithm runs at a time: a job that needs the same answer waits for it (or,
+after a timeout, is told there was no answer yet) rather than loading QGIS again. Check QGIS hand-off always asks
+afresh and keeps nothing. Cancel stops a help that is still waiting, and the
+job ends as cancelled, not as a missing plugin.
 
 ## What each button sends
 
