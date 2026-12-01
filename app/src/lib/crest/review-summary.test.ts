@@ -116,6 +116,8 @@ describe("hit table", () => {
   });
   it("validates hits from the server", () => {
     assert.equal(parseHits("x"), undefined);
+    const many = parseHits([{ method: "M2", ordinal: 3, receptors: Array.from({ length: 40 }, (_, i) => `structure:${i}`) }])!;
+    assert.equal(many[0].receptors.length, 40, "every receptor id (2026-12-01; was the first 5)");
     const p = parseHits([{ method: "M1", ordinal: 2, label: "Medium", receptors: ["road:1", 5], reason: "x".repeat(500) }, null]);
     assert.ok(p);
     assert.equal(p.length, 1);
