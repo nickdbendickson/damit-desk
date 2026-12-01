@@ -26,9 +26,9 @@ RASTER_EXT = {".tif", ".tiff", ".vrt", ".img"}
 CONFIG_KEY = "damit/data_folder"
 SETTINGS_NAME = "damit_settings.json"
 
-# The screening flood engine the desk can ask for (Nick, 2026-11-30: Boann is a choice; the default stays each
-# screener's built-in engine). "builtin" writes no engine key, so the settings file is what it was before the choice.
-SCREEN_ENGINES = ("builtin", "boann")
+# The screening flood engine the desk can ask for (Nick, 2026-11-30: Boann is a choice; Nick, 2026-12-01: "default to
+# boann"). "builtin" writes no engine key, so the settings file is what it was before the choice.
+SCREEN_ENGINES = ("boann", "builtin")
 # DamSafety Screening's "engine" is an index into core/runner.py ENGINES ("lisflood-acc", "lisflood-fv1", "builtin",
 # "builtin-reservoir", "gpu"); 4 is Boann ("gpu", Screening 0.21.0 and later). It must be the number: the preflight
 # does int(settings["engine"]), so the word "gpu" stops the chain with a ValueError.
@@ -38,8 +38,8 @@ US_SCREEN_BOANN = "gpu"
 
 
 def screen_engine_choice(value) -> str:
-    """"boann" only when the request names it, else "builtin" (the screeners' own default)."""
-    return "boann" if str(value or "").strip().lower() == "boann" else "builtin"
+    """"builtin" only when the request names it (the screeners' own engine), else "boann", the desk's default."""
+    return "builtin" if str(value or "").strip().lower() == "builtin" else "boann"
 
 
 def _config_folder(config: Path, key: str) -> str | None:
@@ -183,7 +183,8 @@ def write_settings(
     """damit_settings.json for --SETTINGS. only_ids limits the screening chain to that dam (a screener that filters
     from settings rather than a DAM_ID parameter reads it here). classification carries the desk's jurisdiction
     choice (preset id or custom method ids) so the screener and damit:classify see the same context.
-    screen_engine: "boann" writes the screeners' Boann keys; anything else (the default) writes none."""
+    screen_engine: None (the default: Download layers, which screens nothing) and "builtin" write no engine key;
+    any other value goes through screen_engine_choice, so the screening's default writes the screeners' Boann keys."""
     data: dict = {"format": "damit/settings", "format_version": 1}
     if only_ids:
         data["only_ids"] = str(only_ids).strip()
@@ -206,7 +207,7 @@ def write_settings(
         data["terrain"] = str(Path(dem_file).resolve())
     if isinstance(classification, dict) and classification:
         data["classification"] = classification
-    if screen_engine_choice(screen_engine) == "boann":
+    if screen_engine is not None and screen_engine_choice(screen_engine) == "boann":
         # Install test 2026-11-30: the built-in engine could not finish Absaraka's screening flood (DWR-2801, a
         # 12.9 km clip, 27 h of flood) inside the 2-hour per-dam limit; with "engine": 4 (Boann) it took about
         # 3 minutes. Both screeners' keys are written. Each one ignores the other's: DamSafety Screening 0.66.0

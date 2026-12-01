@@ -35,6 +35,8 @@ from damit_desktop.qgis_run import (  # noqa: E402
     run_screening,
 )
 from fakeproc import pin_home, write_exe  # noqa: E402
+# The flood model's engine gate (engines.py) finds a fake LISFLOOD-FP and ANUGA, never this computer's own.
+from fakeproc import setup_fake_engines as setUpModule, teardown_fake_engines as tearDownModule  # noqa: E402,F401
 
 DAM = {
     "nid": "ND00199",

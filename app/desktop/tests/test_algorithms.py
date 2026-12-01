@@ -31,6 +31,8 @@ from damit_desktop.algorithms import (  # noqa: E402
 )
 from damit_desktop.handoff import resolved_failure_mode, write_dam_folder  # noqa: E402
 from fakeproc import pin_home, write_exe  # noqa: E402
+# The flood model's engine gate (engines.py) finds a fake LISFLOOD-FP and ANUGA, never this computer's own.
+from fakeproc import setup_fake_engines as setUpModule, teardown_fake_engines as tearDownModule  # noqa: E402,F401
 
 # The parameter lists of the published DamIT algorithms: damit_screener / damit_runner 0.2.0 (rundam launches the
 # model with the DamSafety Runner's parameters) and damit_hazard's damit:classify. FAKE_STYLE=nd gives rundam an

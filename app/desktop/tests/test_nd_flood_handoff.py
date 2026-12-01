@@ -30,6 +30,8 @@ from damit_desktop.algorithms import find_damit_cli, load_config  # noqa: E402
 from damit_desktop.handoff import FORMAT, ND_FORMAT, write_dam_folder  # noqa: E402
 from damit_desktop.profile import profile_scope  # noqa: E402
 from fakeproc import write_exe  # noqa: E402
+# The flood model's engine gate (engines.py) finds a fake LISFLOOD-FP and ANUGA, never this computer's own.
+from fakeproc import setup_fake_engines as setUpModule, teardown_fake_engines as tearDownModule  # noqa: E402,F401
 from test_nd_profile import ANALYSIS, DAM, Base  # noqa: E402
 
 #: ndbreach:rundam and ndhazard:classify as DamSafety Runner 3.112 / Hazard 2.25 publish them (the parameters and

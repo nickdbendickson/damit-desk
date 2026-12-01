@@ -30,6 +30,7 @@ from damit_desktop import WEB_DIR_NAME
 from damit_desktop import browser_io
 from damit_desktop import classify_receptors
 from damit_desktop import defaults
+from damit_desktop import engines
 from damit_desktop import jobtimes
 from damit_desktop import localdem
 from damit_desktop import nid
@@ -252,22 +253,26 @@ def start_job(
     dam: dict,
     analysis: dict,
     work: str | None,
-    model: str = "lisflood",
+    model: str = qgis_run.DEFAULT_MODEL,
     files=None,
     source: str = "pack",
     timeout: float | None = None,
     receptors: dict | None = None,
     profile: str = "us",
     review: dict | None = None,
-    screen_engine: str = "builtin",
+    screen_engine: str = "boann",
+    options: dict | None = None,
 ) -> dict:
     """Write the dam folder, fetch layers, or call the plugins on a background thread. Returns immediately.
 
     profile: the page's desk profile; the job runs under it (profile.profile_scope), so "nd" hands off to the DWR
     DamSafety plugins and "us" (the default) to the DamIT plugins.
 
-    screen_engine: the screening flood engine chosen in the desk, "builtin" (the default) or "boann"; only the
-    screening reads it (qgis_run.run_screening).
+    screen_engine: the screening flood engine chosen in the desk, "boann" (the default since Nick, 2026-12-01) or
+    "builtin"; only the screening reads it (qgis_run.run_screening).
+
+    options: the Install / Locate jobs' request (ENGINE_JOBS): "path" for a Locate, "package" (the suite package
+    folder) for an Install.
 
     cancel_job(id) stops any job that runs qgis_process or the CLI (screening, model, classify, Download layers,
     Atlas 14, Find fills) and what it started; timeout (seconds) limits the screening chain (else
@@ -303,6 +308,8 @@ def start_job(
             log.text = lambda: _job_text(job)
             if kind == "check":
                 result = qgis_run.run_check(log, cancel=cancel)
+            elif kind in ENGINE_JOBS:
+                result = run_engine_job(kind, options or {}, log, cancel)
             elif kind == "layers":
                 result = run_layers(dam or {}, work, source, log)
             elif kind == "folder":
@@ -345,6 +352,19 @@ def start_job(
                         job[flag] = True
                 if result.get("warning"):
                     job["warning"] = str(result["warning"])
+                # Engines (Nick, 2026-12-01): what Check QGIS hand-off found, the engine an Install / Locate job
+                # kept, and the job that fixes a missing one (engines.FIX_*: install_lisflood, locate_anuga...).
+                for key in ("engines", "engine"):
+                    if isinstance(result.get(key), dict):
+                        job[key] = dict(result[key])
+                for key in ("fix", "needs", "engineProblem"):
+                    if result.get(key):
+                        job[key] = str(result[key])
+                if kind == "check" and isinstance(result.get("missing"), list):
+                    # Check QGIS hand-off: the algorithm ids qgis_process said are missing, and the ones it gave no
+                    # answer for in time (not checked, not missing).
+                    job["missing"] = list(result["missing"])
+                    job["timedOut"] = list(result.get("timedOut") or [])
                 job["folder"] = result.get("folder") or ""
                 job["work"] = result.get("work") or ""
         except Exception as exc:
@@ -359,6 +379,28 @@ def start_job(
 
     threading.Thread(target=work_job, daemon=True).start()
     return {"id": job_id}
+
+
+#: Install / Locate jobs for the flood engines (engines.py): POST path -> job kind.
+ENGINE_JOBS = {
+    "locate_lisflood": "/api/engines/locate_lisflood",
+    "install_lisflood": "/api/engines/install_lisflood",
+    "locate_anuga": "/api/engines/locate_anuga",
+    "install_anuga": "/api/engines/install_anuga",
+}
+
+
+def run_engine_job(kind: str, options: dict, log, cancel: threading.Event) -> dict:
+    """One Install / Locate job. The path it keeps goes in damit-desk-settings.json; the result's "engine" is that
+    engine's status afterwards, "fix" the next job to offer when it failed, "needs" what the request lacked
+    ("package": the suite package folder; "download": the suite downloader's offline packages)."""
+    if kind == "locate_lisflood":
+        return engines.locate_lisflood(options.get("path"), SETTINGS_FILE, log)
+    if kind == "locate_anuga":
+        return engines.locate_anuga(options.get("path"), SETTINGS_FILE, log)
+    if kind == "install_lisflood":
+        return engines.install_lisflood(options, SETTINGS_FILE, log, cancel)
+    return engines.install_anuga(options, SETTINGS_FILE, log, cancel, run=qgis_run._run_logged)
 
 
 def cancel_job(job_id: str) -> dict:
@@ -565,6 +607,12 @@ class _Handler(SimpleHTTPRequestHandler):
             names = [n for n in (q.get("names") or [""])[0].split(",") if n.strip()]
             self._reply(lambda: browser_io.autofill(SETTINGS_FILE, names))
             return
+        if parsed.path == "/api/engines":
+            # The flood engines on this computer (engines.status): fast, no qgis_process; an ANUGA check not cached yet
+            # runs in the background ("checking": ask again).
+            with desk_profile.profile_scope((parse_qs(parsed.query).get("profile") or [""])[0]):
+                self._reply(lambda: qgis_run.engine_status())
+            return
         if parsed.path == "/api/job":
             job_id = (parse_qs(parsed.query).get("id") or [""])[0]
             found = job_snapshot(job_id)
@@ -600,6 +648,7 @@ class _Handler(SimpleHTTPRequestHandler):
             "/api/finder": "finder",
             "/api/check": "check",
             "/api/review": "review",
+            **{path: job for job, path in ENGINE_JOBS.items()},
         }
         kind = kinds.get(parsed.path)
         if not self._api_allowed():
@@ -674,7 +723,8 @@ class _Handler(SimpleHTTPRequestHandler):
         if box:
             dam = dict(dam)
             dam["lisflood"] = {**(dam.get("lisflood") if isinstance(dam.get("lisflood"), dict) else {}), **box}
-        model = str(payload.get("model") or "lisflood")
+        # Nick, 2026-12-01: "default to boann" (qgis_run.DEFAULT_MODEL).
+        model = str(payload.get("model") or qgis_run.DEFAULT_MODEL)
         source = str(payload.get("source") or "data").lower()
         if source == "pack":  # the Crest desk's name for the shared data folder
             source = "data"
@@ -696,10 +746,13 @@ class _Handler(SimpleHTTPRequestHandler):
         # The page's desk profile (Settings, or ?profile=nd): "nd" hands off to the DWR DamSafety plugins (profile.py).
         profile = desk_profile.normalize(payload.get("profile"))
         review = payload.get("review") if kind == "review" and isinstance(payload.get("review"), dict) else None
-        # The screening flood engine (hand-off panel): "boann" only when the page names it, else the built-in engine.
+        # The screening flood engine (hand-off panel): "builtin" only when the page names it, else Boann (the default
+        # since Nick, 2026-12-01).
         screen_engine = screen_engine_choice(payload.get("screenEngine"))
+        options = {k: str(payload[k]) for k in ("path", "package") if isinstance(payload.get(k), str)} \
+            if kind in ENGINE_JOBS else None
         body = json.dumps(start_job(kind, dam, analysis, work, model, files, source, timeout, receptors, profile,
-                                    review, screen_engine=screen_engine))
+                                    review, screen_engine=screen_engine, options=options))
         self._send(200, body.encode(), "application/json")
 
     def _json_body(self, limit: int) -> dict | None:

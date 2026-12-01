@@ -36,6 +36,8 @@ from damit_desktop.algorithms import (  # noqa: E402
 from damit_desktop.handoff import handoff_ids, lonlat_to_5070, nid_problem  # noqa: E402
 from damit_desktop.profile import current, normalize, profile_scope  # noqa: E402
 from fakeproc import write_exe  # noqa: E402
+# The flood model's engine gate (engines.py) finds a fake LISFLOOD-FP and ANUGA, never this computer's own.
+from fakeproc import setup_fake_engines as setUpModule, teardown_fake_engines as tearDownModule  # noqa: E402,F401
 
 #: The DWR suite's published parameter lists (DamSafety Screening / Runner / Hazard), enough for the desk's filter.
 FAKE_QGIS = r"""#!/usr/bin/env python3

@@ -48,7 +48,7 @@ from damit_desktop.layers import (
     use_data_folder,
     write_settings,
 )
-from damit_desktop import localdem, progress, real_receptors
+from damit_desktop import engines, localdem, progress, real_receptors
 from damit_desktop.receptors import LAYERS as RECEPTOR_LAYERS
 from damit_desktop.receptors import structure_points, write_receptor_layers
 
@@ -74,8 +74,12 @@ CLI_METHOD = {
 }
 
 # qgis_process TIER enum text, the CLI model.tier value, then the engine word the run is asked for (None = the
-# Runner's own LISFLOOD-FP search). The word is what goes in the CLI's model.lisflood_exe.
+# Runner's own LISFLOOD-FP search). The word is what goes in the CLI's model.lisflood_exe. Listed in the hand-off
+# panel's order (src/lib/crest/flood-engines.ts FLOOD_MODELS).
 MODELS = {
+    # Boann, the suite's own 2D flood engine: LISFLOOD-FP's ACC scheme on the GPU (Metal on a Mac) or the CPU. Nick,
+    # 2026-12-01: "default to boann" (it was a choice beside the LISFLOOD-FP default since 2026-11-30).
+    "boann": ("LISFLOOD-FP only", "lisflood", "gpu"),
     "lisflood": ("LISFLOOD-FP only", "lisflood", None),
     "anuga": (
         "LISFLOOD-FP for the extent, then ANUGA (final results from ANUGA)",
@@ -88,10 +92,10 @@ MODELS = {
         None,
     ),
     "builtin": ("LISFLOOD-FP only", "lisflood", "builtin"),
-    # Boann, the suite's own 2D flood engine: LISFLOOD-FP's ACC scheme on the Apple GPU through Metal, else its CPU
-    # build. Only when chosen (Nick, 2026-11-30); "lisflood" stays the default.
-    "boann": ("LISFLOOD-FP only", "lisflood", "gpu"),
 }
+#: The flood model a request that names none runs (Nick, 2026-12-01: default to Boann). model_choice still reads an
+#: unknown name as LISFLOOD-FP only, the Runners' own default.
+DEFAULT_MODEL = "boann"
 
 # The Runners' Flood engine option for plain Boann ACC. DamSafety Runner: FLOOD_ENGINE since 3.29.0, this text since
 # 3.44.0 (before it the labels said "Apple GPU"). Matched as text, like TIER, so a reordered list is never misread.
@@ -1085,12 +1089,16 @@ CHECK_TIMEOUT_S = HELP_TIMEOUT_S   # the default; run_check reads help_timeout()
 def run_check(log, cancel: threading.Event | None = None, config: HandoffConfig | None = None) -> dict:
     """'Check QGIS hand-off' (install test 2026-11-18): qgis_process is found, which QGIS profile it reads, and every
     algorithm the buttons call (DamIT defaults or damit-handoff.json overrides) is registered there
-    (`qgis_process help <id>`). Runs no dam and writes nothing."""
+    (`qgis_process help <id>`). Runs no dam and writes nothing.
+
+    The result: ok, check (one row per algorithm), missing (algorithm ids qgis_process said are not there), timedOut
+    (ids it gave no answer for in time: not checked, not missing) and engines (engines.status: Boann, LISFLOOD-FP,
+    ANUGA, HEC-RAS on this computer; Nick, 2026-12-01)."""
     cfg = handoff_config(config)
     exe = find_qgis_process()
     if not exe:
         log("qgis_process was not found. " + _no_qgis_hint())
-        return {"ok": False, "check": []}
+        return {"ok": False, "check": [], "missing": [], "timedOut": [], "engines": _check_engines(log, exe)}
     log(f"Profile: {'North Dakota (DWR DamSafety plugins)' if cfg.profile == 'nd' else 'United States (DamIT plugins)'}.")
     log(f"qgis_process: {exe}")
     custom, where = qgis_config_path(exe)
@@ -1125,8 +1133,8 @@ def run_check(log, cancel: threading.Event | None = None, config: HandoffConfig 
             # Not "missing": qgis_process loads every plugin before it answers, and a busy computer can take minutes
             # (install test 2026-11-30: 516 s while HEC-RAS ran, so the old 180 s limit called an installed plugin
             # missing).
-            log(f"        qgis_process did not answer within {limit:g} s, so this was not checked. The computer may "
-                "be busy (another model run).")
+            log(f"        timed out after {limit:g} s — qgis_process is slow on this computer; check again or raise "
+                "DAMIT_HELP_TIMEOUT_S. This was not checked; it is not reported missing.")
         elif not found:
             for ln in [x for x in out.strip().splitlines() if x.strip()][-2:]:
                 log(f"        {ln}")
@@ -1145,7 +1153,29 @@ def run_check(log, cancel: threading.Event | None = None, config: HandoffConfig 
     else:
         log("Not ready: install or enable the missing DamIT plugins in that profile (DamIT Screener for damit_screen:, "
             "DamIT Runner for damit_run:, DamIT Hazard for damit:), then check again.")
-    return {"ok": ok, "check": rows}
+    slow = [r["algorithm"] for r in rows if r.get("timedOut")]
+    if cancel is not None and cancel.is_set():
+        log("Cancelled.")
+        return {"ok": False, "cancelled": True, "check": rows}
+    return {"ok": ok, "check": rows, "missing": [r["algorithm"] for r in missing], "timedOut": slow,
+            "engines": _check_engines(log, exe)}
+
+
+def engine_status(exe: str | None = None, refresh: bool = False, wait: bool = False) -> dict:
+    """engines.status for the desk's profile, with the QGIS profile qgis_process reads (its plugins say whether Boann
+    is there; its QGIS3.ini holds the Runners' LISFLOOD-FP / ANUGA settings). Never runs qgis_process: the launcher
+    is read, not started. GET /api/engines (fast: wait=False) and Check QGIS hand-off (refresh, wait)."""
+    exe = exe if exe is not None else find_qgis_process()
+    profiles = plugin_profiles(exe)
+    profile_dir = profiles[0] / "default" if profiles else None
+    return engines.status(DESK_SETTINGS_FILE, desk_profile.current(), profile_dir, refresh=refresh, wait=wait)
+
+
+def _check_engines(log, exe: str | None) -> dict:
+    """Check QGIS hand-off's engines block: tested again where the last answer was a failure (read only)."""
+    st = engine_status(exe or "", refresh=True, wait=True)
+    engines.log_status(log, st)
+    return st
 
 
 def handoff_config(config: HandoffConfig | None = None) -> HandoffConfig:
@@ -1829,6 +1859,11 @@ def run_model(
     log(f"{cfg.alg('batch')} was not started. Batch runs many dams; this button runs one dam.")
     units = dem_units(dam)
     crest_datum = elev_datum(dam, datum) if _finite(datum.get("crestNavdFt")) is not None else None
+    # Nick, 2026-12-01: an engine that is not installed is said before qgis_process starts, with the job that fixes it.
+    stop, anuga_py = (None, None) if engine else _engine_gate(model, cfg.profile, dam, log)
+    if stop:
+        return {"ok": False, "stopped": True, **stop, "folder": str(folder), "work": str(root)}
+    run_env = engines.run_env(DESK_SETTINGS_FILE, anuga_py)
     cli = find_damit_cli(cfg, profiles=plugin_profiles(find_qgis_process()))
     if cli and point and boann and cfg.profile != "nd":
         # Boann through a DamIT runner CLI: none is published (damit 0.19.0's INSTALL.txt: "none published yet"), so
@@ -1875,6 +1910,11 @@ def run_model(
         elif line:
             config_json["dam"]["dam_line"] = str(line)
         _cli_run_settings(config_json, dam, cfg.profile, log)
+        desk_lf = None if engine else engines.read_setting(DESK_SETTINGS_FILE, "lisflood")
+        if desk_lf:
+            # The LISFLOOD-FP kept by Locate / Install goes to the runner CLI too.
+            config_json["model"]["lisflood_exe"] = desk_lf
+            log(f"model.lisflood_exe: {desk_lf} (the desk's setting, Locate / Install LISFLOOD-FP).")
         path = folder / "runner_config.json"
         path.write_text(json.dumps(config_json, indent=2) + "\n", encoding="utf-8")
         log(f"One dam, no QGIS window: {cli} run")
@@ -1883,7 +1923,8 @@ def run_model(
         if boann:
             log(f'Boann: model.lisflood_exe "{solver_word}" (ndbreach_cli.py 3.29.0 or later). An older runner CLI '
                 'stops with "no LISFLOOD-FP executable" and runs nothing.')
-        code, text = _run_logged([_python_for(cli), cli, "run", str(path)], log, timeout=None, cancel=cancel)
+        code, text = _run_logged([_python_for(cli), cli, "run", str(path)], log, timeout=None, cancel=cancel,
+                                 env=run_env)
         log("Runner finished." if code == 0 else "The runner failed.")
         if code != 0 and boann and "Found: '" in text and f"{solver_word}'" in text:
             log(f"This runner CLI does not know Boann: model.lisflood_exe \"{solver_word}\" needs ndbreach_cli.py "
@@ -1917,7 +1958,8 @@ def run_model(
     if model == "hecras":
         log(f"HEC-RAS 2D is not run by {rundam} (DamIT never starts HEC-RAS or Wine). Choose LISFLOOD-FP, ANUGA or "
             "the built-in engine. The flood model was not started.")
-        return {"ok": False, "stopped": True, "folder": str(folder), "work": str(root)}
+        log(f"Engine status: {engines.hecras_status()['reason'] or 'see Check QGIS hand-off'}.")
+        return {"ok": False, "stopped": True, "fix": "choose_engine", "folder": str(folder), "work": str(root)}
     boann_arg = _boann_arg(exe, rundam, accepted, cfg.profile, log, solver) if boann else None
     if boann and boann_arg is None:
         return {"ok": False, "stopped": True, "folder": str(folder), "work": str(root)}
@@ -1960,6 +2002,9 @@ def run_model(
         # Only for Boann (_boann_arg): the other models never send it, so the Runner keeps its default, LISFLOOD-FP.
         "FLOOD_ENGINE": boann_arg[1] if boann_arg and boann_arg[0] == "FLOOD_ENGINE" else None,
         "LISFLOOD_EXE": lisflood_exe,
+        # The ANUGA tier: the interpreter checked by the engine gate (the Runners look only in the home folder's
+        # conda installs, so a sandbox's ndanuga is otherwise not found). Sent only when rundam lists ANUGA_PYTHON.
+        "ANUGA_PYTHON": anuga_py if model == "anuga" else None,
         # the DamSafety Runner's run knobs, with its defaults unless the dam record or the environment sets them
         "CELL": model_settings["CELL"],
         "MAX_RUNS": model_settings["MAX_RUNS"],
@@ -2017,9 +2062,8 @@ def run_model(
     elif model_settings["LISFLOOD_EXE"]:
         log(f"LISFLOOD_EXE={model_settings['LISFLOOD_EXE']} ({model_settings['exe_how']}).")
     else:
-        log("LISFLOOD_EXE empty: the runner looks for an installed LISFLOOD-FP (its provider setting, PATH, the usual "
-            "install places) and runs the built-in engine with a warning when there is none.")
-    code, text = _run_logged(cmd, log, timeout=None, cancel=cancel)
+        log(_lisflood_empty_text(cfg.profile))
+    code, text = _run_logged(cmd, log, timeout=None, cancel=cancel, env=run_env)
     results = _outputs(text)
     out = {"ok": code == 0, "stopped": code != 0, "folder": str(folder), "work": str(root)}
     if code != 0 and "Detect from the raster" in text and units == "auto":
@@ -2045,6 +2089,62 @@ def run_model(
         log(f"The installed DamIT Runner does not know Boann: LISFLOOD_EXE = gpu needs {US_RUNNER_BOANN} or later. "
             "Update the DamIT plugins, or choose another flood model.")
     return out
+
+
+def _lisflood_empty_text(profile: str) -> str:
+    """What an empty LISFLOOD_EXE means, by the Runner the profile hands off to (installed plugins, 2026-11-30)."""
+    if profile == "nd":
+        return ("LISFLOOD_EXE empty: the DamSafety Runner looks for an installed LISFLOOD-FP (its suite setting, "
+                "NDBREACH_LISFLOOD, the suite's bin folder, PATH) and stops with an error when there is none.")
+    return ("LISFLOOD_EXE empty: the DamIT Runner looks for an installed LISFLOOD-FP (its provider setting, PATH, the "
+            "usual install places) and falls back to its built-in engine with a warning when there is none.")
+
+
+def _engine_gate(model: str, profile: str, dam: dict, log) -> tuple[dict | None, str | None]:
+    """Before a LISFLOOD-FP or ANUGA run: (what stops it, None) when an engine it needs is not on this computer, else
+    (None, the checked ANUGA interpreter for the ANUGA tier, or None). The stop carries `fix`, the job that helps
+    (engines.FIX_*), and `engineProblem`.
+
+    LISFLOOD-FP: the one the run sends (dam record, the desk's setting, LISFLOOD_EXE) when it is a path, else the one
+    the Runner would find (engines.lisflood_status). The DamSafety Runner stops with an error without one, so the ND
+    profile stops here first; the DamIT Runner falls back to its built-in engine with a warning, so the US profile
+    only says so. ANUGA (the "then ANUGA" tier) is needed by both Runners."""
+    sent = runner_settings(dam)["LISFLOOD_EXE"]
+    if sent and not engines.is_engine_word(sent):
+        lf = engines.lisflood_path_status(sent, "sent as LISFLOOD_EXE")
+        if not lf["ok"] and not Path(sent).exists():
+            lf.update(found=False, problem=f"{sent} (sent as LISFLOOD_EXE) does not exist",
+                      fix=engines.FIX_INSTALL_LISFLOOD)
+    else:
+        lf = engines.lisflood_status(DESK_SETTINGS_FILE, profile_dir=_profile_dir())
+    if lf["ok"]:
+        log(f"LISFLOOD-FP: {lf['path']} ({lf['version']}; {lf['where']}).")
+    elif profile == "nd":
+        text = engines.LISFLOOD_MISSING if not lf["found"] else (
+            f"LISFLOOD-FP at {lf['path']} does not run here ({lf['problem']}): use Install LISFLOOD-FP or Locate…, "
+            "or choose Boann")
+        log(f"{text}. The DamSafety Runner stops with an error without it, so the flood model was not started.")
+        return {"fix": lf["fix"] or engines.FIX_INSTALL_LISFLOOD, "engineProblem": text}, None
+    else:
+        log(f"No working LISFLOOD-FP here ({lf['problem']}): the DamIT Runner falls back to its built-in engine with a "
+            "warning. Use Install LISFLOOD-FP or Locate… for LISFLOOD-FP results.")
+    if model != "anuga":
+        return None, None
+    an = engines.anuga_status(DESK_SETTINGS_FILE, profile_dir=_profile_dir(), wait=True)
+    if not an["ok"]:
+        text = engines.ANUGA_MISSING if not an["found"] else (
+            f"ANUGA at {an['path']} does not work ({an['problem']}): use Install ANUGA or Locate…, or choose "
+            "LISFLOOD-FP only or Boann")
+        log(f"{text}. The flood model was not started.")
+        return {"fix": an["fix"] or engines.FIX_INSTALL_ANUGA, "engineProblem": text}, None
+    log(f"ANUGA: {an['path']} ({an['where']}).")
+    return None, an["path"]
+
+
+def _profile_dir() -> Path | None:
+    """The QGIS profile qgis_process reads (<QGIS_CUSTOM_CONFIG_PATH>/profiles/default), or None."""
+    profiles = plugin_profiles(find_qgis_process())
+    return profiles[0] / "default" if profiles else None
 
 
 def _boann_arg(exe: str, rundam: str, accepted: set[str], profile: str, log,
@@ -2103,8 +2203,10 @@ def runner_settings(dam: dict, environ=None) -> dict:
         if src != "DamSafety default":
             how.append(f"{name} from {src}")
     exe, exe_how = None, ""
-    for v, src in ((box.get("exe"), "dam record"), (env.get("DAMIT_LISFLOOD_EXE"), "DAMIT_LISFLOOD_EXE"),
-                   (env.get("LISFLOOD_EXE"), "LISFLOOD_EXE")):
+    # Nick, 2026-12-01: the LISFLOOD-FP kept by Locate / Install LISFLOOD-FP (engines.py) goes with every run.
+    desk = engines.read_setting(DESK_SETTINGS_FILE, "lisflood")
+    for v, src in ((box.get("exe"), "dam record"), (desk, "the desk's setting, Locate / Install LISFLOOD-FP"),
+                   (env.get("DAMIT_LISFLOOD_EXE"), "DAMIT_LISFLOOD_EXE"), (env.get("LISFLOOD_EXE"), "LISFLOOD_EXE")):
         if isinstance(v, str) and v.strip():
             exe, exe_how = v.strip(), f"from {src}"
             break

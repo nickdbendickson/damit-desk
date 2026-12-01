@@ -106,7 +106,24 @@ check again; a timed-out help is asked again after a minute rather than kept unt
 For the buttons' jobs only one help per algorithm runs at a time: a job that needs the same answer waits for it (or,
 after a timeout, is told there was no answer yet) rather than loading QGIS again. Check QGIS hand-off always asks
 afresh and keeps nothing. Cancel stops a help that is still waiting, and the
-job ends as cancelled, not as a missing plugin.
+job ends as cancelled, not as a missing plugin. The job's result lists `missing` (ids qgis_process said are not there)
+and `timedOut` (ids it gave no answer for: "timed out after N s — qgis_process is slow on this computer; check again
+or raise DAMIT_HELP_TIMEOUT_S"), and ends with the flood engines block (`engines`, below).
+
+**Flood engines (Nick, 2026-12-01: "default to boann").** Boann, which the plugins carry, is the default flood model
+and screening engine. `damit_desktop/engines.py` reports what else this computer has, without qgis_process:
+LISFLOOD-FP (the desk's own setting, `DAMIT_LISFLOOD_EXE`, `LISFLOOD_EXE`, `NDBREACH_LISFLOOD`, the QGIS profile's
+Runner setting, `<DAMSUITE_PREFIX>/bin`, PATH; it must carry the Runner patch's `inittm_depth` and print LISFLOOD for
+`-version`), ANUGA (the desk's setting, `NDBREACH_ANUGA_PYTHON`, `DAMIT_RUN_ANUGA_PYTHON`, the profile's setting,
+`<conda base>/envs/ndanuga`; `import anuga, gmsh` must work, cached per file), Boann (the profile's plugin versions)
+and HEC-RAS (Ras.exe versions on Windows; the Runner's HEC-RAS tier needs Linux with Wine for now). `GET /api/engines`
+answers at once (an ANUGA check not cached yet runs in the background: `"checking": true`); Check QGIS hand-off tests a
+failed engine again. Jobs `POST /api/engines/locate_lisflood` and `/locate_anuga` (`{"path"}`) check and keep a path
+in `damit-desk-settings.json`; `/install_lisflood` copies the suite package's build to `<DAMSUITE_PREFIX>/bin` (macOS:
+the suite installer builds it), `/install_anuga` runs the installer's offline `mamba create` of `ndanuga` (about
+355 MB download by the suite downloader, 1.7 GB on disk). The package is the `{"package"}` given, else
+`DAMIT_SUITE_PACKAGE` / `DAMSUITE_PACKAGE`, else the one the install log names. A failed job carries `fix` (the next
+job to offer) or `needs` (`package`, `download`).
 
 ## What each button sends
 
@@ -150,8 +167,8 @@ Details:
 - **One dam.** `damit_settings.json` carries `dam_ids` (DamIT Screener's filter) and `only_ids`, so `runchain`
   screens this dam only. It also carries `data_folder` (and `suite_folder`), `terrain` / `local_dem` when a DEM is
   known, and `classification`.
-- **Screening flood engine.** A choice in the hand-off panel; the default is the screener's own built-in engine, and
-  then the settings name no engine (the file is what it was before the choice). Boann, when chosen, writes both
+- **Screening flood engine.** A choice in the hand-off panel; Boann is the default (2026-12-01). The screener's own
+  built-in engine, when chosen (`"screenEngine": "builtin"`), names no engine in the settings. Boann writes both
   screeners' keys: `"engine": 4` (DamSafety Screening 0.21.0+: the index of `gpu` in its `core/runner.py` ENGINES; it
   must be the number) and `"engine2d": "gpu"` (DamIT Screener 0.3.9+). Each screener ignores the other's key. Neither
   falls back to another engine: if Boann cannot run, the DWR preflight refuses the chain, or DamIT Screener's flood
@@ -170,13 +187,17 @@ Details:
   Screener 0.2.0's 2D screening flood samples them and the hand-off package carries a preliminary class.
 - **Flood model.** Like the original Crest's `ndbreach:rundam` call: `DRY_RUN=false`, `DAMS_FOLDER=<work>/dams`,
   `DEM`, `METHOD` (the failure mode's DamSafety label), `TIER` (LISFLOOD-FP only, or then ANUGA), `LISFLOOD_EXE=builtin`
-  only for the built-in engine (else the dam's `lisflood.exe`, `DAMIT_LISFLOOD_EXE` or `LISFLOOD_EXE` when set; empty =
-  the Runner's own search, then the built-in engine with a warning), `HEIGHT_FT`, `STORAGE_ACFT`, `TOP_FT`, `AREA_AC`,
+  only for the built-in engine (else the dam's `lisflood.exe`, the desk's Locate / Install setting,
+  `DAMIT_LISFLOOD_EXE` or `LISFLOOD_EXE` when set; empty = the Runner's own search: the DamSafety Runner stops with an
+  error when it finds none, the DamIT Runner falls back to its built-in engine with a warning). Before a LISFLOOD-FP
+  or ANUGA run the desk checks the engine (`engines.py`): in the ND profile a missing LISFLOOD-FP, and in both a
+  missing ANUGA for the ANUGA tier, stop the run before qgis_process with `fix` (`install_lisflood`, ...); a checked
+  ANUGA interpreter goes as `ANUGA_PYTHON` (when rundam lists it) and `NDBREACH_ANUGA_PYTHON`. `HEIGHT_FT`, `STORAGE_ACFT`, `TOP_FT`, `AREA_AC`,
   and the DamSafety Runner's run settings with its defaults: `CELL` 10, `MAX_RUNS` 6, `DURATION_HR` 0 (automatic),
   `DURATION_MAX_HR` 96 (the dam's `lisflood.cellSizeM` / `maxRuns` / `durationHr` / `durationMaxHr`, else
   `DAMIT_RUN_CELL` / `DAMIT_RUN_MAX_RUNS` / `DAMIT_RUN_DURATION_HR` / `DAMIT_RUN_DURATION_MAX_HR`, override them),
-  plus the hand-off package. A missing DEM stops before the runner; HEC-RAS 2D is not asked for. **Boann** (a flood
-  model choice; LISFLOOD-FP stays the default) is asked for only when chosen: `FLOOD_ENGINE` = the index of "Boann,
+  plus the hand-off package. A missing DEM stops before the runner; HEC-RAS 2D is not asked for. **Boann** (the flood
+  model default since 2026-12-01) is asked for when chosen or when the request names no model: `FLOOD_ENGINE` = the index of "Boann,
   fast (LISFLOOD-FP's ACC scheme; Mac GPU or any CPU)" read from `qgis_process help` (DamSafety Runner 3.44.0+), else,
   for DamIT Runner's rundam, which has no `FLOOD_ENGINE`, `LISFLOOD_EXE=gpu` (DamIT Runner 0.7.15+). A rundam that
   cannot be asked for Boann that way (no `FLOOD_ENGINE` with that option, or for DamIT no `LISFLOOD_EXE` either) is
