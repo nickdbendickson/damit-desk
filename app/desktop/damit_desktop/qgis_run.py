@@ -1829,7 +1829,15 @@ def run_model(
     log(f"{cfg.alg('batch')} was not started. Batch runs many dams; this button runs one dam.")
     units = dem_units(dam)
     crest_datum = elev_datum(dam, datum) if _finite(datum.get("crestNavdFt")) is not None else None
-    cli = find_damit_cli(cfg, profiles=plugin_profiles(find_qgis_process()))
+    # None means this qgis_process named no profile folder. Passing None would search the
+    # engineer's own QGIS profiles and can run an older ndbreach_cli.py (install test
+    # 2026-11-30). An empty list searches nowhere; DAMIT_ND_CLI / DAMIT_CLI still win.
+    sandbox_profiles = plugin_profiles(find_qgis_process())
+    cli = find_damit_cli(cfg, profiles=[] if sandbox_profiles is None else sandbox_profiles)
+    if cli is None and sandbox_profiles is None and point:
+        log("The runner CLI was not taken from this computer's own QGIS profiles. "
+            "Set DAMIT_ND_CLI (or DAMIT_CLI), or point qgis_process at the sandbox profile. "
+            "This run uses qgis_process.")
     if cli and point and boann and cfg.profile != "nd":
         # Boann through a DamIT runner CLI: none is published (damit 0.19.0's INSTALL.txt: "none published yet"), so
         # the desk cannot know which key, if any, asks one for Boann. damit_run:rundam (below) is the one route whose
