@@ -150,14 +150,15 @@ const LAYER_OF: Record<string, string> = {
 
 export const layerOfId = (id: string): string => LAYER_OF[id.split(":", 1)[0].toLowerCase()] ?? "OTHER";
 
-/** Validate the driving hits handed back by the desk server before they are stored (receptorIds is new, optional). */
+/** Validate the driving hits handed back by the desk server before they are stored (receptorIds is new, optional).
+ * Every hit and every receptor id is kept (Nick, 2026-12-01: reviewers need the full list). */
 export function parseDriving(v: unknown): NonNullable<HazardResult["driving"]> {
   if (!Array.isArray(v)) return [];
   const out: NonNullable<HazardResult["driving"]> = [];
-  for (const h of v.slice(0, 8)) {
+  for (const h of v) {
     if (!h || typeof h !== "object") continue;
     const o = h as Record<string, unknown>;
-    const ids = Array.isArray(o.receptorIds) ? o.receptorIds.filter((x) => typeof x === "string" || typeof x === "number").map(String).slice(0, 50) : null;
+    const ids = Array.isArray(o.receptorIds) ? o.receptorIds.filter((x) => typeof x === "string" || typeof x === "number").map(String) : null;
     const n = typeof o.receptors === "number" && Number.isFinite(o.receptors) ? Math.max(0, Math.round(o.receptors)) : (ids?.length ?? 0);
     out.push({
       method: String(o.method ?? "").slice(0, 40),

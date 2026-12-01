@@ -44,6 +44,22 @@ class ReportHits(unittest.TestCase):
         self.assertEqual(len(rows[3]["reason"]), 200)
         self.assertEqual(rows[3]["scenario"], "")
 
+    def test_hits_keep_every_receptor_id(self):
+        """Nick, 2026-12-01: reviewers need the full list, so a hit keeps all its ids (it kept the first 5)."""
+        many = {"method": "M2", "class": 3, "strength": "rule", "receptors": [f"structure:{i}" for i in range(40)] + [True]}
+        rows, _ = qr.report_hits({"hits": [many]}, LABELS)
+        self.assertEqual(rows[0]["receptors"], [f"structure:{i}" for i in range(40)])
+        self.assertEqual(rows[0]["receptorCount"], 40)
+
+    def test_every_driving_hit_is_kept(self):
+        """All driving hits, not the first 8."""
+        driving = [{"method": f"M{i}", "class": 3, "receptors": [f"road:{i}"]} for i in range(12)]
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "damit_hazard_report.json").write_text(json.dumps({"config": {"labels": LABELS}, "hits": [],
+                                                                            "driving": driving}))
+            got = qr.read_hazard_report(Path(tmp))
+        self.assertEqual([d["receptorIds"][0] for d in got["driving"]], [f"road:{i}" for i in range(12)])
+
     def test_capped_with_the_total(self):
         many = [dict(HITS[0], receptors=[f"structure:{i}"]) for i in range(qr.MAX_HITS + 25)]
         rows, total = qr.report_hits({"hits": many}, LABELS)
@@ -76,8 +92,7 @@ class ReportHits(unittest.TestCase):
                                 "receptorIds": ["road:240"]})
         self.assertEqual(d[1]["receptorIds"], ["rail:21", "rail:22"])
         self.assertEqual(d[2]["receptors"], 70)
-        self.assertEqual(len(d[2]["receptorIds"]), qr.MAX_DRIVER_IDS)
-        self.assertEqual(d[2]["receptorIds"][0], "structure:0")
+        self.assertEqual(d[2]["receptorIds"], [f"structure:{i}" for i in range(70)], "every id, not the first 50")
         self.assertEqual(d[3]["receptorIds"], ["7"], "booleans and nulls are not ids")
 
 

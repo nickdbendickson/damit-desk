@@ -191,7 +191,7 @@ describe("damit:classify's drivers", () => {
 });
 
 describe("parseDriving and layerOfId", () => {
-  it("keeps good driving rows, the new ids optional, and caps them", () => {
+  it("keeps good driving rows, the new ids optional, every row and every id", () => {
     const got = parseDriving([
       { method: "M2", label: "High", reason: "r", receptors: 3, receptorIds: ["structure:1", 2, null, true] },
       { method: "M3", label: "Medium", reason: "r", receptors: 1 },
@@ -201,8 +201,10 @@ describe("parseDriving and layerOfId", () => {
     assert.deepEqual(got[0], { method: "M2", label: "High", reason: "r", receptors: 3, receptorIds: ["structure:1", "2"] });
     assert.equal("receptorIds" in got[1], false, "a result from before 2026-11-27 has no ids");
     assert.equal(got.length, 3);
-    assert.equal(got[2].receptorIds!.length, 50);
-    assert.equal(got[2].receptors, 50, "no count: the ids stand in");
+    assert.equal(got[2].receptorIds!.length, 80, "every id (2026-12-01; was capped at 50)");
+    assert.equal(got[2].receptors, 80, "no count: the ids stand in");
+    const twelve = parseDriving(Array.from({ length: 12 }, (_, i) => ({ method: `M${i}`, receptors: 1, receptorIds: [`road:${i}`] })));
+    assert.equal(twelve.length, 12, "every driving hit (was the first 8)");
     assert.deepEqual(parseDriving("x"), []);
   });
   it("reads the layer from the receptor id", () => {

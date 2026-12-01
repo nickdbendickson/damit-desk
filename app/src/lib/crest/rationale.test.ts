@@ -8,7 +8,7 @@ import { classBanner, driversLine } from "./class-banner.ts";
 import { hazardDrivers } from "./class-drivers.ts";
 import { choiceKey, choiceText, classifyReceptors, receptorKey, reportLead } from "./classify-receptors.ts";
 import { analyze, ENGINE_VERSION } from "./engine.ts";
-import { fetchDemDigest } from "./dem-source.ts";
+import { fetchDemDigest, parseDemDigest } from "./dem-source.ts";
 import { damChoice } from "./jurisdiction.ts";
 import { buildRationale, checkRationale, demFallback, modelVersions, RATIONALE_FORMAT, RATIONALE_SCHEMA_VERSION, rationaleFileName, rationaleText, type DemDigest } from "./rationale.ts";
 import { analysisOfRecord } from "./results.ts";
@@ -104,7 +104,7 @@ describe("rationale.json", () => {
     assert.equal(r.deskScreen.role, "schematic preview");
     assert.equal(r.deskScreen.level, a.screen.level);
     assert.equal(r.deskScreen.consistent, true);
-    assert.deepEqual(r.terrain, { source: "local DEM", path: LOCAL.path, service: null, sha256: SHA, bytes: 48213, modified: LOCAL.modified, note: LOCAL.note, layer: null });
+    assert.deepEqual(r.terrain, { source: "local DEM", path: LOCAL.path, service: null, sha256: SHA, bytes: 48213, modified: LOCAL.modified, fingerprint: "sha256", tiles: null, note: LOCAL.note, layer: null });
     assert.equal(r.model.sourceOfRecord, "desk");
     assert.equal(rationaleFileName(d), "nd00199_rationale.json");
   });
@@ -176,6 +176,40 @@ describe("rationale.json", () => {
     const tl = buildRationale({ dam: d, result: analyze(d), profile: "us", now: NOW, dem: demFallback("local DEM cass_10m.vrt") }).terrain;
     assert.deepEqual([tl.source, tl.path, tl.sha256], ["local DEM", "cass_10m.vrt", null]);
     assert.match(tl.note!, /not hashed/);
+  });
+
+  it("a DEM or tile over the hashing limit keeps its path, size and date (Nick, 2026-12-01)", () => {
+    const d = nd199();
+    const reply = {
+      kind: "local", path: "/data/dem/nd_1m.vrt", sha256: SHA, bytes: 9000, modified: "2026-11-18T15:02:11Z", fingerprint: "sha256",
+      note: "SHA-256 of the .vrt text; 1 of 3 tiles hashed, 1 pinned by size and modified time (over the limit or unreadable), 1 not found or not local.",
+      tiles: [
+        { listedAs: "tiles/a.tif", path: "/data/dem/tiles/a.tif", sha256: SHA, bytes: 1000, modified: "2026-11-01T00:00:00Z", fingerprint: "sha256", note: null },
+        { listedAs: "tiles/big.tif", path: "/data/dem/tiles/big.tif", sha256: null, bytes: 3_000_000_000, modified: "2026-11-02T00:00:00Z", fingerprint: "size and modified time", note: "larger than the 2048 MB hashing limit" },
+        { listedAs: "tiles/gone.tif", path: "/data/dem/tiles/gone.tif", sha256: "nothex", bytes: null, modified: null, note: "could not be read" },
+        "junk",
+      ],
+    };
+    const dem = parseDemDigest(reply)!;
+    assert.equal(dem.tiles!.length, 3);
+    assert.deepEqual(dem.tiles!.map((t) => t.fingerprint), ["sha256", "size and modified time", "none"]);
+    assert.equal(dem.tiles![2].sha256, null, "a bad hash is dropped");
+    const r = buildRationale({ dam: d, result: analyze(d), profile: "us", now: NOW, dem });
+    assert.deepEqual(r.terrain.tiles![1], { listedAs: "tiles/big.tif", path: "/data/dem/tiles/big.tif", sha256: null, bytes: 3_000_000_000, modified: "2026-11-02T00:00:00Z", fingerprint: "size and modified time", note: "larger than the 2048 MB hashing limit" });
+    assert.deepEqual(checkRationale(JSON.parse(rationaleText(r))), []);
+    // The DEM itself over the limit: no hash, still traceable.
+    const big = parseDemDigest({ kind: "local", path: "/data/dem/state.tif", sha256: null, bytes: 5e9, modified: "2026-10-01T00:00:00Z", note: "over the limit" })!;
+    assert.equal(big.fingerprint, "size and modified time", "an older server without fingerprint: read from what it holds");
+    const rb = buildRationale({ dam: d, result: analyze(d), profile: "us", now: NOW, dem: big }).terrain;
+    assert.deepEqual([rb.path, rb.bytes, rb.modified, rb.sha256, rb.fingerprint], ["/data/dem/state.tif", 5e9, "2026-10-01T00:00:00Z", null, "size and modified time"]);
+    // checkRationale holds a tile to its fingerprint.
+    const j = JSON.parse(rationaleText(r));
+    j.terrain.tiles[1] = { ...j.terrain.tiles[1], bytes: null };
+    j.terrain.tiles[0] = { ...j.terrain.tiles[0], sha256: "abc" };
+    const errs = checkRationale(j);
+    assert.ok(errs.includes("terrain.tiles[1] is pinned by size and date but lacks them"), JSON.stringify(errs));
+    assert.ok(errs.includes("terrain.tiles[0].sha256 is not a SHA-256 hex digest"), JSON.stringify(errs));
+    assert.equal(parseDemDigest("x"), null);
   });
 
   it("asks the desk server for the DEM checksum only when there is one", async () => {

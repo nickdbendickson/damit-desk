@@ -19,6 +19,7 @@ export function useRationaleExport(dam: DamRecord, result: Analysis) {
   const [note, setNote] = useState<string | null>(null);
   const run = useCallback(async () => {
     setBusy(true);
+    setNote("Hashing the DEM (and each tile a .vrt lists)… the first export of a large mosaic can take several minutes.");
     try {
       // The desk server names and hashes the chosen DEM; without one (the web desk) the live terrain label stands in.
       const dem = (await fetchDemDigest()) ?? demFallback(demSourceLabel());

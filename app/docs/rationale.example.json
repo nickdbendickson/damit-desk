@@ -252,7 +252,37 @@
     "sha256": "9f2c1d7e5b3a40c8e6f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f7",
     "bytes": 48213,
     "modified": "2026-11-18T15:02:11Z",
-    "note": "SHA-256 of the .vrt file itself; the tiles it lists are not hashed.",
+    "fingerprint": "sha256",
+    "tiles": [
+      {
+        "listedAs": "tiles/n47w098.tif",
+        "path": "C:/DamITData/dem/tiles/n47w098.tif",
+        "sha256": "3b8e0f6c1d2a4b5c6d7e8f9011223344556677889900aabbccddeeff00112233",
+        "bytes": 412337152,
+        "modified": "2026-11-18T14:55:40Z",
+        "fingerprint": "sha256",
+        "note": null
+      },
+      {
+        "listedAs": "tiles/n47w097.tif",
+        "path": "C:/DamITData/dem/tiles/n47w097.tif",
+        "sha256": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+        "bytes": 398458880,
+        "modified": "2026-11-18T14:56:02Z",
+        "fingerprint": "sha256",
+        "note": null
+      },
+      {
+        "listedAs": "D:/lidar/cass_1m_mosaic.tif",
+        "path": "D:/lidar/cass_1m_mosaic.tif",
+        "sha256": null,
+        "bytes": 3221225472,
+        "modified": "2026-10-30T19:12:45Z",
+        "fingerprint": "size and modified time",
+        "note": "larger than the 2048 MB hashing limit, so not hashed; pinned by path, size and modified time."
+      }
+    ],
+    "note": "SHA-256 of the .vrt text; 2 of 3 tiles hashed, 1 pinned by size and modified time (over the limit or unreadable).",
     "layer": null
   },
   "model": {

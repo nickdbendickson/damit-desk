@@ -27,18 +27,46 @@ export const RATIONALE_FORMAT = "damit_desk/rationale";
 /** Bump on any change a reader must know about (a field removed, renamed or changing meaning); adding a field does not. */
 export const RATIONALE_SCHEMA_VERSION = 1;
 
+/**
+ * How a file is pinned: by its SHA-256, or (over the 2 GB hashing limit, or unreadable) by its path, size and
+ * modified time (Nick, 2026-12-01: "record the file size and date for anything over the limit"), or not at all.
+ */
+export type Fingerprint = "sha256" | "size and modified time" | "none";
+export const FINGERPRINTS: readonly Fingerprint[] = ["sha256", "size and modified time", "none"];
+
+/** One file a .vrt lists (Nick, 2026-12-01: hash the tiles, or a changed tile goes unnoticed). */
+export type DemTile = {
+  /** The path as the .vrt writes it. */
+  listedAs: string;
+  /** Resolved (a relative path against the .vrt's folder); null for a GDAL virtual path such as /vsicurl/. */
+  path: string | null;
+  sha256: string | null;
+  bytes: number | null;
+  modified: string | null;
+  fingerprint: Fingerprint;
+  note: string | null;
+};
+
 /** The desk's terrain as the desk server sees it (GET /api/dem/digest), or the 3DEP service. */
 export type DemDigest = {
   kind: "3dep" | "local" | "unavailable";
   path: string | null;
-  /** SHA-256 of the DEM file (a .vrt is hashed as the .vrt text; the tiles it lists are not). null = not hashed. */
+  /** SHA-256 of the DEM file (a .vrt: of its text; its tiles are in `tiles`). null = not hashed. */
   sha256: string | null;
   bytes: number | null;
   /** The file's modification time (ISO 8601), so an unhashed big file is still pinned. */
   modified: string | null;
   /** Why there is no checksum, or what it covers. */
   note: string | null;
+  /** How the file is pinned; derived from sha256/bytes/modified when absent. */
+  fingerprint?: Fingerprint;
+  /** A .vrt's tiles; null otherwise. */
+  tiles?: DemTile[] | null;
 };
+
+/** How a digest pins its file, from what it holds (an older desk server sends no fingerprint). */
+export const fingerprintOf = (d: { sha256: string | null; bytes: number | null; modified: string | null }): Fingerprint =>
+  d.sha256 ? "sha256" : d.bytes != null && d.modified ? "size and modified time" : "none";
 
 /**
  * The terrain in words when the desk server cannot hash it (the web desk, or the server did not answer): the live
@@ -46,8 +74,8 @@ export type DemDigest = {
  */
 export function demFallback(label: string): DemDigest {
   if (label.startsWith("local DEM "))
-    return { kind: "local", path: label.slice("local DEM ".length), sha256: null, bytes: null, modified: null, note: "The desk server did not answer, so the DEM was named but not hashed (the path is the file name only)." };
-  return { kind: "3dep", path: null, sha256: null, bytes: null, modified: null, note: "USGS 3DEP elevation service: no file to hash." };
+    return { kind: "local", path: label.slice("local DEM ".length), sha256: null, bytes: null, modified: null, fingerprint: "none", tiles: null, note: "The desk server did not answer, so the DEM was named but not hashed (the path is the file name only)." };
+  return { kind: "3dep", path: null, sha256: null, bytes: null, modified: null, fingerprint: "none", tiles: null, note: "USGS 3DEP elevation service: no file to hash." };
 }
 
 export type RationaleStatus = "current" | "incomplete" | "stale" | "not run";
@@ -127,6 +155,10 @@ export type Rationale = {
     sha256: string | null;
     bytes: number | null;
     modified: string | null;
+    /** How the DEM file is pinned: "sha256", or "size and modified time" over the 2 GB hashing limit, or "none". */
+    fingerprint: Fingerprint;
+    /** For a .vrt, every file it lists with its own hash (or size and date over the limit); null otherwise. */
+    tiles: DemTile[] | null;
     note: string | null;
     /** The terrain layer on record (outline / routed), and what it was built on. */
     layer: { kind: string; builtOn: string; builtAt: string } | null;
@@ -268,6 +300,8 @@ export function buildRationale(input: RationaleInput): Rationale {
       sha256: local ? dem!.sha256 : null,
       bytes: local ? dem!.bytes : null,
       modified: local ? dem!.modified : null,
+      fingerprint: local ? (dem!.fingerprint ?? fingerprintOf(dem!)) : "none",
+      tiles: local && dem!.tiles ? dem!.tiles.map((t) => ({ ...t })) : null,
       note: dem?.note ?? (dem ? null : "The desk server was not reachable, so the DEM file could not be named or hashed."),
       layer: outline && t ? { kind: outline.layer ?? "outline", builtOn: t.label, builtAt: outline.builtAt } : null,
     },
@@ -345,6 +379,18 @@ export function checkRationale(raw: unknown): string[] {
     if (typeof d.complete !== "boolean") errs.push("classification.drivers.complete is not a boolean");
   }
   const t = isObj(raw.terrain) ? raw.terrain : {};
-  if (t.sha256 != null && !(typeof t.sha256 === "string" && /^[0-9a-f]{64}$/.test(t.sha256))) errs.push("terrain.sha256 is not a SHA-256 hex digest");
+  const hex = (v: unknown) => v == null || (typeof v === "string" && /^[0-9a-f]{64}$/.test(v));
+  if (!hex(t.sha256)) errs.push("terrain.sha256 is not a SHA-256 hex digest");
+  if (t.fingerprint !== undefined && !FINGERPRINTS.includes(t.fingerprint as Fingerprint)) errs.push("terrain.fingerprint is not known");
+  if (t.tiles != null) {
+    if (!Array.isArray(t.tiles)) errs.push("terrain.tiles is not an array");
+    else
+      t.tiles.forEach((x, i) => {
+        if (!isObj(x)) return errs.push(`terrain.tiles[${i}] is not an object`);
+        if (!hex(x.sha256)) errs.push(`terrain.tiles[${i}].sha256 is not a SHA-256 hex digest`);
+        if (!FINGERPRINTS.includes(x.fingerprint as Fingerprint)) errs.push(`terrain.tiles[${i}].fingerprint is not known`);
+        if (x.fingerprint === "size and modified time" && (typeof x.bytes !== "number" || typeof x.modified !== "string")) errs.push(`terrain.tiles[${i}] is pinned by size and date but lacks them`);
+      });
+  }
   return errs;
 }

@@ -140,7 +140,7 @@ export function parseHits(v: unknown): HazardHit[] | undefined {
   for (const h of v.slice(0, 300)) {
     if (!h || typeof h !== "object") continue;
     const o = h as Record<string, unknown>;
-    const recs = Array.isArray(o.receptors) ? o.receptors.filter((x): x is string => typeof x === "string").slice(0, 5) : [];
+    const recs = Array.isArray(o.receptors) ? o.receptors.filter((x): x is string => typeof x === "string") : []; // every id (2026-12-01; was the first 5)
     out.push({
       method: str(o.method, 40),
       ordinal: typeof o.ordinal === "number" && Number.isInteger(o.ordinal) ? o.ordinal : null,
