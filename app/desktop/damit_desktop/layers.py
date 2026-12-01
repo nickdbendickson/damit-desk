@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -282,7 +283,7 @@ def aoi_bbox(dam: dict) -> tuple[float, float, float, float] | None:
     return minx, miny, maxx, maxy
 
 
-def _save_url(url: str, dest: Path, timeout: float, fetch) -> None:
+def _save_url(url: str, dest: Path, timeout: float, fetch, limit: int = 80_000_000) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     if fetch is not None:
         fetch(url, dest)
@@ -290,39 +291,265 @@ def _save_url(url: str, dest: Path, timeout: float, fetch) -> None:
     request = urllib.request.Request(url, headers={"User-Agent": "DamIT-Desk"})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            data = response.read(80_000_000 + 1)
+            data = response.read(limit + 1)
     except urllib.error.URLError as exc:
         raise OSError(str(exc)) from exc
-    if len(data) > 80_000_000:
-        raise OSError("the download was larger than 80 MB and was not saved")
+    if len(data) > limit:
+        raise OSError(f"the download was larger than {limit // 1_000_000} MB and was not saved")
     dest.write_bytes(data)
 
 
-def download_aoi(work: Path, dam: dict, log, fetch=None) -> dict:
-    box = aoi_bbox(dam)
-    if not box:
-        log("No drawn area and no dam location, so nothing was downloaded.")
-        return {"ok": False, "stopped": True}
-    minx, miny, maxx, maxy = box
-    log(f"Area: longitude {minx:.4f} to {maxx:.4f}, latitude {miny:.4f} to {maxy:.4f}.")
-    width_m = max((maxx - minx) * 111320 * 0.7, 500)
-    pixels = max(64, min(1500, int(width_m / 10)))
-    dem_url = THREEDEP + "?" + urllib.parse.urlencode({
-        "bbox": f"{minx},{miny},{maxx},{maxy}",
-        "bboxSR": "4326",
+# ---- DEM download size and grid (Nick, 2026-12-01: "a selection to pick download dem size and grid size") ----------
+# The hand-off panel's Get layers (Layers = Download) asks USGS 3DEP for a DEM of the area and grid chosen there. The
+# 3DEP image service answers at most about 2000 x 2000 cells per request (4000 failed with HTTP 500, 2026-12-01), so a
+# big or fine DEM comes down in 2000-cell tiles on one EPSG:5070 lattice and <work>/dem.vrt joins them; one tile is
+# saved as <work>/dem.tif as before. Tiles already fetched for the same request are kept, so Get layers again resumes.
+
+#: Grid sizes offered (m). 3DEP is 1 m lidar where it has it, else coarser source data resampled to the grid asked.
+DEM_CELLS_M = (1.0, 2.0, 3.0, 5.0, 10.0, 30.0)
+DEM_DEFAULT_CELL_M = 10.0
+#: Area sizes offered: miles from the dam to each side of the box (None = the drawn area, else DEM_DEFAULT_SIZE_MI).
+DEM_SIZES_MI = (3.0, 5.0, 10.0, 15.0, 20.0)
+DEM_DEFAULT_SIZE_MI = 3.0
+DEM_TILE_PX = 2000
+#: The largest download the desk starts (GB of float32 cells): 1 m over 15 mi to each side is about 9.3 GB.
+DEM_MAX_GB = 10.0
+DEM_TILES_DIR = "dem_tiles"
+_MILE_M = 1609.344
+_TILE_LIMIT = 40_000_000  # a 2000 x 2000 float32 tile is about 17 MB
+
+
+def dem_choice(raw) -> dict:
+    """{"sizeMi": miles to each side or None (the drawn area), "cellM": grid metres} from the page's demDownload.
+
+    Unknown or missing values fall back to the defaults: the drawn area (else 3 mi) at 10 m, the old Get layers DEM."""
+    raw = raw if isinstance(raw, dict) else {}
+    size = raw.get("sizeMi")
+    size = float(size) if isinstance(size, (int, float)) and not isinstance(size, bool) and float(size) in DEM_SIZES_MI else None
+    cell = raw.get("cellM")
+    cell = float(cell) if isinstance(cell, (int, float)) and not isinstance(cell, bool) and float(cell) in DEM_CELLS_M else DEM_DEFAULT_CELL_M
+    return {"sizeMi": size, "cellM": cell}
+
+
+def albers_5070(lon: float, lat: float) -> tuple[float, float]:
+    """EPSG:5070 (NAD83 / Conus Albers) x, y in metres for a longitude and latitude (Snyder 1987, ellipsoid form;
+    NAD83 taken as GRS80, so no datum shift). No pyproj needed: the desk also runs without QGIS."""
+    a, f = 6378137.0, 1 / 298.257222101
+    e2 = f * (2 - f)
+    e = math.sqrt(e2)
+    lat0, lat1, lat2, lon0 = (math.radians(v) for v in (23.0, 29.5, 45.5, -96.0))
+
+    def m(phi):
+        return math.cos(phi) / math.sqrt(1 - e2 * math.sin(phi) ** 2)
+
+    def q(phi):
+        s = math.sin(phi)
+        return (1 - e2) * (s / (1 - e2 * s * s) - (1 / (2 * e)) * math.log((1 - e * s) / (1 + e * s)))
+
+    m1, m2 = m(lat1), m(lat2)
+    q0, q1, q2 = q(lat0), q(lat1), q(lat2)
+    n = (m1 * m1 - m2 * m2) / (q2 - q1)
+    c = m1 * m1 + n * q1
+    rho0 = a * math.sqrt(c - n * q0) / n
+    rho = a * math.sqrt(c - n * q(math.radians(lat))) / n
+    theta = n * (math.radians(lon) - lon0)
+    return rho * math.sin(theta), rho0 - rho * math.cos(theta)
+
+
+def _dam_point(dam: dict) -> tuple[float, float] | None:
+    geom = (dam or {}).get("geometry") if isinstance(dam, dict) else None
+    for key in ("breachPoint", "reservoirPoint"):
+        feature = (geom or {}).get(key) if isinstance(geom, dict) else None
+        nums = _nums(((feature or {}).get("geometry") or {}).get("coordinates"))
+        if len(nums) >= 2:
+            return nums[0], nums[1]
+    if isinstance(dam, dict):
+        lon, lat = dam.get("lon"), dam.get("lat")
+        if isinstance(lon, (int, float)) and isinstance(lat, (int, float)) and math.isfinite(lon) and math.isfinite(lat):
+            return float(lon), float(lat)
+    return None
+
+
+def _drawn_box(dam: dict) -> tuple[float, float, float, float] | None:
+    geom = (dam or {}).get("geometry") if isinstance(dam, dict) else None
+    aoi = (geom or {}).get("aoi") if isinstance(geom, dict) else None
+    coords = _nums(((aoi or {}).get("geometry") or {}).get("coordinates"))
+    lons, lats = coords[0::2], coords[1::2]
+    if not lons:
+        return None
+    return min(lons), min(lats), max(lons), max(lats)
+
+
+def dem_grid(dam: dict, choice: dict) -> dict | None:
+    """The DEM request for this dam and choice: the EPSG:5070 box on the grid's lattice, its size in cells, the tiles
+    and the longitude/latitude box (for the streams). None when there is no drawn area and no dam location."""
+    cell = choice["cellM"]
+    drawn = _drawn_box(dam) if choice.get("sizeMi") is None else None
+    if drawn:
+        lon0, lat0, lon1, lat1 = drawn
+        if lon1 - lon0 < 0.01:
+            lon0, lon1 = (lon0 + lon1) / 2 - 0.02, (lon0 + lon1) / 2 + 0.02
+        if lat1 - lat0 < 0.01:
+            lat0, lat1 = (lat0 + lat1) / 2 - 0.02, (lat0 + lat1) / 2 + 0.02
+        pts = [albers_5070(lon0 + (lon1 - lon0) * i / 8, lat) for i in range(9) for lat in (lat0, lat1)]
+        pts += [albers_5070(lon, lat0 + (lat1 - lat0) * i / 8) for i in range(9) for lon in (lon0, lon1)]
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        x0, y0, x1, y1 = min(xs), min(ys), max(xs), max(ys)
+        lonlat = (lon0, lat0, lon1, lat1)
+        what = "the drawn area"
+    else:
+        point = _dam_point(dam)
+        if point is None:
+            return None
+        size_mi = choice.get("sizeMi") or DEM_DEFAULT_SIZE_MI
+        half = size_mi * _MILE_M
+        cx, cy = albers_5070(*point)
+        x0, y0, x1, y1 = cx - half, cy - half, cx + half, cy + half
+        dlat = half / 110574.0
+        dlon = half / (111320.0 * max(math.cos(math.radians(point[1])), 0.05))
+        lonlat = (point[0] - dlon, point[1] - dlat, point[0] + dlon, point[1] + dlat)
+        what = f"{size_mi:g} mi to each side of the dam"
+    x0, y0 = math.floor(x0 / cell) * cell, math.floor(y0 / cell) * cell
+    x1, y1 = math.ceil(x1 / cell) * cell, math.ceil(y1 / cell) * cell
+    cols, rows = int(round((x1 - x0) / cell)), int(round((y1 - y0) / cell))
+    tiles = []
+    for r in range(0, rows, DEM_TILE_PX):
+        for c in range(0, cols, DEM_TILE_PX):
+            w, h = min(DEM_TILE_PX, cols - c), min(DEM_TILE_PX, rows - r)
+            tiles.append({"row": r, "col": c, "w": w, "h": h,
+                          "bbox": (x0 + c * cell, y1 - (r + h) * cell, x0 + (c + w) * cell, y1 - r * cell)})
+    return {"box": (x0, y0, x1, y1), "cell": cell, "cols": cols, "rows": rows, "tiles": tiles, "lonlat": lonlat,
+            "what": what, "gb": cols * rows * 4 / 1e9}
+
+
+def _dem_url(bbox, w: int, h: int) -> str:
+    return THREEDEP + "?" + urllib.parse.urlencode({
+        "bbox": ",".join(f"{v:.3f}" for v in bbox),
+        "bboxSR": "5070",
         "imageSR": "5070",
-        "size": f"{pixels},{pixels}",
+        "size": f"{w},{h}",
         "format": "tiff",
         "pixelType": "F32",
         "f": "image",
     })
-    dem = work / "dem.tif"
-    try:
-        _save_url(dem_url, dem, 180, fetch)
-        log(f"DEM: {dem} (3DEP, about {pixels} cells on a side, EPSG:5070).")
-    except OSError as exc:
-        log(f"DEM was not downloaded: {exc}")
-        dem = None
+
+
+def _write_vrt(path: Path, grid: dict, names: list[str]) -> None:
+    x0, _y0, _x1, y1 = grid["box"]
+    cell = grid["cell"]
+    out = [f'<VRTDataset rasterXSize="{grid["cols"]}" rasterYSize="{grid["rows"]}">',
+           "  <SRS>EPSG:5070</SRS>",
+           f"  <GeoTransform>{x0:.3f}, {cell:g}, 0, {y1:.3f}, 0, {-cell:g}</GeoTransform>",
+           '  <VRTRasterBand dataType="Float32" band="1">']
+    for tile, name in zip(grid["tiles"], names):
+        out += ["    <SimpleSource>",
+                f'      <SourceFilename relativeToVRT="1">{escape(name)}</SourceFilename>',
+                "      <SourceBand>1</SourceBand>",
+                f'      <SrcRect xOff="0" yOff="0" xSize="{tile["w"]}" ySize="{tile["h"]}"/>',
+                f'      <DstRect xOff="{tile["col"]}" yOff="{tile["row"]}" xSize="{tile["w"]}" ySize="{tile["h"]}"/>',
+                "    </SimpleSource>"]
+    out += ["  </VRTRasterBand>", "</VRTDataset>", ""]
+    tmp = path.with_suffix(".vrt.part")
+    tmp.write_text("\n".join(out), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _set_aside(path: Path, log) -> None:
+    """An older Get layers DEM the new one replaces: renamed to dem.previous.*, never deleted."""
+    if path.is_file():
+        old = path.with_name("dem.previous" + path.suffix)
+        try:
+            os.replace(path, old)
+            log(f"The earlier {path.name} is kept as {old.name}.")
+        except OSError as exc:
+            log(f"Could not set the earlier {path.name} aside ({exc}).")
+
+
+def download_dem(work: Path, dam: dict, log, fetch=None, cancel=None, retries: int = 5, pause: float = 5.0) -> dict:
+    """<work>/dem.tif (one tile) or <work>/dem.vrt over <work>/dem_tiles/ (several), from USGS 3DEP, for the area and
+    grid in dam["demDownload"]. Returns {"ok", "dem", "grid"} or {"ok": False, "stopped": True, ...}."""
+    choice = dem_choice((dam or {}).get("demDownload"))
+    grid = dem_grid(dam, choice)
+    if grid is None:
+        log("No drawn area and no dam location, so nothing was downloaded.")
+        return {"ok": False, "stopped": True}
+    lon0, lat0, lon1, lat1 = grid["lonlat"]
+    n = len(grid["tiles"])
+    log(f"DEM area: {grid['what']} (longitude {lon0:.4f} to {lon1:.4f}, latitude {lat0:.4f} to {lat1:.4f}).")
+    log(f"DEM grid: {grid['cell']:g} m, {grid['cols']:,} x {grid['rows']:,} cells, about {grid['gb']:.2f} GB "
+        f"in {n} request{'s' if n != 1 else ''} to USGS 3DEP (EPSG:5070, metres).")
+    if grid["gb"] > DEM_MAX_GB:
+        log(f"Not downloaded: that is more than {DEM_MAX_GB:g} GB. Choose a coarser grid or a smaller area.")
+        return {"ok": False, "stopped": True, "grid": {k: grid[k] for k in ("cols", "rows", "cell", "gb")}}
+    if choice["cellM"] < 3 and grid["gb"] > 0.5:
+        log("A fine grid over a large area takes a while (about 10-20 s per request); Cancel stops it, and Get layers "
+            "again picks up where it stopped.")
+    single = n == 1
+    tiles_dir = work / DEM_TILES_DIR
+    key = {"box": [round(v, 3) for v in grid["box"]], "cell": grid["cell"]}
+    names: list[str] = []
+    if not single:
+        tiles_dir.mkdir(parents=True, exist_ok=True)
+        req = tiles_dir / "request.json"
+        try:
+            same = json.loads(req.read_text(encoding="utf-8")) == key
+        except (OSError, ValueError):
+            same = False
+        if not same:
+            for old in tiles_dir.glob("tile_*.tif"):
+                old.unlink()
+            req.write_text(json.dumps(key), encoding="utf-8")
+    for i, tile in enumerate(grid["tiles"], 1):
+        if cancel is not None and cancel.is_set():
+            log(f"Cancelled after {i - 1} of {n} DEM requests. Get layers again resumes from there.")
+            return {"ok": False, "stopped": True, "cancelled": True}
+        name = f"tile_r{tile['row'] // DEM_TILE_PX:03d}_c{tile['col'] // DEM_TILE_PX:03d}.tif"
+        dest = (work / "dem.download.part") if single else tiles_dir / name
+        names.append(f"{DEM_TILES_DIR}/{name}")
+        if not single and dest.is_file():
+            continue
+        part = dest.with_name(dest.name + ".part") if not single else dest
+        for attempt in range(1, retries + 1):
+            try:
+                _save_url(_dem_url(tile["bbox"], tile["w"], tile["h"]), part, 300, fetch, limit=_TILE_LIMIT)
+                break
+            except OSError as exc:
+                if attempt == retries:
+                    log(f"DEM request {i} of {n} failed {retries} times ({exc}). Get layers again resumes from there.")
+                    return {"ok": False, "stopped": True}
+                log(f"DEM request {i} of {n} failed ({exc}); trying again.")
+                if cancel is not None:
+                    if cancel.wait(pause * attempt):
+                        log(f"Cancelled after {i - 1} of {n} DEM requests. Get layers again resumes from there.")
+                        return {"ok": False, "stopped": True, "cancelled": True}
+                elif pause:
+                    time.sleep(pause * attempt)
+        if not single:
+            os.replace(part, dest)
+            if i == n or i % 10 == 0:
+                log(f"DEM: {i} of {n} requests done.")
+    if single:
+        dem = work / "dem.tif"
+        _set_aside(dem, log)
+        _set_aside(work / "dem.vrt", log)
+        os.replace(work / "dem.download.part", dem)
+    else:
+        dem = work / "dem.vrt"
+        _set_aside(work / "dem.tif", log)
+        _write_vrt(dem, grid, names)
+    log(f"DEM: {dem} (3DEP, {grid['cell']:g} m, {grid['cols']:,} x {grid['rows']:,} cells, EPSG:5070, metres).")
+    return {"ok": True, "dem": str(dem), "grid": {k: grid[k] for k in ("cols", "rows", "cell", "gb")}}
+
+
+def download_aoi(work: Path, dam: dict, log, fetch=None, cancel=None) -> dict:
+    result = download_dem(work, dam, log, fetch=fetch, cancel=cancel)
+    if result.get("cancelled") or (not result.get("ok") and "grid" in result):
+        return result
+    dem = Path(result["dem"]) if result.get("ok") else None
+    if dem is None and not _dam_point(dam) and not _drawn_box(dam):
+        return {"ok": False, "stopped": True}
+    grid = dem_grid(dam, dem_choice((dam or {}).get("demDownload")))
+    minx, miny, maxx, maxy = grid["lonlat"]
     out_dir = work / "aoi"
     for layer, name in NHD_LAYERS:
         query = urllib.parse.urlencode({

@@ -35,7 +35,7 @@ from damit_desktop import localdem
 from damit_desktop import nid
 from damit_desktop import profile as desk_profile
 from damit_desktop import qgis_run
-from damit_desktop.layers import screen_engine_choice
+from damit_desktop.layers import dem_choice as layers_dem_choice, screen_engine_choice
 from damit_desktop import structure_review
 from damit_desktop.qgis_run import (
     WorkFolderError,
@@ -304,7 +304,7 @@ def start_job(
             if kind == "check":
                 result = qgis_run.run_check(log, cancel=cancel)
             elif kind == "layers":
-                result = run_layers(dam or {}, work, source, log)
+                result = run_layers(dam or {}, work, source, log, cancel=cancel)
             elif kind == "folder":
                 result = run_folder(dam or {}, analysis or {}, work, log, files)
             elif kind == "model":
@@ -674,6 +674,10 @@ class _Handler(SimpleHTTPRequestHandler):
         if box:
             dam = dict(dam)
             dam["lisflood"] = {**(dam.get("lisflood") if isinstance(dam.get("lisflood"), dict) else {}), **box}
+        # Get layers, Layers = Download: the DEM area and grid chosen on the hand-off panel (layers.dem_choice checks them).
+        if kind == "layers" and isinstance(payload.get("demDownload"), dict):
+            dam = dict(dam or {})
+            dam["demDownload"] = layers_dem_choice(payload.get("demDownload"))
         model = str(payload.get("model") or "lisflood")
         source = str(payload.get("source") or "data").lower()
         if source == "pack":  # the Crest desk's name for the shared data folder

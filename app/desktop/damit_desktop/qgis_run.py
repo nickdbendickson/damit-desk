@@ -1227,10 +1227,17 @@ def run_folder(dam: dict, analysis: dict, work: str | None, log, files=None) -> 
     return {"ok": True, "stopped": False, "folder": str(folder), "work": str(root)}
 
 
-def run_layers(dam: dict, work: str | None, source: str, log) -> dict:
+def run_layers(dam: dict, work: str | None, source: str, log, cancel=None) -> dict:
+    """Get layers: source "download" fetches a USGS 3DEP DEM (the area and grid in dam["demDownload"], layers.dem_choice)
+    and NHD streams for this dam; "data" uses the DamIT data folder."""
     root = work_dir(work)
     if source == "download":
-        result = download_aoi(root, dam or {}, log)
+        result = download_aoi(root, dam or {}, log, cancel=cancel)
+        first = next((str(p) for p in ((dam or {}).get("demPath"), os.environ.get("DAMIT_DEM"), desk_dem())
+                      if p and Path(str(p)).expanduser().is_file()), None)
+        if result.get("ok") and first:
+            log(f"Note: the plugins still get {first} (the DEM field, DAMIT_DEM or Choose DEM come before a "
+                "downloaded DEM). Clear it to use this download.")
     else:
         result = use_data_folder(root, log)
     result["work"] = str(root)

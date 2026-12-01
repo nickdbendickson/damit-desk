@@ -19,6 +19,7 @@ import {
   runSetting,
   screenEngineValue,
 } from "@/lib/crest/flood-engines";
+import { DEFAULT_DEM_CELL, DEFAULT_DEM_SIZE, DEM_CELLS, DEM_SIZES, demDownloadValue, demEstimate, demEstimateLine, lonLatBox } from "@/lib/crest/dem-download";
 import { choiceKey, choiceText, classifyReceptors, receptorKey, reportLead } from "@/lib/crest/classify-receptors";
 import { crestApiHeaders, hasDesktopServer, serverNotices, workFolderHint } from "@/lib/crest/desktop-server";
 import { ClassificationPanel } from "@/components/crest/ClassificationPanel";
@@ -1934,6 +1935,9 @@ const handoff = {
   maxRuns: "",
   durationMaxHr: "",
   source: "data",
+  /** Get layers with Layers = Download: the DEM's area and grid size (dem-download.ts; layers.py dem_choice). */
+  demSize: DEFAULT_DEM_SIZE,
+  demCell: DEFAULT_DEM_CELL,
   log: "No DamIT plugin has been started.",
   /** What the desk filled in itself (handoff-fill.ts) and for which dam: cleared on another dam unless edited. */
   auto: {} as Partial<Record<FillField, string>>,
@@ -2165,6 +2169,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
             boannSolver: path === "/api/model" && handoff.model === "boann" ? boannSolverValue(handoff.boannSolver) : undefined,
             run: path === "/api/model" ? { maxRuns: runSetting(handoff.maxRuns), durationMaxHr: runSetting(handoff.durationMaxHr) } : undefined,
             source: handoff.source,
+            demDownload: path === "/api/layers" && handoff.source === "download" ? demDownloadValue(handoff.demSize, handoff.demCell) : undefined,
             files: path === "/api/layers" || path === "/api/check" ? undefined : files,
           }),
         });
@@ -2287,6 +2292,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
   const field = "mt-1 h-10 w-full rounded-sm border border-line bg-paper px-3 text-sm";
   const btn =
     "inline-flex h-10 items-center rounded-sm border border-water bg-water px-3 text-sm text-card disabled:cursor-not-allowed disabled:opacity-50";
+  const demEst = demEstimate({ size: handoff.demSize, cell: handoff.demCell, aoi: lonLatBox(dam.geometry?.aoi?.geometry?.coordinates) });
   return (
     <div className="scroll-mt-4 rounded-md border border-line bg-card p-4" id="handoff-panel" data-testid="handoff-panel">
       <h3 className="text-lg">Run the DamIT plugins in QGIS</h3>
@@ -2469,7 +2475,56 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
             <option value="download">Download DEM and streams for this area</option>
           </select>
         </label>
+        {handoff.source === "download" ? (
+          <>
+            <label className="text-xs text-muted">
+              DEM area (Get layers)
+              <select
+                className={field}
+                value={handoff.demSize}
+                data-testid="handoff-dem-size"
+                onChange={(e) => {
+                  handoff.demSize = e.target.value;
+                  bump((n) => n + 1);
+                }}
+              >
+                {DEM_SIZES.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="text-xs text-muted">
+              DEM grid size (Get layers)
+              <select
+                className={field}
+                value={handoff.demCell}
+                data-testid="handoff-dem-cell"
+                onChange={(e) => {
+                  handoff.demCell = e.target.value;
+                  bump((n) => n + 1);
+                }}
+              >
+                {DEM_CELLS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </>
+        ) : null}
       </div>
+      {handoff.source === "download" ? (
+        <p
+          className={`mt-2 text-xs ${demEst.tooBig ? "text-amber" : "text-muted"}`}
+          role={demEst.tooBig ? "alert" : undefined}
+          data-testid="handoff-dem-estimate"
+        >
+          {demEstimateLine(demEst, handoff.demCell)}
+        </p>
+      ) : null}
       <p className="mt-2 text-xs text-muted" data-testid="handoff-run-summary">
         Run the flood model:{" "}
         {floodRunSummary({
