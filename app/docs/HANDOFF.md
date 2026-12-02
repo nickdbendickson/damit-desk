@@ -135,8 +135,11 @@ and screening engine. `damit_desktop/engines.py` reports what else this computer
 LISFLOOD-FP (the desk's own setting, `DAMIT_LISFLOOD_EXE`, `LISFLOOD_EXE`, `NDBREACH_LISFLOOD`, the QGIS profile's
 Runner setting, `<DAMSUITE_PREFIX>/bin`, PATH; it must carry the Runner patch's `inittm_depth` and print LISFLOOD for
 `-version`), ANUGA (the desk's setting, `NDBREACH_ANUGA_PYTHON`, `DAMIT_RUN_ANUGA_PYTHON`, the profile's setting,
-`<conda base>/envs/ndanuga`; `import anuga, gmsh` must work, cached per file), Boann (the profile's plugin versions)
-and HEC-RAS (Ras.exe versions on Windows; the Runner's HEC-RAS tier needs Linux with Wine for now). `GET /api/engines`
+`<conda base>/envs/ndanuga`; `import anuga, gmsh` must work, cached per file), Boann (the profile's plugin versions,
+and whether it can run here by the plugins' own rule: a Mac's Metal GPU, else a CPU build in
+`<plugin>/boann/hydro/prebuilt/<platform>/`, else a C++ compiler on PATH; plugins installed from git on a Windows PC
+with no compiler have none, e2e test 2026-12-01, and a Boann flood model then stops before qgis_process with
+`fix: choose_lisflood`, "Use LISFLOOD-FP") and HEC-RAS (Ras.exe versions on Windows; the Runner's HEC-RAS tier needs Linux with Wine for now). `GET /api/engines`
 answers at once (an ANUGA check not cached yet runs in the background: `"checking": true`); Check QGIS hand-off tests a
 failed engine again. Jobs `POST /api/engines/locate_lisflood` and `/locate_anuga` (`{"path"}`) check and keep a path
 in `damit-desk-settings.json`; `/install_lisflood` copies the suite package's build to `<DAMSUITE_PREFIX>/bin` (macOS:

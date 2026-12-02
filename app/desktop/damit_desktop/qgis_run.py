@@ -572,6 +572,12 @@ def _run(
 
 #: Live lines per run sent to the job log as they come; past this the rest is logged (head + tail) when it ends.
 _LIVE_CHARS = _OUTPUT_HEAD_CHARS // 2
+#: After the live output is paused: lines that still go to the log as they come (a new model run, a run that finished,
+#: errors and warnings), and one other line (the model's time) at most every _PAUSED_BEAT_S seconds. e2e test
+#: 2026-12-01: a six-pass LISFLOOD-FP run passed _LIVE_CHARS in pass 5, and the log then stood still for over an hour.
+_PAUSED_KEEP = re.compile(r"^\s*(Run \d+ with|LISFLOOD-FP finished|Flood leaves|Flood fits|Traceback|ERROR|WARNING)"
+                          r"|\b(ERROR|Error:|finished in|did not finish)\b")
+_PAUSED_BEAT_S = 60.0
 
 
 #: qgis_process start-up notices that say nothing about the run (Absaraka desk test 2026-11-21: a PDAL plugin library
@@ -598,7 +604,8 @@ def _run_logged(cmd: list[str], log, timeout: float | None, cancel: threading.Ev
     follow: a log file the plugin writes line by line as it goes (the DWR screening chain's LOG). Its new lines are
     logged as they appear, so the steps show even where qgis_process holds its output back until it ends (macOS);
     a line already logged from either source is not logged twice."""
-    state = {"n": 0, "live": True, "sent": [], "hidden": 0}
+    state = {"n": 0, "live": True, "sent": [], "hidden": 0, "paused_n": 0, "beat": 0.0}
+    paused_sent: dict[str, int] = {}
     on_progress = getattr(log, "progress", None)
     tracker = progress.Tracker(on_change=on_progress) if callable(on_progress) else None
     seen: dict[str, int] = {}
@@ -616,18 +623,36 @@ def _run_logged(cmd: list[str], log, timeout: float | None, cancel: threading.Ev
         log(text)
 
     def on_line(line: str) -> None:
-        if is_noise(line):
+        # "sent" is the streamed head of the output; whatever follows it is logged when the run ends. Lines after the
+        # pause are not part of it (before the e2e test 2026-12-01 they were, so the rest was never logged).
+        if state["live"] and is_noise(line):
             state["hidden"] += 1
             state["n"] += len(line)
             state["sent"].append(line)
             return
-        state["sent"].append(line)
         if not state["live"]:
+            if is_noise(line):
+                return
+            # Paused: milestones as they come and a heartbeat a minute, up to another _LIVE_CHARS; each is left out
+            # of the rest logged at the end.
+            shown = progress.strip_progress(line.rstrip("\r\n")).strip()
+            if not shown or state["paused_n"] + len(shown) > _LIVE_CHARS:
+                return
+            now = time.monotonic()
+            if _PAUSED_KEEP.search(shown) or now - state["beat"] >= _PAUSED_BEAT_S:
+                state["beat"] = now
+                state["paused_n"] += len(shown)
+                paused_sent[shown] = paused_sent.get(shown, 0) + 1
+                with lock:
+                    log(shown)
             return
         if state["n"] + len(line) > _LIVE_CHARS:
             state["live"] = False
-            log("[… live output paused here; the rest of it is shown when the run ends …]")
+            state["beat"] = time.monotonic()
+            log("[… live output paused here: from now on only new model runs, finished runs, errors and the model's "
+                "time once a minute; the rest is shown when the run ends …]")
             return
+        state["sent"].append(line)
         state["n"] += len(line)
         shown = progress.strip_progress(line.rstrip("\r\n"))
         if shown or not line.strip():
@@ -682,6 +707,14 @@ def _run_logged(cmd: list[str], log, timeout: float | None, cancel: threading.Ev
         kept = [progress.strip_progress(ln) for ln in rest.strip("\n").splitlines() if not is_noise(ln)]
         state["hidden"] += len(rest.strip("\n").splitlines()) - len(kept)
         kept = [ln for ln in kept if ln]
+        if paused_sent:
+            rest_lines = []
+            for ln in kept:
+                if paused_sent.get(ln.strip(), 0) > 0:
+                    paused_sent[ln.strip()] -= 1
+                    continue
+                rest_lines.append(ln)
+            kept = rest_lines
         if kept:
             log("\n".join(kept))
     if state["hidden"]:
