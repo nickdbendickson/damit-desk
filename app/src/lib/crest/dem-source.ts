@@ -68,6 +68,16 @@ export function localDemUrl(req: DemRequest): string {
   return `/api/dem?bbox=${w},${s},${e},${n}&w=${req.width}&h=${req.height}&cell=${req.cellM}`;
 }
 
+/**
+ * Metres per DEM unit for the local DEM's reads: 1 unless the desk's elevation units (Flood step, run-store.ts) say
+ * feet or US survey feet, so a DEM in feet is read as metres like 3DEP (run setup 2026-12-01: the page said
+ * "Elevations must be metres" while the run panel let feet be chosen).
+ */
+let localScale = 1;
+export function setLocalDemScale(metresPerUnit: number): void {
+  localScale = Number.isFinite(metresPerUnit) && metresPerUnit > 0 ? metresPerUnit : 1;
+}
+
 /** Read a window of the chosen DEM through the desktop server. */
 export async function fetchLocalDem(req: DemRequest, name: string, fetchFn: Fetch = fetch as unknown as Fetch): Promise<DemGrid> {
   const res = await fetchFn(localDemUrl(req), { headers: { "X-DamIT-Token": token() } });
@@ -80,7 +90,9 @@ export async function fetchLocalDem(req: DemRequest, name: string, fetchFn: Fetc
     }
     throw new Error(`The local DEM ${name} could not be read (${res.status}${why ? `: ${why}` : ""}). Choose it again, or switch back to 3DEP.`);
   }
-  return { ...req, z: parseBsq(await res.arrayBuffer(), req.width, req.height) };
+  const z = parseBsq(await res.arrayBuffer(), req.width, req.height);
+  if (localScale !== 1) for (let i = 0; i < z.length; i++) if (Number.isFinite(z[i])) z[i] *= localScale;
+  return { ...req, z };
 }
 
 function install(reply: DemReply): DemState {

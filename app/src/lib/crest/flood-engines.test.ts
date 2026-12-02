@@ -56,10 +56,12 @@ describe("hand-off engine choices", () => {
 
   it("the hand-off panel starts on the defaults and sends the screening engine with the screen job only", () => {
     const desk = readFileSync(new URL("../../components/crest/desk.tsx", import.meta.url), "utf8");
-    const state = desk.slice(desk.indexOf("const handoff = {"), desk.indexOf("let handoffTimer"));
-    assert.match(state, /model: DEFAULT_FLOOD_MODEL,/);
-    assert.match(state, /screenEngine: DEFAULT_SCREEN_ENGINE,/);
-    assert.match(desk, /screenEngine: path === "\/api\/screen" \? screenEngineValue\(handoff\.screenEngine\) : undefined,/);
+    // Run setup (2026-12-01): the fields are per dam (run-setup.ts DEFAULT_RUN_FIELDS, run-store.ts), Boann first.
+    const setup = readFileSync(new URL("./run-setup.ts", import.meta.url), "utf8");
+    const defaults = setup.slice(setup.indexOf("export const DEFAULT_RUN_FIELDS"), setup.indexOf("};", setup.indexOf("export const DEFAULT_RUN_FIELDS")));
+    assert.match(defaults, /model: DEFAULT_FLOOD_MODEL,/);
+    assert.match(defaults, /screenEngine: DEFAULT_SCREEN_ENGINE,/);
+    assert.match(desk, /screenEngine: path === "\/api\/screen" \? screenEngineValue\(fields\.screenEngine\) : undefined,/);
     assert.match(desk, /FLOOD_MODELS\.map\(/);
     assert.match(desk, /SCREEN_ENGINES\.map\(/);
   });
@@ -122,10 +124,11 @@ describe("Boann solver and run settings", () => {
 
   it("the panel sends the solver only with a Boann model job, and the run settings only with a model job", () => {
     const desk = readFileSync(new URL("../../components/crest/desk.tsx", import.meta.url), "utf8");
-    const state = desk.slice(desk.indexOf("const handoff = {"), desk.indexOf("let handoffTimer"));
-    assert.match(state, /boannSolver: DEFAULT_BOANN_SOLVER,/);
-    assert.match(desk, /boannSolver: path === "\/api\/model" && handoff\.model === "boann" \? boannSolverValue\(handoff\.boannSolver\) : undefined,/);
-    assert.match(desk, /run: path === "\/api\/model" \? \{ maxRuns: runSetting\(handoff\.maxRuns\), durationMaxHr: runSetting\(handoff\.durationMaxHr\) \} : undefined,/);
-    assert.match(desk, /\{handoff\.model === "boann" \? \(/);
+    const setup = readFileSync(new URL("./run-setup.ts", import.meta.url), "utf8");
+    const defaults = setup.slice(setup.indexOf("export const DEFAULT_RUN_FIELDS"), setup.indexOf("};", setup.indexOf("export const DEFAULT_RUN_FIELDS")));
+    assert.match(defaults, /boannSolver: DEFAULT_BOANN_SOLVER,/);
+    assert.match(desk, /boannSolver: path === "\/api\/model" && fields\.model === "boann" \? boannSolverValue\(fields\.boannSolver\) : undefined,/);
+    assert.match(desk, /run: path === "\/api\/model" \? \{ maxRuns: runSetting\(fields\.maxRuns\), durationMaxHr: runSetting\(fields\.durationMaxHr\) \} : undefined,/);
+    assert.match(desk, /\{f\.model === "boann" \? \(/);
   });
 });

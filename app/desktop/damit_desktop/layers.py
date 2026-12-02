@@ -18,7 +18,6 @@ import urllib.request
 from pathlib import Path
 from xml.sax.saxutils import escape, unescape
 
-THREEDEP = "https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer/exportImage"
 NHD = "https://hydro.nationalmap.gov/arcgis/rest/services/nhd/MapServer"
 # Large-scale flowline and waterbody. Public National Map layers (not a dam inventory).
 NHD_LAYERS = ((6, "streams.geojson"), (12, "waterbodies.geojson"))
@@ -244,8 +243,9 @@ def _nums(value):
     return []
 
 
-def aoi_bbox(dam: dict) -> tuple[float, float, float, float] | None:
-    """(min lon, min lat, max lon, max lat), capped near 15 km so a download stays local."""
+def aoi_bbox(dam: dict, cap: bool = True) -> tuple[float, float, float, float] | None:
+    """(min lon, min lat, max lon, max lat), capped near 15 km so a download stays local (cap=False: the drawn area as
+    it is, for the DEM, which the tiled fetch takes whole)."""
     geom = (dam or {}).get("geometry") if isinstance(dam, dict) else None
     aoi = (geom or {}).get("aoi") if isinstance(geom, dict) else None
     coords = _nums(((aoi or {}).get("geometry") or {}).get("coordinates"))
@@ -274,10 +274,10 @@ def aoi_bbox(dam: dict) -> tuple[float, float, float, float] | None:
     if maxy - miny < 0.01:
         mid = (miny + maxy) / 2
         miny, maxy = mid - 0.02, mid + 0.02
-    if maxx - minx > 0.2:
+    if cap and maxx - minx > 0.2:
         mid = (minx + maxx) / 2
         minx, maxx = mid - 0.1, mid + 0.1
-    if maxy - miny > 0.2:
+    if cap and maxy - miny > 0.2:
         mid = (miny + maxy) / 2
         miny, maxy = mid - 0.1, mid + 0.1
     return minx, miny, maxx, maxy
@@ -299,29 +299,26 @@ def _save_url(url: str, dest: Path, timeout: float, fetch) -> None:
     dest.write_bytes(data)
 
 
-def download_aoi(work: Path, dam: dict, log, fetch=None) -> dict:
+def download_aoi(work: Path, dam: dict, log, fetch=None, fetch_bytes=None, sleep=None) -> dict:
+    """Get layers (download): a 10 m USGS 3DEP DEM of the drawn area (else around the dam) as <work>/dem.tif, through
+    the desk's tiled fetch (dem_fetch: 1,200 px tiles, 30 tries a tile, finished tiles kept; it replaced one 1,500 px
+    request capped at 0.2 degrees), and the NHD streams and waterbodies. fetch(url, dest) / fetch_bytes(url) stand in
+    for the network in tests."""
+    from damit_desktop import dem_fetch
+
     box = aoi_bbox(dam)
     if not box:
         log("No drawn area and no dam location, so nothing was downloaded.")
         return {"ok": False, "stopped": True}
     minx, miny, maxx, maxy = box
     log(f"Area: longitude {minx:.4f} to {maxx:.4f}, latitude {miny:.4f} to {maxy:.4f}.")
-    width_m = max((maxx - minx) * 111320 * 0.7, 500)
-    pixels = max(64, min(1500, int(width_m / 10)))
-    dem_url = THREEDEP + "?" + urllib.parse.urlencode({
-        "bbox": f"{minx},{miny},{maxx},{maxy}",
-        "bboxSR": "4326",
-        "imageSR": "5070",
-        "size": f"{pixels},{pixels}",
-        "format": "tiff",
-        "pixelType": "F32",
-        "f": "image",
-    })
-    dem = work / "dem.tif"
+    dem: Path | None = work / "dem.tif"
     try:
-        _save_url(dem_url, dem, 180, fetch)
-        log(f"DEM: {dem} (3DEP, about {pixels} cells on a side, EPSG:5070).")
-    except OSError as exc:
+        whole = aoi_bbox(dam, cap=False) or box
+        extent = dem_fetch.extent_5070_of_lonlat(*whole)
+        kw = {"sleep": sleep} if sleep is not None else {}
+        dem_fetch.download_3dep(extent, 10.0, dem, log, fetch_bytes=fetch_bytes, **kw)
+    except (ImportError, OSError, RuntimeError) as exc:
         log(f"DEM was not downloaded: {exc}")
         dem = None
     out_dir = work / "aoi"

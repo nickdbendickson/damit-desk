@@ -614,8 +614,18 @@ class GateTests(unittest.TestCase):
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(b"x")
 
+        try:
+            from test_dem_download import tile_tiff
+        except ImportError:  # pragma: no cover - no GDAL in this Python
+            self.skipTest("GDAL is not available")
+
+        def fetch_bytes(url):
+            # The DEM comes through the tiled 3DEP fetch (dem_fetch; run setup 2026-12-01), never the network here.
+            saved.append(url)
+            return tile_tiff(url)
+
         work = self.root / "dl"
-        result = download_aoi(work, DAM, self.log(), fetch=fetch)
+        result = download_aoi(work, DAM, self.log(), fetch=fetch, fetch_bytes=fetch_bytes)
         self.assertTrue(result["ok"])
         self.assertTrue((work / "dem.tif").is_file())
         self.assertTrue((work / "aoi" / "streams.geojson").is_file())

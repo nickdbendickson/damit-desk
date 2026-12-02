@@ -310,6 +310,10 @@ def start_job(
                 result = qgis_run.run_check(log, cancel=cancel)
             elif kind in ENGINE_JOBS:
                 result = run_engine_job(kind, options or {}, log, cancel)
+            elif kind == "download_dem":
+                # Run setup's Download DEM dialog (qgis_run.run_download_dem: downloaddem in the ND profile, else the
+                # desk's own tiled 3DEP fetch).
+                result = qgis_run.run_download_dem(dam or {}, options or {}, work, log, cancel=cancel)
             elif kind == "layers":
                 result = run_layers(dam or {}, work, source, log)
             elif kind == "folder":
@@ -360,6 +364,13 @@ def start_job(
                 for key in ("fix", "needs", "engineProblem"):
                     if result.get(key):
                         job[key] = str(result[key])
+                if isinstance(result.get("warnings"), list):
+                    job["warnings"] = [str(w) for w in result["warnings"]]
+                if kind == "download_dem" and result.get("dem"):
+                    # The DEM written, its lon/lat box (the Flood step's map outline), grid and units.
+                    for key in ("dem", "extent", "cell", "units", "via"):
+                        if result.get(key) is not None:
+                            job[key] = result[key]
                 if kind == "check" and isinstance(result.get("missing"), list):
                     # Check QGIS hand-off: the algorithm ids qgis_process said are missing, and the ones it gave no
                     # answer for in time (not checked, not missing).
@@ -401,6 +412,30 @@ def run_engine_job(kind: str, options: dict, log, cancel: threading.Event) -> di
     if kind == "install_lisflood":
         return engines.install_lisflood(options, SETTINGS_FILE, log, cancel)
     return engines.install_anuga(options, SETTINGS_FILE, log, cancel, run=qgis_run._run_logged)
+
+
+def dem_check_reply(query: dict) -> dict:
+    """GET /api/dem/check: dem_fetch.dem_check for a DEM the desk may read (the chosen DEM, or a file under the work,
+    export, data or DAMIT_DEM_ROOTS folders: browser_io.read_roots)."""
+    from damit_desktop import dem_fetch
+
+    def num(key):
+        try:
+            v = float((query.get(key) or [""])[0])
+        except ValueError:
+            return None
+        return v if v == v and abs(v) != float("inf") else None
+
+    path = (query.get("path") or [""])[0].strip()
+    if path and not dem_fetch.in_screening_clip(path):
+        real = browser_io._real(path)
+        chosen = localdem.read_dem_path(SETTINGS_FILE)
+        if real is None or not (
+            (chosen and browser_io._real(chosen) == real) or browser_io._inside(real, browser_io.read_roots(SETTINGS_FILE))
+        ):
+            return {"ok": False, "path": path, "problem": "the desk only reads DEMs from its own folders; "
+                    + browser_io._roots_hint()}
+    return dem_fetch.dem_check(path, num("lat"), num("lon"), num("crest_ft"))
 
 
 def cancel_job(job_id: str) -> dict:
@@ -607,6 +642,15 @@ class _Handler(SimpleHTTPRequestHandler):
             names = [n for n in (q.get("names") or [""])[0].split(",") if n.strip()]
             self._reply(lambda: browser_io.autofill(SETTINGS_FILE, names))
             return
+        if parsed.path == "/api/dem/check":
+            # Run setup's Terrain row: open the DEM, read the ground at the dam, say what is wrong (dem_fetch.dem_check).
+            q = parse_qs(parsed.query)
+            self._reply(lambda: dem_check_reply(q))
+            return
+        if parsed.path == "/api/work/check":
+            # Run setup's Output row: the work folder a job would use, writable or not, and Windows path warnings.
+            self._reply(lambda: qgis_run.work_check((parse_qs(parsed.query).get("path") or [""])[0]))
+            return
         if parsed.path == "/api/engines":
             # The flood engines on this computer (engines.status): fast, no qgis_process; an ANUGA check not cached yet
             # runs in the background ("checking": ask again).
@@ -649,6 +693,7 @@ class _Handler(SimpleHTTPRequestHandler):
             "/api/check": "check",
             "/api/review": "review",
             **{path: job for job, path in ENGINE_JOBS.items()},
+            "/api/dem/download": "download_dem",
         }
         kind = kinds.get(parsed.path)
         if not self._api_allowed():
@@ -751,6 +796,11 @@ class _Handler(SimpleHTTPRequestHandler):
         screen_engine = screen_engine_choice(payload.get("screenEngine"))
         options = {k: str(payload[k]) for k in ("path", "package") if isinstance(payload.get(k), str)} \
             if kind in ENGINE_JOBS else None
+        if kind == "download_dem":
+            # The Download DEM dialog: area ("auto" | "buffer"), bufferMi, bearing, cell (10, 5, 3, 1), use.
+            raw = payload.get("download") if isinstance(payload.get("download"), dict) else {}
+            options = {k: raw[k] for k in ("area", "bufferMi", "bearing", "cell", "use", "marginM")
+                       if isinstance(raw.get(k), (str, int, float, bool))}
         body = json.dumps(start_job(kind, dam, analysis, work, model, files, source, timeout, receptors, profile,
                                     review, screen_engine=screen_engine, options=options))
         self._send(200, body.encode(), "application/json")

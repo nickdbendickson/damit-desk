@@ -52,7 +52,11 @@ type Props = {
   onDrawn?: () => void;
   /** A message for the page, e.g. a new dam line replaced the one there was. */
   onNotice?: (text: string | null) => void;
+  /** Boxes drawn as dashed outlines (lon/lat [west, south, east, north]): the chosen DEM's extent (run setup). */
+  extents?: readonly MapExtent[];
 };
+
+export type MapExtent = { key: string; bbox: readonly number[]; label: string };
 
 export type PointRole = "breach" | "reservoir";
 export type DrawShape = "damLine" | "aoi";
@@ -281,6 +285,34 @@ function FloodStripLayer({ strip, on, dashed }: { strip: FloodStrip | null | und
     });
     return () => mounted.remove();
   }, [map, key, on, dashed]);
+  return null;
+}
+
+/** The chosen DEM's extent (and any other box) as a dashed, not interactive outline with a tooltip. */
+function ExtentLayer({ extents }: { extents?: readonly MapExtent[] }) {
+  const map = useMap();
+  const key = (extents ?? []).map((e) => `${e.key}:${e.bbox.join(",")}`).join("|");
+  useEffect(() => {
+    const group = L.layerGroup();
+    for (const e of extents ?? []) {
+      if (e.bbox.length < 4) continue;
+      const [w, s, east, n] = e.bbox;
+      L.rectangle(
+        [
+          [s, w],
+          [n, east],
+        ],
+        { color: "#5c5a52", weight: 2, dashArray: "6 6", fill: false, interactive: false },
+      )
+        .bindTooltip(e.label)
+        .addTo(group);
+    }
+    group.addTo(map);
+    return () => {
+      group.remove();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- key stands for extents
+  }, [map, key]);
   return null;
 }
 
@@ -593,6 +625,7 @@ export function MapDraw({
   drawing,
   onDrawn,
   onNotice,
+  extents,
 }: Props) {
   const view = initialView(geometry, lat, lon);
   const center: [number, number] = "center" in view ? view.center : ND_CENTER;
@@ -657,6 +690,7 @@ export function MapDraw({
         </LayersControl>
         <FloodStripLayer strip={strip} on={on} dashed={!!outline && outlineOn} />
         <OutlineLayer outline={outline} on={outlineOn} />
+        <ExtentLayer extents={extents} />
         <PlssLayer rows={plss} on={plssOn} />
         <Nd911Layer pts={nd911} on={nd911On} against={outline ? "terrain outline" : "strip"} />
         <WheelAfterClick />

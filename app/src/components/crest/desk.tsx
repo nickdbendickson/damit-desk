@@ -8,12 +8,9 @@ import { prefetchVertcon } from "@/lib/crest/vertcon";
 import { datumFlags, floodFlags, warningKey, type Warning } from "@/lib/crest/warnings";
 import { locationProblem } from "@/lib/crest/guided";
 import { DEFAULT_ALGORITHMS, ND_ALGORITHMS, handoffDam } from "@/lib/crest/handoff";
-import { fillPlan, type Autofill, type FillField } from "@/lib/crest/handoff-fill";
+import { fillPlan, type Autofill } from "@/lib/crest/handoff-fill";
 import {
   BOANN_SOLVERS,
-  DEFAULT_BOANN_SOLVER,
-  DEFAULT_FLOOD_MODEL,
-  DEFAULT_SCREEN_ENGINE,
   FLOOD_MODELS,
   SCREEN_ENGINES,
   boannSolverValue,
@@ -22,6 +19,36 @@ import {
   runSetting,
   screenEngineValue,
 } from "@/lib/crest/flood-engines";
+import {
+  ANUGA_INSTALL_NOTE,
+  DEFAULT_RUN_FIELDS,
+  aoiBox,
+  aoiPastDem,
+  chainAfter,
+  damRow,
+  enginesRow,
+  fixButton,
+  migrationNote,
+  modelOptionProblem,
+  modelRow,
+  newChain,
+  outputRow,
+  qgisRow,
+  runDisabledReason,
+  terrainRow,
+  unitLabel,
+  unitsHint,
+  type ChainStep,
+  type EngineJob,
+  type Fix,
+  type ModelState,
+  type ReadyRow,
+  type RunFields,
+  type TerrainChoice,
+} from "@/lib/crest/run-setup";
+import { runFields, setDemUnits, setRunFields, setWork, useRunStore } from "@/lib/crest/run-store";
+import { ChainView, DemDownloadDialog, ReadinessList } from "./RunSetup";
+import { useDemCheck, useDemSource, useEngines, useWindows, useWorkCheck } from "./use-run-setup";
 import { choiceKey, choiceText, classifyReceptors, receptorKey, reportLead } from "@/lib/crest/classify-receptors";
 import { crestApiHeaders, hasDesktopServer, serverNotices, workFolderHint } from "@/lib/crest/desktop-server";
 import { ClassificationPanel } from "@/components/crest/ClassificationPanel";
@@ -118,7 +145,7 @@ import { TerrainSource } from "./TerrainSource";
 import { ServerFilePicker } from "./ServerFilePicker";
 import { getServer, hasDeskServer, pickOnServer, postServer } from "@/lib/crest/server-picker";
 import { isDesktop } from "@/lib/crest/save";
-import { ensureDemSource } from "@/lib/crest/dem-source";
+import { currentDemSource, ensureDemSource } from "@/lib/crest/dem-source";
 import type { DrawShape, PointRole } from "./MapDraw";
 import { autoBreachPoint } from "@/lib/crest/breach-point";
 import { CREST_SNAP_M, deriveFromDem, nearRequest } from "@/lib/crest/batch";
@@ -381,13 +408,15 @@ export function Desk() {
   );
   // Run…: the plugin run panel on the Export & Hand-off tab, scrolled into view with its first button focused. It
   // starts nothing: screening and the flood model need the panel's work folder, DEM and model fields first.
+  // It leads the tab (run setup 2026-12-01), names the dam and profile, and offers "Back to <step>" (useRunStore.from).
   const openRun = useCallback(() => {
+    useRunStore.setState({ from: step === "report" ? null : step });
     goStep("report");
     whenShown("handoff-panel", (el) => {
       el.scrollIntoView({ block: "start", behavior: "smooth" });
-      el.querySelector<HTMLButtonElement>('[data-testid="handoff-actions"] button:not(:disabled)')?.focus({ preventScroll: true });
+      el.querySelector<HTMLButtonElement>('[data-testid="run-all"]:not(:disabled), [data-testid="run-readiness"] button:not(:disabled)')?.focus({ preventScroll: true });
     });
-  }, [goStep]);
+  }, [goStep, step]);
   // Fix… in the rail checklist: the item's step, then its field or button focused (or the step itself).
   const fixItem = useCallback(
     (i: CheckItem) => {
@@ -398,11 +427,12 @@ export function Desk() {
   );
   const startJob = useCallback(
     (path: string) => {
+      useRunStore.setState({ from: step === "report" ? null : step });
       goStep("report");
       requestJob(path);
       whenShown("handoff-panel", (el) => el.scrollIntoView({ block: "start", behavior: "smooth" }));
     },
-    [goStep],
+    [goStep, step],
   );
 
   useEffect(() => {
@@ -1082,6 +1112,7 @@ function BreachStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof
         <div className="mt-4 grid gap-3 sm:grid-cols-3">
           <SelectField
             label="Method"
+            fix="method"
             value={dam.method}
             options={[
               ["froehlich", "Froehlich 2008"],
@@ -1158,6 +1189,40 @@ function FloodStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof 
     } else setAuto({ busy: false, note: null, error: r.reason });
   };
   const pointBtn = "inline-flex h-11 items-center rounded-sm border px-3 text-sm disabled:opacity-50";
+  // The terrain choice's DEM read at the dam (GET /api/dem/check): its extent goes on the map as an outline, with a
+  // warning when the drawn downstream area reaches past it (run setup 2026-12-01).
+  const demState = useDemSource();
+  const demPath = demState?.kind === "local" ? demState.path : null;
+  const at = damLocation(dam);
+  const crestFt = Number.isFinite(result.datum.crestNavdFt) ? result.datum.crestNavdFt : null;
+  const demCheck = useDemCheck(demPath, at?.lat, at?.lon, crestFt);
+  const demUnits = useRunStore((s) => s.demUnits);
+  const [dlOpen, setDlOpen] = useState(false);
+  const aoi = useMemo(() => aoiBox(dam), [dam]);
+  const pastDem = aoiPastDem(aoi, demCheck?.extent_lonlat);
+  const extents = useMemo(
+    () => (demCheck?.extent_lonlat ? [{ key: `dem-${demCheck.path}`, bbox: demCheck.extent_lonlat, label: "DEM extent" }] : []),
+    [demCheck],
+  );
+  const hint = demUnits === "auto" ? unitsHint(demCheck, crestFt) : null;
+  const demStatus = demPath ? (
+    <p className={`mt-1 text-xs ${demCheck && !demCheck.ok ? "text-red-700" : "text-muted"}`} data-testid="terrain-dem-check">
+      {!demCheck
+        ? "Reading the DEM at the dam…"
+        : !demCheck.ok
+          ? `DEM: ${demCheck.problem}`
+          : demCheck.units
+            ? `Ground at the dam ${demCheck.value_m?.toFixed(2)} m (the DEM says ${unitLabel(demCheck.units).toLowerCase()}).`
+            : hint
+              ? `The DEM carries no unit: ${hint.text}.`
+              : `Value at the dam ${demCheck.value} (${unitLabel(demUnits)}).`}{" "}
+      {hint?.units ? (
+        <button type="button" className="rounded-sm border border-line bg-paper px-1.5 text-ink" onClick={() => setDemUnits(hint.units!)}>
+          Use {unitLabel(hint.units)}
+        </button>
+      ) : null}
+    </p>
+  ) : null;
   return (
     <section ref={view} className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -1265,7 +1330,14 @@ function FloodStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof 
           </p>
         ) : null}
         {auto.note ? <p className="mt-2 text-sm text-muted">{auto.note}</p> : null}
-        <TerrainSource />
+        <TerrainSource onDownload={hasDesktopServer() ? () => setDlOpen(true) : undefined} status={demStatus} />
+        {pastDem ? (
+          <p className="mt-2 text-sm text-amber" role="alert" data-testid="aoi-past-dem">
+            The drawn downstream area extends past the DEM (dashed outline): the model stops at the DEM&apos;s edge. Download a
+            larger DEM or redraw the area.
+          </p>
+        ) : null}
+        {dlOpen ? <DemDownloadDialog dam={dam} onClose={() => setDlOpen(false)} /> : null}
         {auto.error ? <p className="mt-2 text-sm text-red-700">{auto.error}</p> : null}
         <div className="mt-3">
           {mounted ? (
@@ -1289,6 +1361,7 @@ function FloodStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof 
                 nd911Message={nd911.state === "ready" ? null : nd911.message}
                 outline={ol}
                 outlineMessage={outline.state === "ready" ? null : outline.message}
+                extents={extents}
               />
             </Suspense>
           ) : (
@@ -2029,6 +2102,8 @@ function ReportStep({ dam, result: deskResult }: { dam: DamRecord; result: Retur
   const bundles = nd ? { nidFetchedUtc: nd.nidSource.fetchedUtc, state: nd.state } : undefined;
   return (
     <section ref={view} className="space-y-4">
+      {/* Run setup (2026-12-01): the run panel leads the Export & Hand-off tab, so Run… and Check QGIS hand-off land on it. */}
+      <PluginPanel dam={dam} result={result} />
       <ReviewSummary dam={dam} result={result} where="report" />
       <ClassifyReceptorsPanel dam={dam} result={result} where="report" />
       <StructureReview dam={dam} result={result} />
@@ -2063,7 +2138,6 @@ function ReportStep({ dam, result: deskResult }: { dam: DamRecord; result: Retur
       <PaperReport dam={dam} result={result} source={label} runWarnings={ref?.warnings ?? []} bundles={bundles} />
       <ExportPanel dam={dam} result={result} desk={deskResult} />
       <ClassificationPanel dam={dam} level={result.screen.level} update={update} />
-      <PluginPanel dam={dam} result={result} />
       {dam.nidId ? <SourcesNote dam={dam} /> : null}
     </section>
   );
@@ -2107,32 +2181,15 @@ function HazardLead({ dam, result }: { dam: DamRecord; result: ReturnType<typeof
 }
 
 
+/**
+ * The run panel's job state (one job at a time, kept across dam switches and step changes). The fields the user sets
+ * are in run-store.ts: the work folder and DEM units for the whole desk, the rest per dam (run setup 2026-12-01).
+ */
 const handoff = {
-  depth: "",
-  velocity: "",
-  dv: "",
-  wse: "",
-  nonbreach: "",
-  arrival: "",
-  railLookup: "",
-  work: "",
-  dem: "",
-  /** The DEM's elevation units for the flood model (qgis_run.DEM_UNITS): "auto" reads the raster's unit tag. */
-  demUnits: "auto",
-  model: DEFAULT_FLOOD_MODEL,
-  /** The screening flood's engine: the screener's built-in engine unless Boann is chosen (flood-engines.ts). */
-  screenEngine: DEFAULT_SCREEN_ENGINE,
-  /** Boann's solver when the flood model is Boann (flood-engines.ts BOANN_SOLVERS). */
-  boannSolver: DEFAULT_BOANN_SOLVER,
-  /** The flood model's run settings as typed (blank = the Runner's default): most runs, longest duration (h). */
-  maxRuns: "",
-  durationMaxHr: "",
-  source: "data",
   log: "No DamIT plugin has been started.",
-  /** What the desk filled in itself (handoff-fill.ts) and for which dam: cleared on another dam unless edited. */
-  auto: {} as Partial<Record<FillField, string>>,
-  autoFor: "",
+  /** What the desk filled in itself (handoff-fill.ts) for this dam, as a one-line note. */
   autoNote: "",
+  autoFor: "",
   /** A screening that ended with a partial (time-limited) preliminary result: shown above the log. */
   warning: "",
   busy: false,
@@ -2145,42 +2202,22 @@ const handoff = {
   /** What this kind of job took on this computer before (desktop/damit_desktop/jobtimes.py), or null. */
   estimate: null as JobEstimate | null,
   /** The last finished job, for the banner at the top of the panel: null until one finishes. */
-  done: null as { label: string; ok: boolean; cancelled: boolean; partial: boolean; secs: number } | null,
+  done: null as {
+    label: string;
+    ok: boolean;
+    cancelled: boolean;
+    partial: boolean;
+    secs: number;
+    /** run_model's warnings (a datum the Runner assumes, a typed duration the CLI cannot take, …). */
+    warnings: string[];
+    /** A flood model stopped on a missing engine: the problem and the job that fixes it (qgis_run run_model). */
+    engineProblem: string;
+    fix: string;
+  } | null,
+  /** The Run chain (write folder → screening → flood model → classify) for one dam, while and after it runs. */
+  chain: null as { damId: string; steps: ChainStep[]; running: boolean } | null,
 };
 let handoffTimer = 0;
-
-/** The work folder, DEM and DEM units the user typed or chose, kept in this browser so a desk restart does not
- * lose them (install test 2026-11-30: the flood model then said "No DEM"). Only what the user entered is saved, never
- * what the desk filled in itself. */
-const HANDOFF_PATHS_KEY = "damit-desk-handoff-paths";
-const DEM_UNIT_WORDS = ["auto", "meters", "feet", "us_feet"] as const;
-
-function restoreHandoffPaths(): void {
-  try {
-    const raw = window.localStorage.getItem(HANDOFF_PATHS_KEY);
-    const saved: unknown = raw ? JSON.parse(raw) : null;
-    if (!saved || typeof saved !== "object") return;
-    const v = saved as Record<string, unknown>;
-    if (typeof v.work === "string") handoff.work = v.work;
-    if (typeof v.dem === "string") handoff.dem = v.dem;
-    if (typeof v.demUnits === "string" && (DEM_UNIT_WORDS as readonly string[]).includes(v.demUnits)) handoff.demUnits = v.demUnits;
-  } catch {
-    /* no storage here (private window, blocked site data): the fields start blank */
-  }
-}
-
-function saveHandoffPaths(): void {
-  // Only what the user entered: a DEM the desk filled in itself for this dam (handoff.auto) and left as it was is
-  // not kept. After a reload it would come back as if typed and stay for the next dam, whose terrain it isn't.
-  const dem = handoff.dem && handoff.dem === handoff.auto.dem ? "" : handoff.dem;
-  try {
-    window.localStorage.setItem(HANDOFF_PATHS_KEY, JSON.stringify({ work: handoff.work, dem, demUnits: handoff.demUnits }));
-  } catch {
-    /* storage full or blocked: the values last for this window only */
-  }
-}
-
-restoreHandoffPaths();
 
 type JobPath =
   | "/api/screen"
@@ -2192,7 +2229,10 @@ type JobPath =
   | "/api/data"
   | "/api/pmp"
   | "/api/finder"
-  | "/api/review";
+  | "/api/review"
+  | `/api/engines/${EngineJob}`;
+
+type JobEnd = { ok: boolean; cancelled: boolean; partial: boolean; found: Record<string, unknown> | null };
 
 /** The algorithm ids the desktop server will call (GET /api/handoff): DamIT defaults or the user's overrides. */
 type HandoffInfo = {
@@ -2211,11 +2251,50 @@ const handoffInfos: Partial<Record<DeskProfile, HandoffInfo>> = {};
 /** Shown until the desktop server answers (or in a page with no server): the compiled-in DamIT defaults. */
 const DEFAULT_ALGS: Record<DeskProfile, Record<string, string>> = { us: { ...DEFAULT_ALGORITHMS }, nd: { ...ND_ALGORITHMS } };
 
+const PROFILE_TAG: Record<DeskProfile, string> = { nd: "ND · DWR DamSafety plugins", us: "US · DamIT plugins" };
+
+/**
+ * Run (run setup, field test 2026-12-01): at the top of the Export & Hand-off tab. The readiness checklist (QGIS &
+ * profile, Engines, Dam, Terrain, Model, Output: green / amber / red, each with its Fix), the Model panel, one Run that
+ * writes the folder, screens, runs the flood model and classifies in turn, and the single steps and the other plugin
+ * tools folded under it.
+ */
 function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeof analyze> }) {
   const [, bump] = useState(0);
   const profile = useProfile((s) => s.profile);
   const handoffInfo = handoffInfos[profile] ?? null;
   const update = useDesk((st) => st.update);
+  const setStep = useDesk((st) => st.setStep);
+  const work = useRunStore((s) => s.work);
+  const demUnits = useRunStore((s) => s.demUnits);
+  const legacyDem = useRunStore((s) => s.legacyDem);
+  const from = useRunStore((s) => s.from);
+  const saved = useRunStore((s) => s.fields[dam.id]);
+  const f = saved ?? DEFAULT_RUN_FIELDS;
+  const set = useCallback((patch: Partial<RunFields>) => setRunFields(dam.id, patch), [dam.id]);
+  const check = useJobStatus((s) => s.check);
+  const [server, setServer] = useState(false);
+  useEffect(() => setServer(hasDesktopServer()), []);
+  const [enginesTick, setEnginesTick] = useState(0);
+  const [demTick, setDemTick] = useState(0);
+  const [workTick, setWorkTick] = useState(0);
+  const engines = useEngines(profile, enginesTick);
+  const demState = useDemSource();
+  const terrain: TerrainChoice = !demState || demState.kind === "unavailable" ? { kind: "unavailable" } : demState.kind === "local" ? { kind: "local", path: demState.path } : { kind: "3dep" };
+  const crestFt = Number.isFinite(result.datum.crestNavdFt) ? result.datum.crestNavdFt : Number.isFinite(dam.crestFt) ? dam.crestFt : null;
+  const at = damLocation(dam);
+  const demCheck = useDemCheck(terrain.kind === "local" ? terrain.path : null, at?.lat, at?.lon, crestFt, demTick);
+  const workCheck = useWorkCheck(work, workTick);
+  const windows = useWindows();
+  const [dlOpen, setDlOpen] = useState(false);
+  // Install / Locate: the path box (Locate…), the ANUGA confirm with its size, the suite package folder a job asked for.
+  const [engineUi, setEngineUi] = useState<{ locate: EngineJob | null; path: string; confirmAnuga: boolean; needsPackage: EngineJob | null; pkg: string }>({
+    locate: null,
+    path: "",
+    confirmAnuga: false,
+    needsPackage: null,
+    pkg: "",
+  });
   useEffect(() => {
     const id = window.setInterval(() => {
       if (handoff.busy) bump((n) => n + 1);
@@ -2240,29 +2319,26 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
       live = false;
     };
   }, [profile]);
-  // Auto-fill (Absaraka desk test 2026-11-21): the DEM chosen in the desk, the imported run's rasters (found by name on
-  // this computer by the desk server) and a rail lookup CSV go into the blank fields; typed values are never replaced.
+  // Auto-fill (Absaraka desk test 2026-11-21): the imported run's rasters (found by name on this computer by the desk
+  // server) and a rail lookup CSV go into this dam's blank fields; typed values are never replaced. The DEM is the
+  // desk's terrain choice now, so it is not filled here.
   const runFiles = dam.resultsOfRecord?.files ?? [];
   const runKeyText = runFiles.join("|");
   const runLabel = dam.resultsOfRecord?.label ? `the imported ${dam.resultsOfRecord.label} run` : "the imported run";
   const autofill = useCallback(async () => {
     if (!hasDesktopServer() || handoff.busy) return;
-    if (handoff.autoFor !== dam.id) {
-      // Another dam: drop what was filled for the last one (unless it was edited since).
-      for (const [k, v] of Object.entries(handoff.auto) as [FillField, string][]) if (handoff[k] === v) handoff[k] = "";
-      handoff.auto = {};
-      handoff.autoNote = "";
-    }
+    if (handoff.autoFor !== dam.id) handoff.autoNote = "";
     handoff.autoFor = dam.id;
-    const names = runFiles.map((f) => f.split(/[\\/]/).pop() ?? f).join(",");
+    const names = runFiles.map((x) => x.split(/[\\/]/).pop() ?? x).join(",");
     try {
       const r = await fetch(`/api/handoff/autofill?names=${encodeURIComponent(names)}`, { headers: crestApiHeaders() });
       if (!r.ok) return;
       const auto = (await r.json()) as Autofill;
       if (handoff.autoFor !== dam.id) return;
-      const plan = fillPlan(handoff, runFiles, auto, runLabel);
-      Object.assign(handoff, plan.set);
-      handoff.auto = { ...handoff.auto, ...plan.set };
+      const plan = fillPlan({ ...runFields(dam.id), dem: "terrain choice" }, runFiles, auto, runLabel);
+      const { dem: _dem, ...fill } = plan.set;
+      void _dem;
+      if (Object.keys(fill).length) setRunFields(dam.id, fill);
       const missing = plan.unresolved.length
         ? ` Not found on this computer: ${plan.unresolved.join(", ")} (put the run folder under the work folder or DAMIT_DEM_ROOTS, or use Choose…).`
         : "";
@@ -2304,167 +2380,208 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
     return out;
   }, [dam, result.breach.series, strip.strip, plss]);
 
+  /** Start one job and resolve when it ends (the Run chain awaits each step). */
   const start = useCallback(
-    async (path: JobPath) => {
-      // Structure Review's Save and re-run: the decisions the review screen left for this dam (structure-review.ts).
-      const review = path === "/api/review" ? takePendingReview(dam.id) : null;
-      if (path === "/api/review" && !review) return;
-      // Save and re-run classifies again, with the same rasters and receptors as Classify.
-      const classifying = path === "/api/classify" || path === "/api/review";
-      if (handoffTimer) window.clearInterval(handoffTimer);
-      handoff.busy = true;
-      handoff.log = "Starting…\n";
-      handoff.warning = "";
-      handoff.label = JOB_LABEL[path] ?? path;
-      handoff.startedAt = Date.now();
-      handoff.progress = null;
-      handoff.estimate = null;
-      handoff.done = null;
-      jobStarted(path);
-      bump((n) => n + 1);
-      // Classify: the downstream receptors (and drawn area) go to damit:classify, so the chosen preset or custom
-      // methods judge them. The keys tie the result to this choice and these receptors.
-      const receptors = classifying ? classifyReceptors(dam, result) : undefined;
-      // The screening's outcome is kept with the dam it ran for (rail, status bar and Screen step).
-      const screenFor = path === "/api/screen" ? dam.id : null;
-      const ran = receptors
-        ? { damId: dam.id, choiceKey: choiceKey(damChoice(dam)), receptorKey: receptorKey(receptors), choiceText: choiceText(damChoice(dam)) }
-        : null;
-      let response: Response;
-      try {
-        response = await fetch(path, {
-          method: "POST",
-          headers: crestApiHeaders(true),
-          body: JSON.stringify({
-            // The desk profile: "nd" hands off to the DWR DamSafety plugins (desktop/damit_desktop/profile.py).
-            profile,
-            // Piping when no failure mode was chosen; the server fills piping as well (handoff.resolved_failure_mode).
-            dam: handoffDam(dam),
-            // With what this record used of the shared defaults, for the dam.json the hand-off writes.
-            analysis: { ...result, assumptions: assumptions(dam, sharedNow(), CREST_VERSION, result.breach.startPool) },
-            work: handoff.work,
-            dem: handoff.dem,
-            demUnits: handoff.demUnits,
-            depth: classifying ? handoff.depth : undefined,
-            velocity: classifying ? handoff.velocity : undefined,
-            dv: classifying ? handoff.dv : undefined,
-            wse: classifying ? handoff.wse : undefined,
-            nonbreach: classifying ? handoff.nonbreach : undefined,
-            arrival: classifying ? handoff.arrival : undefined,
-            railLookup: classifying ? handoff.railLookup : undefined,
-            receptors,
-            review: review ?? undefined,
-            model: handoff.model,
-            screenEngine: path === "/api/screen" ? screenEngineValue(handoff.screenEngine) : undefined,
-            boannSolver: path === "/api/model" && handoff.model === "boann" ? boannSolverValue(handoff.boannSolver) : undefined,
-            run: path === "/api/model" ? { maxRuns: runSetting(handoff.maxRuns), durationMaxHr: runSetting(handoff.durationMaxHr) } : undefined,
-            source: handoff.source,
-            files: path === "/api/layers" || path === "/api/check" ? undefined : files,
-          }),
-        });
-      } catch {
-        // fetch itself rejected: nothing is listening on this origin, so there is no desktop server running.
-        handoff.busy = false;
-        handoff.log =
-          "This page has no DamIT Desk server, so QGIS was not started. Start the desk with bin/damit-desk (or bin\\damit-desk.cmd) and open the address it prints.";
-        jobNoServer();
-        bump((n) => n + 1);
-        return;
-      }
-      try {
-        if (!response.ok) throw new Error(`The DamIT Desk server rejected the job (HTTP ${response.status}).`);
-        const job = (await response.json()) as { id?: string };
-        if (!job.id) throw new Error("The DamIT Desk server did not return a job id.");
-        handoff.job = job.id;
-        handoffTimer = window.setInterval(async () => {
+    (path: JobPath, extra?: Record<string, unknown>): Promise<JobEnd> =>
+      new Promise<JobEnd>((resolve) => {
+        void (async () => {
+          // Structure Review's Save and re-run: the decisions the review screen left for this dam (structure-review.ts).
+          const review = path === "/api/review" ? takePendingReview(dam.id) : null;
+          if (path === "/api/review" && !review) return resolve({ ok: false, cancelled: false, partial: false, found: null });
+          // Save and re-run classifies again, with the same rasters and receptors as Classify.
+          const classifying = path === "/api/classify" || path === "/api/review";
+          const fields = runFields(dam.id);
+          const runStore = useRunStore.getState();
+          if (handoffTimer) window.clearInterval(handoffTimer);
+          handoff.busy = true;
+          handoff.log = "Starting…\n";
+          handoff.warning = "";
+          handoff.label = JOB_LABEL[path] ?? path;
+          handoff.startedAt = Date.now();
+          handoff.progress = null;
+          handoff.estimate = null;
+          handoff.done = null;
+          jobStarted(path);
+          bump((n) => n + 1);
+          // Classify: the downstream receptors (and drawn area) go to damit:classify, so the chosen preset or custom
+          // methods judge them. The keys tie the result to this choice and these receptors.
+          const receptors = classifying ? classifyReceptors(dam, result) : undefined;
+          // The screening's outcome is kept with the dam it ran for (rail, status bar and Screen step).
+          const screenFor = path === "/api/screen" ? dam.id : null;
+          const ran = receptors
+            ? { damId: dam.id, choiceKey: choiceKey(damChoice(dam)), receptorKey: receptorKey(receptors), choiceText: choiceText(damChoice(dam)) }
+            : null;
+          const dem = currentDemSource();
+          const finish = (end: JobEnd) => resolve(end);
+          let response: Response;
           try {
-            const found = await (await fetch(`/api/job?id=${job.id}`, { headers: crestApiHeaders() })).json();
-            handoff.log = String(found.log || "");
-            handoff.progress = parseJobProgress(found.progress);
-            handoff.estimate = parseJobEstimate(found.estimate);
-            if (found.done && found.partial && typeof found.warning === "string") handoff.warning = found.warning;
-            if (found.done && screenFor && useDesk.getState().activeId === screenFor) update({ screeningResult: screeningOutcome(found) });
-            // A save that wrote nothing leaves no outcome, so the review screen says the save did not finish.
-            if (found.done && review && !found.review) useReviewOutcome.getState().set(null);
-            if (found.done && review && found.review) {
-              const outcome = parseOutcome(found.review);
-              if (outcome && (outcome.written || outcome.cleared)) clearReviewDrafts(review.gpkg);
-              if (outcome) useReviewOutcome.getState().set({ ...outcome, damId: dam.id });
-            }
-            if (found.done && ran && found.ok && found.classification?.suggestedClass && useDesk.getState().activeId === ran.damId) {
-              const c = found.classification as Record<string, unknown>;
-              const str = (v: unknown) => (typeof v === "string" && v ? v : null);
-              update({
-                hazardResult: {
-                  suggestedClass: String(c.suggestedClass),
-                  ordinal: c.ordinal == null ? null : String(c.ordinal),
-                  genericLabel: str(c.genericLabel),
-                  report: str(c.report),
-                  gpkg: str(c.gpkg),
-                  ranPreset: str(c.ranPreset),
-                  ranPresetLabel: str(c.ranPresetLabel),
-                  ranMode: str(c.ranMode),
-                  driving: parseDriving(c.driving),
-                  hits: parseHits(c.hits),
-                  hitsTotal: typeof c.hitsTotal === "number" ? c.hitsTotal : undefined,
-                  warnings: typeof c.warnings === "number" ? c.warnings : 0,
-                  layers: (c.layers as Record<string, number>) ?? {},
-                  impacted: (c.impacted as Record<string, number>) ?? {},
-                  wetStructures: typeof c.wetStructures === "number" ? c.wetStructures : null,
-                  skipped: typeof c.skipped === "number" ? c.skipped : 0,
-                  complete: typeof c.complete === "boolean" ? c.complete : null,
-                  notChecked: (c.notChecked as Record<string, string>) ?? {},
-                  layerSources: (c.layerSources as Record<string, string>) ?? {},
-                  railTrainsLookup: str(c.railTrainsLookup),
-                  ruling: parseRuling(c.ruling),
-                  source: str(c.source),
-                  depthRaster: str(c.depthRaster),
-                  tm11Class: str(c.tm11Class),
-                  classifiedAt: new Date().toISOString(),
-                  choiceKey: ran.choiceKey,
-                  receptorKey: ran.receptorKey,
-                  choiceText: ran.choiceText,
-                },
-              });
-            }
-            if (found.done) {
-              window.clearInterval(handoffTimer);
-              handoffTimer = 0;
-              handoff.busy = false;
-              handoff.job = "";
-              handoff.done = {
-                label: handoff.label || (JOB_LABEL[path] ?? path),
-                ok: Boolean(found.ok),
-                cancelled: Boolean(found.cancelled),
-                partial: Boolean(found.partial),
-                secs: Math.round((Date.now() - handoff.startedAt) / 1000),
-              };
-              jobFinished(path, found);
-              bump((n) => n + 1);
-            }
+            response = await fetch(path, {
+              method: "POST",
+              headers: crestApiHeaders(true),
+              body: JSON.stringify({
+                // The desk profile: "nd" hands off to the DWR DamSafety plugins (desktop/damit_desktop/profile.py).
+                profile,
+                // Piping when no failure mode was chosen; the server fills piping as well (handoff.resolved_failure_mode).
+                dam: handoffDam(dam),
+                // With what this record used of the shared defaults, for the dam.json the hand-off writes.
+                analysis: { ...result, assumptions: assumptions(dam, sharedNow(), CREST_VERSION, result.breach.startPool) },
+                work: runStore.work,
+                // The one terrain choice (Flood step): its local DEM, else blank (the server's own fallbacks).
+                dem: dem?.kind === "local" ? dem.path : "",
+                demUnits: runStore.demUnits,
+                depth: classifying ? fields.depth : undefined,
+                velocity: classifying ? fields.velocity : undefined,
+                dv: classifying ? fields.dv : undefined,
+                wse: classifying ? fields.wse : undefined,
+                nonbreach: classifying ? fields.nonbreach : undefined,
+                arrival: classifying ? fields.arrival : undefined,
+                railLookup: classifying ? fields.railLookup : undefined,
+                receptors,
+                review: review ?? undefined,
+                model: fields.model,
+                screenEngine: path === "/api/screen" ? screenEngineValue(fields.screenEngine) : undefined,
+                boannSolver: path === "/api/model" && fields.model === "boann" ? boannSolverValue(fields.boannSolver) : undefined,
+                run: path === "/api/model" ? { maxRuns: runSetting(fields.maxRuns), durationMaxHr: runSetting(fields.durationMaxHr) } : undefined,
+                source: fields.source,
+                files: path === "/api/layers" || path === "/api/check" || path.startsWith("/api/engines/") ? undefined : files,
+                ...extra,
+              }),
+            });
           } catch {
-            window.clearInterval(handoffTimer);
-            handoffTimer = 0;
+            // fetch itself rejected: nothing is listening on this origin, so there is no desktop server running.
             handoff.busy = false;
-            handoff.job = "";
-            handoff.log = `${handoff.log}\n\nThe desk lost contact with the running job, so its log stops here. The model may still be running in QGIS — check the terminal window. Start the job again if it has stopped.`;
-            handoff.done = { label: handoff.label || (JOB_LABEL[path] ?? path), ok: false, cancelled: false, partial: false, secs: Math.round((Date.now() - handoff.startedAt) / 1000) };
-            jobFinished(path, null);
+            handoff.log =
+              "This page has no DamIT Desk server, so QGIS was not started. Start the desk with bin/damit-desk (or bin\\damit-desk.cmd) and open the address it prints.";
+            jobNoServer();
             bump((n) => n + 1);
+            return finish({ ok: false, cancelled: false, partial: false, found: null });
           }
-        }, 1000);
-      } catch (e) {
-        // A response came back, so a server is there — surface its real error, not the generic "no server" text.
-        handoff.busy = false;
-        handoff.log = `The DamIT Desk server returned an error: ${(e as Error).message}`;
-        jobFinished(path, { ok: false });
-        bump((n) => n + 1);
-      }
-    },
+          try {
+            if (!response.ok) throw new Error(`The DamIT Desk server rejected the job (HTTP ${response.status}).`);
+            const job = (await response.json()) as { id?: string };
+            if (!job.id) throw new Error("The DamIT Desk server did not return a job id.");
+            handoff.job = job.id;
+            handoffTimer = window.setInterval(async () => {
+              try {
+                const found = await (await fetch(`/api/job?id=${job.id}`, { headers: crestApiHeaders() })).json();
+                handoff.log = String(found.log || "");
+                handoff.progress = parseJobProgress(found.progress);
+                handoff.estimate = parseJobEstimate(found.estimate);
+                if (found.done && found.partial && typeof found.warning === "string") handoff.warning = found.warning;
+                if (found.done && screenFor && useDesk.getState().activeId === screenFor) update({ screeningResult: screeningOutcome(found) });
+                // A save that wrote nothing leaves no outcome, so the review screen says the save did not finish.
+                if (found.done && review && !found.review) useReviewOutcome.getState().set(null);
+                if (found.done && review && found.review) {
+                  const outcome = parseOutcome(found.review);
+                  if (outcome && (outcome.written || outcome.cleared)) clearReviewDrafts(review.gpkg);
+                  if (outcome) useReviewOutcome.getState().set({ ...outcome, damId: dam.id });
+                }
+                if (found.done && ran && found.ok && found.classification?.suggestedClass && useDesk.getState().activeId === ran.damId) {
+                  const c = found.classification as Record<string, unknown>;
+                  const str = (v: unknown) => (typeof v === "string" && v ? v : null);
+                  update({
+                    hazardResult: {
+                      suggestedClass: String(c.suggestedClass),
+                      ordinal: c.ordinal == null ? null : String(c.ordinal),
+                      genericLabel: str(c.genericLabel),
+                      report: str(c.report),
+                      gpkg: str(c.gpkg),
+                      ranPreset: str(c.ranPreset),
+                      ranPresetLabel: str(c.ranPresetLabel),
+                      ranMode: str(c.ranMode),
+                      driving: parseDriving(c.driving),
+                      hits: parseHits(c.hits),
+                      hitsTotal: typeof c.hitsTotal === "number" ? c.hitsTotal : undefined,
+                      warnings: typeof c.warnings === "number" ? c.warnings : 0,
+                      layers: (c.layers as Record<string, number>) ?? {},
+                      impacted: (c.impacted as Record<string, number>) ?? {},
+                      wetStructures: typeof c.wetStructures === "number" ? c.wetStructures : null,
+                      skipped: typeof c.skipped === "number" ? c.skipped : 0,
+                      complete: typeof c.complete === "boolean" ? c.complete : null,
+                      notChecked: (c.notChecked as Record<string, string>) ?? {},
+                      layerSources: (c.layerSources as Record<string, string>) ?? {},
+                      railTrainsLookup: str(c.railTrainsLookup),
+                      ruling: parseRuling(c.ruling),
+                      source: str(c.source),
+                      depthRaster: str(c.depthRaster),
+                      tm11Class: str(c.tm11Class),
+                      classifiedAt: new Date().toISOString(),
+                      choiceKey: ran.choiceKey,
+                      receptorKey: ran.receptorKey,
+                      choiceText: ran.choiceText,
+                    },
+                  });
+                }
+                if (found.done) {
+                  window.clearInterval(handoffTimer);
+                  handoffTimer = 0;
+                  handoff.busy = false;
+                  handoff.job = "";
+                  handoff.done = {
+                    label: handoff.label || (JOB_LABEL[path] ?? path),
+                    ok: Boolean(found.ok),
+                    cancelled: Boolean(found.cancelled),
+                    partial: Boolean(found.partial),
+                    secs: Math.round((Date.now() - handoff.startedAt) / 1000),
+                    warnings: Array.isArray(found.warnings) ? found.warnings.map(String) : [],
+                    engineProblem: typeof found.engineProblem === "string" ? found.engineProblem : "",
+                    fix: typeof found.fix === "string" ? found.fix : "",
+                  };
+                  jobFinished(path, found);
+                  // Engines changed (an Install / Locate, or Check QGIS hand-off tested them again): ask again.
+                  if (path === "/api/check" || path.startsWith("/api/engines/")) setEnginesTick((n) => n + 1);
+                  if (found.needs === "package" && path.startsWith("/api/engines/install_"))
+                    setEngineUi((u) => ({ ...u, needsPackage: path.slice("/api/engines/".length) as EngineJob }));
+                  if (path === "/api/folder" || path === "/api/screen") setWorkTick((n) => n + 1);
+                  bump((n) => n + 1);
+                  finish({ ok: Boolean(found.ok), cancelled: Boolean(found.cancelled), partial: Boolean(found.partial), found });
+                }
+              } catch {
+                window.clearInterval(handoffTimer);
+                handoffTimer = 0;
+                handoff.busy = false;
+                handoff.job = "";
+                handoff.log = `${handoff.log}\n\nThe desk lost contact with the running job, so its log stops here. The model may still be running in QGIS — check the terminal window. Start the job again if it has stopped.`;
+                handoff.done = { label: handoff.label || (JOB_LABEL[path] ?? path), ok: false, cancelled: false, partial: false, secs: Math.round((Date.now() - handoff.startedAt) / 1000), warnings: [], engineProblem: "", fix: "" };
+                jobFinished(path, null);
+                bump((n) => n + 1);
+                finish({ ok: false, cancelled: false, partial: false, found: null });
+              }
+            }, 1000);
+          } catch (e) {
+            // A response came back, so a server is there — surface its real error, not the generic "no server" text.
+            handoff.busy = false;
+            handoff.log = `The DamIT Desk server returned an error: ${(e as Error).message}`;
+            jobFinished(path, { ok: false });
+            bump((n) => n + 1);
+            finish({ ok: false, cancelled: false, partial: false, found: null });
+          }
+        })();
+      }),
     [dam, result, files, update, profile],
   );
   // The command palette's "Check QGIS hand-off" and "Write the dam folder" start here, with this panel's fields.
   useEffect(() => setJobStarter((p) => (handoff.busy ? undefined : void start(p as JobPath))), [start]);
+
+  /** Run: write the dam folder → screening → flood model → classify, one job after another; a step that fails stops it. */
+  const runAll = useCallback(async () => {
+    if (handoff.busy) return;
+    handoff.chain = { damId: dam.id, steps: newChain(), running: true };
+    bump((n) => n + 1);
+    for (let i = 0; i < handoff.chain.steps.length; i++) {
+      const chain = handoff.chain;
+      chain.steps = chain.steps.map((s, j) => (j === i ? { ...s, status: "running" } : s));
+      bump((n) => n + 1);
+      const t0 = Date.now();
+      const end = await start(chain.steps[i].path);
+      const after = chainAfter(chain.steps, i, end, handoff.log, Math.round((Date.now() - t0) / 1000));
+      chain.steps = after.steps;
+      bump((n) => n + 1);
+      if (!after.next) break;
+    }
+    if (handoff.chain) handoff.chain.running = false;
+    bump((n) => n + 1);
+  }, [dam.id, start]);
 
   const cancel = useCallback(async () => {
     if (!handoff.job) return;
@@ -2478,47 +2595,450 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
     }
   }, []);
 
+  const route = floodRoute({ profile, model: f.model, pointX: dam.lisflood?.pointX, pointY: dam.lisflood?.pointY });
+  const modelState: ModelState = {
+    model: f.model,
+    solver: f.boannSolver,
+    purpose: f.purpose,
+    units: demUnits,
+    cellM: dam.lisflood?.cellSizeM,
+    maxRuns: runSetting(f.maxRuns),
+    maxHr: runSetting(f.durationMaxHr),
+    route,
+  };
+  const aoi = useMemo(() => aoiBox(dam), [dam]);
+  const rows: ReadyRow[] = [
+    qgisRow({ server, check, profile }),
+    enginesRow({ engines, model: f.model, profile, server }),
+    damRow(dam),
+    terrainRow({ terrain, check: demCheck, units: demUnits, crestFt, aoi }),
+    modelRow({ state: modelState, dam, engines, demCheck, terrain, crestFt }),
+    outputRow({ work: workCheck, typed: work, windows, server }),
+  ];
+  const blockedBy = runDisabledReason(rows);
+  const floodProblem = modelOptionProblem({ value: f.model, engines, method: dam.method });
+  const note = migrationNote(f);
+  const chain = handoff.chain?.damId === dam.id ? handoff.chain : null;
+  const fromStep = from && from !== "report" ? STEPS.find((s) => s.id === from) : null;
+
+  const engineJob = (job: EngineJob) => {
+    if (job === "install_anuga") return setEngineUi((u) => ({ ...u, confirmAnuga: true, locate: null }));
+    if (job === "locate_lisflood" || job === "locate_anuga") return setEngineUi((u) => ({ ...u, locate: job, path: "", confirmAnuga: false }));
+    void start(`/api/engines/${job}`, engineUi.pkg ? { package: engineUi.pkg } : undefined);
+  };
+  const onFix = (fix: Fix) => {
+    const a = fix.action;
+    switch (a.kind) {
+      case "check":
+        return void start("/api/check");
+      case "engine":
+        return engineJob(a.job);
+      case "focus":
+        setStep(a.step);
+        return focusFix(a.target);
+      case "units":
+        return setDemUnits(a.units);
+      case "download-dem":
+        return setDlOpen(true);
+      case "change-terrain":
+        useRunStore.setState({ from: "report" });
+        setStep("flood");
+        return focusFix('[data-testid="terrain-source"]');
+      case "model":
+        return set({ model: a.model, migratedFrom: undefined });
+      case "purpose":
+        return set({ purpose: a.purpose });
+      case "work":
+        return focusFix('[data-testid="handoff-work"]');
+    }
+  };
+  const doneFix = fixButton(handoff.done?.fix);
+
   const field = "mt-1 h-10 w-full rounded-sm border border-line bg-paper px-3 text-sm";
   const btn =
     "inline-flex h-10 items-center rounded-sm border border-water bg-water px-3 text-sm text-card disabled:cursor-not-allowed disabled:opacity-50";
+  const btn2 = "inline-flex h-10 items-center rounded-sm border border-water bg-paper px-3 text-sm text-water disabled:cursor-not-allowed disabled:opacity-50";
+  const pathField = (label: string, key: "depth" | "velocity" | "dv" | "wse" | "nonbreach" | "arrival" | "railLookup", placeholder: string, mode: "dem" | "csv" = "dem") => (
+    <label className="text-xs text-muted">
+      {label} <ChooseFile what={`the ${label.toLowerCase()}`} mode={mode} onPick={(p) => set({ [key]: p })} />
+      <input className={field} value={f[key]} placeholder={placeholder} onChange={(e) => set({ [key]: e.target.value })} />
+    </label>
+  );
   return (
-    <div className="scroll-mt-4 rounded-md border border-line bg-card p-4" id="handoff-panel" data-testid="handoff-panel">
-      <h3 className="text-lg">Run the DamIT plugins in QGIS</h3>
+    <div className="scroll-mt-4 rounded-md border-2 border-water bg-card p-4" id="handoff-panel" data-testid="handoff-panel">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <p className="text-xs tracking-widest text-muted uppercase">Run the DamIT plugins in QGIS</p>
+          <h3 className="text-lg" data-testid="run-dam">
+            Run — {dam.name}
+            {dam.nid ? <span className="text-muted"> ({dam.nid})</span> : null}{" "}
+            <span className="ml-1 rounded-full border border-line bg-sand px-2 py-0.5 align-middle text-xs font-normal" data-testid="run-profile">
+              {PROFILE_TAG[profile]}
+            </span>
+          </h3>
+        </div>
+        {fromStep ? (
+          <button type="button" className="text-sm text-water underline" onClick={() => (useRunStore.setState({ from: null }), setStep(fromStep.id as StepId))}>
+            Back to {fromStep.label}
+          </button>
+        ) : null}
+      </div>
       <p className="mt-1 text-sm text-muted">
-        This writes the dam folder, runs the flood model, then classifies the dam. The buttons below do each part. Start
-        with <b>Check QGIS hand-off</b> to confirm the plugins are found, then <b>Write folder and run screening</b> and{" "}
-        <b>Run the flood model</b>, and finally <b>Classify</b>. The result is a suggested class, not an official one.
-      </p>
-      <details className="mt-1 text-sm text-muted" data-testid="handoff-intro-more">
-        <summary className="cursor-pointer">How each step works…</summary>
-        <p className="mt-1">
-          Get layers downloads a DEM and streams for this area (USGS, United States), or uses the DamIT data folder.
-          Screening runs {algs.preflight} and starts {algs.runchain} only if the preflight is READY. Classify hands the
-          folder, the jurisdiction choice, the model run&apos;s depth raster and the downstream receptors to {algs.classify}:
-          the real structures, roads and rail lines for the depth raster&apos;s area (the DamIT data folder, else USACE NSI,
-          FHWA HPMS and the national rail network online) plus the receptors you mapped. A layer it cannot check makes the
-          class a lower bound. The flood model runs {algs.rundam} for this dam only. A missing algorithm, a missing DEM or
-          depth raster, or a preflight FAIL stops there. Check QGIS hand-off tests the link to the plugins without running
-          a dam. The log shows the plugin&apos;s output as it runs. Cancel stops QGIS and what it started.
-        </p>
-      </details>
-      <p className="mt-1 text-xs text-muted" data-testid="handoff-algorithms">
-        Algorithms: {Object.entries(algs)
-          .filter(([, id]) => id)
-          .map(([role, id]) => `${role} ${id}`)
-          .join(" · ")}
-        {handoffInfo
-          ? ""
-          : profile === "nd"
-            ? " (North Dakota profile: the DWR DamSafety plugins; set DAMIT_ND_ALG_* or the nd section of damit-handoff.json to point at other ids)"
-            : " (DamIT defaults; set DAMIT_ALG_* or damit-handoff.json to point at other ids)"}
-        {handoffInfo?.problems?.length ? ` — ${handoffInfo.problems.join("; ")}` : ""}
+        Run writes the dam folder, runs the screening and the flood model, then classifies the dam with {algs.classify}. The
+        result is a suggested class, not an official one. Each row below must not be red.
       </p>
       {serverNotices(handoffInfo?.notices).map((n) => (
         <p key={n} className="mt-1 text-xs text-ink [overflow-wrap:anywhere]" role="status" data-testid="storage-notice">
           Settings: {n}
         </p>
       ))}
+      <ReadinessList rows={rows} onFix={onFix} busy={handoff.busy} />
+      {engineUi.confirmAnuga ? (
+        <div className="mt-2 rounded-sm border border-amber bg-amber/10 p-2 text-sm" role="alertdialog" data-testid="anuga-confirm">
+          <p>{ANUGA_INSTALL_NOTE}</p>
+          <div className="mt-2 flex gap-2">
+            <button
+              type="button"
+              className={btn}
+              disabled={handoff.busy}
+              onClick={() => (setEngineUi((u) => ({ ...u, confirmAnuga: false })), void start("/api/engines/install_anuga", engineUi.pkg ? { package: engineUi.pkg } : undefined))}
+            >
+              Install ANUGA
+            </button>
+            <button type="button" className={btn2} onClick={() => setEngineUi((u) => ({ ...u, confirmAnuga: false }))}>
+              Not now
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {engineUi.locate ? (
+        <div className="mt-2 rounded-sm border border-line p-2 text-sm" data-testid="engine-locate">
+          <label className="text-xs text-muted">
+            {engineUi.locate === "locate_lisflood" ? "LISFLOOD-FP program (lisflood.exe)" : "ANUGA's Python (python.exe in the ndanuga environment)"}{" "}
+            <ChooseFile what="the program" mode="dem" onPick={(p) => setEngineUi((u) => ({ ...u, path: p }))} />
+            <input className={field} value={engineUi.path} placeholder="full path" onChange={(e) => setEngineUi((u) => ({ ...u, path: e.target.value }))} />
+          </label>
+          <div className="mt-2 flex gap-2">
+            <button
+              type="button"
+              className={btn}
+              disabled={handoff.busy || !engineUi.path.trim()}
+              onClick={() => {
+                const job = engineUi.locate!;
+                setEngineUi((u) => ({ ...u, locate: null }));
+                void start(`/api/engines/${job}`, { path: engineUi.path.trim() });
+              }}
+            >
+              Locate
+            </button>
+            <button type="button" className={btn2} onClick={() => setEngineUi((u) => ({ ...u, locate: null }))}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {engineUi.needsPackage ? (
+        <div className="mt-2 rounded-sm border border-amber p-2 text-sm" data-testid="engine-package">
+          <label className="text-xs text-muted">
+            The install needs the suite package folder (the folder the suite installer was run from)
+            <ChooseFile what="the suite package folder" mode="dem" onPick={(p) => setEngineUi((u) => ({ ...u, pkg: p }))} />
+            <input className={field} value={engineUi.pkg} placeholder="e.g. C:\ds\p" onChange={(e) => setEngineUi((u) => ({ ...u, pkg: e.target.value }))} />
+          </label>
+          <div className="mt-2 flex gap-2">
+            <button
+              type="button"
+              className={btn}
+              disabled={handoff.busy || !engineUi.pkg.trim()}
+              onClick={() => {
+                const job = engineUi.needsPackage!;
+                setEngineUi((u) => ({ ...u, needsPackage: null }));
+                void start(`/api/engines/${job}`, { package: engineUi.pkg.trim() });
+              }}
+            >
+              Install from this folder
+            </button>
+            <button type="button" className={btn2} onClick={() => setEngineUi((u) => ({ ...u, needsPackage: null }))}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {legacyDem && terrain.kind !== "local" ? (
+        <p className="mt-2 flex flex-wrap items-baseline gap-2 text-xs" role="status" data-testid="legacy-dem">
+          <span>The run panel&apos;s DEM field is now the Flood step&apos;s terrain choice. Your earlier DEM was {legacyDem}.</span>
+          <button
+            type="button"
+            className="rounded-sm border border-line bg-paper px-1.5"
+            onClick={() =>
+              void postServer<{ path?: string }>("/api/dem/choose", { path: legacyDem })
+                .then(() => (useRunStore.setState({ legacyDem: "" }), ensureDemSource()))
+                .catch((e: Error) => window.alert(`That DEM could not be used: ${e.message}`))
+            }
+          >
+            Use it
+          </button>
+          <button type="button" className="text-muted underline" onClick={() => useRunStore.setState({ legacyDem: "" })}>
+            Dismiss
+          </button>
+        </p>
+      ) : null}
+
+      <details className="mt-3 rounded-sm border border-line p-3" open data-testid="run-model">
+        <summary className="cursor-pointer text-sm font-medium">Model</summary>
+        {note ? (
+          <p className="mt-2 flex flex-wrap items-baseline gap-2 rounded-sm border border-line bg-sand p-2 text-xs" role="status" data-testid="engine-migrated">
+            <span>{note}.</span>
+            <button type="button" className="rounded-sm border border-line bg-paper px-1.5" onClick={() => set({ model: f.migratedFrom!, migratedFrom: undefined })}>
+              Switch back
+            </button>
+            <button type="button" className="text-muted underline" onClick={() => set({ migratedFrom: undefined })}>
+              Keep Boann
+            </button>
+          </p>
+        ) : null}
+        <div className="mt-2 grid gap-3 sm:grid-cols-2">
+          <label className="text-xs text-muted">
+            Flood model (engine)
+            <select className={field} value={f.model} data-testid="handoff-flood-model" onChange={(e) => set({ model: e.target.value, migratedFrom: undefined })}>
+              {FLOOD_MODELS.map((o) => {
+                const why = o.value === "hecras" ? modelOptionProblem({ value: o.value, engines, method: "froehlich" }) : null;
+                return (
+                  <option key={o.value} value={o.value} disabled={Boolean(why) && o.value !== f.model} title={why ?? undefined}>
+                    {o.label}
+                    {why ? ` — ${why}` : ""}
+                  </option>
+                );
+              })}
+            </select>
+            {floodProblem ? (
+              <span className="mt-0.5 block text-[11px] text-flag-red" data-testid="flood-model-problem">
+                {floodProblem}
+              </span>
+            ) : null}
+          </label>
+          {f.model === "boann" ? (
+            <label className="text-xs text-muted">
+              Boann solver
+              <select className={field} value={f.boannSolver} data-testid="handoff-boann-solver" onChange={(e) => set({ boannSolver: e.target.value })}>
+                {BOANN_SOLVERS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <span />
+          )}
+          <fieldset className="text-xs text-muted">
+            <legend>Purpose</legend>
+            <div className="mt-1 flex gap-4 text-sm text-ink">
+              {(["screening", "final"] as const).map((p) => (
+                <label key={p} className="flex items-center gap-1.5">
+                  <input type="radio" name={`purpose-${dam.id}`} checked={f.purpose === p} onChange={() => set({ purpose: p })} data-testid={`purpose-${p}`} />
+                  {p === "screening" ? "Screening" : "Final"}
+                </label>
+              ))}
+            </div>
+            <span className="mt-0.5 block text-[11px]">Final needs the LISFLOOD-FP or ANUGA tier, a stated datum and the DEM&apos;s units.</span>
+          </fieldset>
+          <label className="text-xs text-muted">
+            Screening flood engine
+            <select className={field} value={f.screenEngine} data-testid="handoff-screen-engine" onChange={(e) => set({ screenEngine: e.target.value })}>
+              {SCREEN_ENGINES.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <OptNumField
+            label="Cell size (m)"
+            value={dam.lisflood?.cellSizeM}
+            placeholder="10"
+            onChange={(cellSizeM) => update({ lisflood: { ...dam.lisflood, cellSizeM } })}
+          />
+          <label className="text-xs text-muted">
+            Most runs (the Runner grows the domain until the flood fits)
+            <input className={field} inputMode="numeric" value={f.maxRuns} placeholder="blank = 6" data-testid="handoff-max-runs" onChange={(e) => set({ maxRuns: e.target.value })} />
+          </label>
+          <label className="text-xs text-muted">
+            Longest run duration (h)
+            <input className={field} inputMode="decimal" value={f.durationMaxHr} placeholder="blank = 96" data-testid="handoff-max-hours" onChange={(e) => set({ durationMaxHr: e.target.value })} />
+          </label>
+          <span />
+          <OptNumField
+            label="Dam point X in the DEM's CRS (optional; sends the run through the runner CLI)"
+            value={dam.lisflood?.pointX}
+            placeholder="blank = the breach point"
+            onChange={(pointX) => update({ lisflood: { ...dam.lisflood, pointX } })}
+          />
+          <OptNumField
+            label="Dam point Y in the DEM's CRS (optional; sends the run through the runner CLI)"
+            value={dam.lisflood?.pointY}
+            placeholder="blank = the breach point"
+            onChange={(pointY) => update({ lisflood: { ...dam.lisflood, pointY } })}
+          />
+        </div>
+        <p className="mt-2 text-xs text-muted">
+          Terrain: {terrain.kind === "local" ? terrain.path : terrain.kind === "3dep" ? "USGS 3DEP online" : "not available"} · Units: {unitLabel(demUnits)} (applies to all dams){" "}
+          <button type="button" className="text-water underline" onClick={() => onFix({ label: "Change…", action: { kind: "change-terrain" } })} data-testid="run-change-terrain">
+            Change…
+          </button>{" "}
+          {server ? (
+            <button type="button" className="text-water underline" onClick={() => setDlOpen(true)}>
+              Download DEM…
+            </button>
+          ) : null}
+        </p>
+      </details>
+
+      <label className="mt-3 block text-xs text-muted">
+        Work folder (output)
+        <input
+          className={field}
+          value={work}
+          placeholder={workFolderHint(handoffInfo?.work)}
+          title={workFolderHint(handoffInfo?.work)}
+          data-testid="handoff-work"
+          onChange={(e) => setWork(e.target.value)}
+        />
+        <span className="mt-0.5 block text-[11px] text-muted [overflow-wrap:anywhere]" data-testid="handoff-work-default">
+          {work.trim() ? "" : workFolderHint(handoffInfo?.work).replace(/^blank = /, "Used when blank: ")}
+        </span>
+      </label>
+
+      <p className="mt-3 text-sm" data-testid="handoff-run-summary">
+        {f.purpose === "final" ? "Final" : "Screening"} · {floodRunSummary({ model: f.model, solver: f.boannSolver, cellM: dam.lisflood?.cellSizeM, maxRuns: runSetting(f.maxRuns), maxHr: runSetting(f.durationMaxHr), route })}.
+      </p>
+      <div className="mt-2 flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          className="inline-flex h-11 items-center rounded-sm border border-water bg-water px-6 text-base font-semibold text-card disabled:cursor-not-allowed disabled:opacity-50"
+          disabled={handoff.busy || Boolean(blockedBy)}
+          title={blockedBy ?? "Write the dam folder, screen, run the flood model, classify"}
+          onClick={() => void runAll()}
+          data-testid="run-all"
+          data-fix="classify"
+        >
+          Run
+        </button>
+        {handoff.busy && handoff.job ? (
+          <button type="button" className="inline-flex h-10 items-center rounded-sm border border-line bg-paper px-3 text-sm" onClick={() => void cancel()}>
+            Cancel
+          </button>
+        ) : null}
+        {blockedBy && !handoff.busy ? (
+          <span className="text-sm text-flag-red" data-testid="run-blocked">
+            {blockedBy}
+          </span>
+        ) : null}
+      </div>
+      {chain ? <ChainView steps={chain.steps} /> : null}
+
+      <details className="mt-3" data-testid="handoff-one-step">
+        <summary className="cursor-pointer text-sm text-water">Run one step</summary>
+        <div className="mt-2 flex flex-wrap gap-2" data-testid="handoff-actions">
+          <button type="button" className={btn} disabled={handoff.busy} onClick={() => void start("/api/folder")}>
+            1. Write folder
+          </button>
+          <button type="button" className={btn} disabled={handoff.busy} onClick={() => void start("/api/screen")}>
+            2. Screening
+          </button>
+          <button type="button" className={btn} disabled={handoff.busy || Boolean(floodProblem)} title={floodProblem ?? undefined} onClick={() => void start("/api/model")}>
+            3. Flood model
+          </button>
+          <button type="button" className={btn} disabled={handoff.busy} data-fix="classify" onClick={() => void start("/api/classify")}>
+            4. Classify ({algs.classify})
+          </button>
+        </div>
+        {floodProblem ? <p className="mt-1 text-xs text-flag-red">Flood model: {floodProblem}.</p> : null}
+        <details className="mt-3" data-testid="handoff-advanced">
+          <summary className="cursor-pointer text-sm text-water">Advanced: use my own model output for Classify</summary>
+          <p className="mt-1 text-xs text-muted">
+            Only needed when you already have model grids on disk and want Classify to use them instead of the run above.
+            Leave every box blank to use the flood model&apos;s own output.
+          </p>
+          <div className="mt-2 grid gap-3 sm:grid-cols-2">
+            {pathField("Depth raster", "depth", "blank = the flood model's Depth (Max).tif")}
+            {pathField("Velocity raster", "velocity", "blank = none")}
+            {pathField("Depth × velocity raster", "dv", "blank = none")}
+            {pathField("Water-surface elevation raster", "wse", "blank = none")}
+            {pathField("Non-breach depth raster", "nonbreach", "blank = none")}
+            {pathField("Arrival time raster (hours)", "arrival", "blank = none")}
+            {pathField("Rail trains-per-day lookup (CSV)", "railLookup", "blank = none: an impacted rail line can only reach Medium", "csv")}
+          </div>
+        </details>
+      </details>
+      <details className="mt-2" data-testid="handoff-more-tools">
+        <summary className="cursor-pointer text-sm text-water">More tools</summary>
+        <div className="mt-2 flex flex-wrap items-end gap-2">
+          <button
+            type="button"
+            className={btn2}
+            disabled={handoff.busy}
+            onClick={() => void start("/api/check")}
+            title="Checks that qgis_process is found and that the preflight, chain, flood model and classify algorithms are in its QGIS profile. Runs no dam and writes nothing."
+          >
+            Check QGIS hand-off
+          </button>
+          <label className="text-xs text-muted">
+            Layers
+            <select className="mt-1 h-10 rounded-sm border border-line bg-paper px-2 text-sm" value={f.source} onChange={(e) => set({ source: e.target.value })}>
+              <option value="data">DamIT data folder (DAMIT_DATA)</option>
+              <option value="download">Download DEM and streams for this area</option>
+            </select>
+          </label>
+          <button type="button" className={btn2} disabled={handoff.busy} onClick={() => void start("/api/layers")}>
+            Get layers
+          </button>
+          {algs.data ? (
+            <button type="button" className={btn2} disabled={handoff.busy} onClick={() => void start("/api/data")}>
+              Download layers ({algs.data})
+            </button>
+          ) : null}
+          <button type="button" className={btn2} disabled={handoff.busy} onClick={() => void start("/api/pmp")}>
+            Atlas 14 point ({algs.pmp})
+          </button>
+          <button type="button" className={btn2} disabled={handoff.busy} onClick={() => void start("/api/finder")}>
+            Find fills ({algs.finder})
+          </button>
+          {server ? (
+            <button type="button" className={btn2} onClick={() => setDlOpen(true)}>
+              Download DEM…
+            </button>
+          ) : null}
+        </div>
+        <p className="mt-2 text-xs text-muted" data-testid="handoff-algorithms">
+          Algorithms: {Object.entries(algs)
+            .filter(([, id]) => id)
+            .map(([role, id]) => `${role} ${id}`)
+            .join(" · ")}
+          {handoffInfo
+            ? ""
+            : profile === "nd"
+              ? " (North Dakota profile: the DWR DamSafety plugins; set DAMIT_ND_ALG_* or the nd section of damit-handoff.json to point at other ids)"
+              : " (DamIT defaults; set DAMIT_ALG_* or damit-handoff.json to point at other ids)"}
+          {handoffInfo?.problems?.length ? ` — ${handoffInfo.problems.join("; ")}` : ""}
+        </p>
+        <details className="mt-2 text-xs text-muted" data-testid="handoff-buttons-help">
+          <summary className="cursor-pointer">What each step runs…</summary>
+          <p className="mt-1">
+            Screening runs {algs.preflight} and starts {algs.runchain} only if the preflight is READY. The flood model runs one
+            dam ({algs.rundam}, or the {profile === "nd" ? "DWR runner CLI (ndbreach_cli.py)" : "DamIT runner CLI"} when both dam
+            point X and Y are filled in the DEM&apos;s coordinates and that CLI is in the QGIS profile {algs.rundam} runs in). It
+            does not start {algs.batch}. A failure mode that was not chosen is sent as piping. The drawn dam line is sent to{" "}
+            {algs.rundam} as DAM_LINES{profile === "nd" ? " and to the runner CLI as layers.dam_lines" : ""}, and its middle is the
+            dam point when no breach point is drawn. A top of dam whose datum is not stated is sent with a warning: the Runner
+            takes it as NGVD29. Classify hands the folder, the jurisdiction choice, the model run&apos;s depth raster and the
+            downstream receptors to {algs.classify}. Get layers downloads a DEM and streams for this area, or uses the DamIT data
+            folder. Atlas 14 is a precipitation-frequency estimate, not a PMP study. Find fills looks for embankments on the DEM.
+            Boann runs only when you choose it; if it cannot run on this computer the job stops and says why, and no other
+            engine runs in its place.
+            {profile === "nd" ? "" : ` In the DamIT profile Boann always runs through ${algs.rundam}, with the dam point as its dam point.`}
+          </p>
+        </details>
+      </details>
       {handoff.autoNote ? (
         <p className="mt-3 flex flex-wrap items-baseline gap-2 text-xs text-muted" role="status" data-testid="handoff-autofill">
           <span>{handoff.autoNote}</span>
@@ -2527,337 +3047,6 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
           </button>
         </p>
       ) : null}
-      <div className="mt-3 grid gap-3 sm:grid-cols-2">
-        <label className="text-xs text-muted">
-          Work folder
-          <input
-            className={field}
-            value={handoff.work}
-            placeholder={workFolderHint(handoffInfo?.work)}
-            title={workFolderHint(handoffInfo?.work)}
-            data-testid="handoff-work"
-            onChange={(e) => {
-              handoff.work = e.target.value;
-              saveHandoffPaths();
-              bump((n) => n + 1);
-            }}
-          />
-          <span className="mt-0.5 block text-[11px] text-muted [overflow-wrap:anywhere]" data-testid="handoff-work-default">
-            {(handoff.work ?? "").trim() ? "" : workFolderHint(handoffInfo?.work).replace(/^blank = /, "Used when blank: ")}
-          </span>
-        </label>
-        <div className="text-xs text-muted">
-          <label>
-            DEM <ChooseFile what="the DEM" onPick={(p) => ((handoff.dem = p), saveHandoffPaths(), bump((n) => n + 1))} />
-            <input
-              className={field}
-              value={handoff.dem}
-              placeholder="blank = dem.tif, the data folder DEM, or DAMIT_DEM"
-              data-testid="handoff-dem"
-              onChange={(e) => {
-                handoff.dem = e.target.value;
-                saveHandoffPaths();
-                bump((n) => n + 1);
-              }}
-            />
-          </label>
-          <label className="mt-1 flex items-center gap-2">
-            Elevation units
-            <select
-              className="h-8 rounded-sm border border-line bg-paper px-2 text-xs text-ink"
-              value={handoff.demUnits}
-              data-testid="handoff-dem-units"
-              title="The flood model needs the DEM's elevation units. A VRT mosaic often has no unit tag, so choose them here."
-              onChange={(e) => {
-                handoff.demUnits = e.target.value;
-                saveHandoffPaths();
-                bump((n) => n + 1);
-              }}
-            >
-              <option value="auto">Read from the DEM</option>
-              <option value="meters">Meters</option>
-              <option value="feet">Feet</option>
-              <option value="us_feet">US survey feet</option>
-            </select>
-          </label>
-        </div>
-        <label className="text-xs text-muted">
-          Depth raster (Classify) <ChooseFile what="the depth raster" onPick={(p) => ((handoff.depth = p), bump((n) => n + 1))} />
-          <input
-            className={field}
-            value={handoff.depth}
-            placeholder="maximum depth raster from a model run"
-            onChange={(e) => {
-              handoff.depth = e.target.value;
-              bump((n) => n + 1);
-            }}
-          />
-        </label>
-        <label className="text-xs text-muted">
-          Screening flood engine
-          <select
-            className={field}
-            value={handoff.screenEngine}
-            data-testid="handoff-screen-engine"
-            onChange={(e) => {
-              handoff.screenEngine = e.target.value;
-              bump((n) => n + 1);
-            }}
-          >
-            {SCREEN_ENGINES.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="text-xs text-muted">
-          Flood model
-          <select
-            className={field}
-            value={handoff.model}
-            data-testid="handoff-flood-model"
-            onChange={(e) => {
-              handoff.model = e.target.value;
-              bump((n) => n + 1);
-            }}
-          >
-            {FLOOD_MODELS.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        {handoff.model === "boann" ? (
-          <label className="text-xs text-muted">
-            Boann solver
-            <select
-              className={field}
-              value={handoff.boannSolver}
-              data-testid="handoff-boann-solver"
-              onChange={(e) => {
-                handoff.boannSolver = e.target.value;
-                bump((n) => n + 1);
-              }}
-            >
-              {BOANN_SOLVERS.map((o) => (
-                <option key={o.value} value={o.value}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : null}
-        <label className="text-xs text-muted">
-          Layers
-          <select
-            className={field}
-            value={handoff.source}
-            onChange={(e) => {
-              handoff.source = e.target.value;
-              bump((n) => n + 1);
-            }}
-          >
-            <option value="data">DamIT data folder (DAMIT_DATA)</option>
-            <option value="download">Download DEM and streams for this area</option>
-          </select>
-        </label>
-      </div>
-      <p className="mt-2 text-xs text-muted" data-testid="handoff-run-summary">
-        Run the flood model:{" "}
-        {floodRunSummary({
-          model: handoff.model,
-          solver: handoff.boannSolver,
-          cellM: dam.lisflood?.cellSizeM,
-          maxRuns: runSetting(handoff.maxRuns),
-          maxHr: runSetting(handoff.durationMaxHr),
-          route: floodRoute({ profile, model: handoff.model, pointX: dam.lisflood?.pointX, pointY: dam.lisflood?.pointY }),
-        })}
-        .
-      </p>
-      <details className="mt-3" data-testid="handoff-run-settings">
-        <summary className="cursor-pointer text-sm text-water">Advanced: flood model run settings</summary>
-        <p className="mt-1 text-xs text-muted">
-          Blank uses the Runner&apos;s default. The cell size is the LISFLOOD cell size under Export (now{" "}
-          {dam.lisflood?.cellSizeM && dam.lisflood.cellSizeM > 0 ? dam.lisflood.cellSizeM : 10} m).
-        </p>
-        <div className="mt-2 grid gap-3 sm:grid-cols-2">
-          <label className="text-xs text-muted">
-            Most runs (the Runner grows the domain until the flood fits)
-            <input
-              className={field}
-              inputMode="numeric"
-              value={handoff.maxRuns}
-              placeholder="blank = 6"
-              data-testid="handoff-max-runs"
-              onChange={(e) => {
-                handoff.maxRuns = e.target.value;
-                bump((n) => n + 1);
-              }}
-            />
-          </label>
-          <label className="text-xs text-muted">
-            Longest run duration (h)
-            <input
-              className={field}
-              inputMode="decimal"
-              value={handoff.durationMaxHr}
-              placeholder="blank = 96"
-              data-testid="handoff-max-hours"
-              onChange={(e) => {
-                handoff.durationMaxHr = e.target.value;
-                bump((n) => n + 1);
-              }}
-            />
-          </label>
-        </div>
-      </details>
-      <details className="mt-3" data-testid="handoff-advanced">
-        <summary className="cursor-pointer text-sm text-water">Advanced: use my own model output</summary>
-        <p className="mt-1 text-xs text-muted">
-          Only needed when you already have model grids on disk and want Classify to use them instead of the run above.
-          Leave every box blank to use the flood model&apos;s own output.
-        </p>
-        <div className="mt-2 grid gap-3 sm:grid-cols-2">
-          <label className="text-xs text-muted">
-            Velocity raster <ChooseFile what="the velocity raster" onPick={(p) => ((handoff.velocity = p), bump((n) => n + 1))} />
-            <input
-              className={field}
-              value={handoff.velocity}
-              placeholder="blank = none"
-              onChange={(e) => {
-                handoff.velocity = e.target.value;
-                bump((n) => n + 1);
-              }}
-            />
-          </label>
-          <label className="text-xs text-muted">
-            Depth × velocity raster <ChooseFile what="the depth × velocity raster" onPick={(p) => ((handoff.dv = p), bump((n) => n + 1))} />
-            <input
-              className={field}
-              value={handoff.dv}
-              placeholder="blank = none"
-              onChange={(e) => {
-                handoff.dv = e.target.value;
-                bump((n) => n + 1);
-              }}
-            />
-          </label>
-          <label className="text-xs text-muted">
-            Water-surface elevation raster <ChooseFile what="the water-surface elevation raster" onPick={(p) => ((handoff.wse = p), bump((n) => n + 1))} />
-            <input
-              className={field}
-              value={handoff.wse}
-              placeholder="blank = none"
-              onChange={(e) => {
-                handoff.wse = e.target.value;
-                bump((n) => n + 1);
-              }}
-            />
-          </label>
-          <label className="text-xs text-muted">
-            Non-breach depth raster <ChooseFile what="the non-breach depth raster" onPick={(p) => ((handoff.nonbreach = p), bump((n) => n + 1))} />
-            <input
-              className={field}
-              value={handoff.nonbreach}
-              placeholder="blank = none"
-              onChange={(e) => {
-                handoff.nonbreach = e.target.value;
-                bump((n) => n + 1);
-              }}
-            />
-          </label>
-          <label className="text-xs text-muted">
-            Arrival time raster (hours) <ChooseFile what="the arrival raster" onPick={(p) => ((handoff.arrival = p), bump((n) => n + 1))} />
-            <input
-              className={field}
-              value={handoff.arrival}
-              placeholder="blank = none"
-              onChange={(e) => {
-                handoff.arrival = e.target.value;
-                bump((n) => n + 1);
-              }}
-            />
-          </label>
-          <label className="text-xs text-muted">
-            Rail trains-per-day lookup (CSV){" "}
-            <ChooseFile what="the rail trains-per-day lookup (CSV)" mode="csv" onPick={(p) => ((handoff.railLookup = p), bump((n) => n + 1))} />
-            <input
-              className={field}
-              value={handoff.railLookup}
-              placeholder="blank = none: an impacted rail line can only reach Medium"
-              onChange={(e) => {
-                handoff.railLookup = e.target.value;
-                bump((n) => n + 1);
-              }}
-            />
-          </label>
-        </div>
-      </details>
-      <div className="mt-3 flex flex-wrap gap-2" data-testid="handoff-actions">
-        <button
-          type="button"
-          className="inline-flex h-10 items-center rounded-sm border border-water bg-paper px-3 text-sm text-water disabled:cursor-not-allowed disabled:opacity-50"
-          disabled={handoff.busy}
-          onClick={() => void start("/api/check")}
-          title="Checks that qgis_process is found and that the preflight, chain, flood model and classify algorithms are in its QGIS profile. Runs no dam and writes nothing."
-        >
-          Check QGIS hand-off
-        </button>
-        <button type="button" className={btn} disabled={handoff.busy} onClick={() => void start("/api/layers")}>
-          Get layers
-        </button>
-        <button type="button" className={btn} disabled={handoff.busy} onClick={() => void start("/api/folder")}>
-          Write the dam folder
-        </button>
-        <button type="button" className={btn} disabled={handoff.busy} onClick={() => void start("/api/screen")}>
-          Write folder and run screening
-        </button>
-        <button type="button" className={btn} disabled={handoff.busy} onClick={() => void start("/api/model")}>
-          Run the flood model
-        </button>
-        <button type="button" className={btn} disabled={handoff.busy} data-fix="classify" onClick={() => void start("/api/classify")}>
-          Classify ({algs.classify})
-        </button>
-        {algs.data ? (
-          <button type="button" className={btn} disabled={handoff.busy} onClick={() => void start("/api/data")}>
-            Download layers ({algs.data})
-          </button>
-        ) : null}
-        <button type="button" className={btn} disabled={handoff.busy} onClick={() => void start("/api/pmp")}>
-          Atlas 14 point ({algs.pmp})
-        </button>
-        <button type="button" className={btn} disabled={handoff.busy} onClick={() => void start("/api/finder")}>
-          Find fills ({algs.finder})
-        </button>
-        {handoff.busy && handoff.job ? (
-          <button
-            type="button"
-            className="inline-flex h-10 items-center rounded-sm border border-line bg-paper px-3 text-sm"
-            onClick={() => void cancel()}
-          >
-            Cancel
-          </button>
-        ) : null}
-      </div>
-      <details className="mt-2 text-xs text-muted" data-testid="handoff-buttons-help">
-        <summary className="cursor-pointer">What each button runs…</summary>
-      <p className="mt-1">
-        The flood button runs one dam ({algs.rundam}, or the {profile === "nd" ? "DWR runner CLI (ndbreach_cli.py)" : "DamIT runner CLI"} when both Point X and Point Y are filled in
-        the DEM's coordinates and that CLI is in the QGIS profile {algs.rundam} runs in). It does not start {algs.batch}.
-        A failure mode that was not chosen is sent as piping. The drawn dam line is sent to {algs.rundam} as DAM_LINES
-        (longitude and latitude; the Runner reprojects it){profile === "nd" ? " and to the runner CLI as layers.dam_lines" : ""},
-        and its middle is the dam point when no breach point is drawn. A top of dam
-        whose datum is not stated is sent with a warning: the Runner takes it as NGVD29. Download layers keeps the offline
-        structure layers for the dam's state. Atlas 14 is a precipitation-frequency estimate, not a PMP study. Find
-        fills looks for embankments on the DEM; a candidate is not a listed dam. Boann, the suite&apos;s own 2D flood engine
-        (LISFLOOD-FP&apos;s ACC scheme on a Mac&apos;s GPU, else its CPU build), runs only when you choose it as the screening
-        flood engine or the flood model; if it cannot run on this computer the job stops and says why, and no other
-        engine runs in its place.
-        {profile === "nd" ? "" : ` In the DamIT profile Boann always runs through ${algs.rundam}, with Point X and Point Y as its dam point.`}
-      </p>
-      </details>
       <ExportsFolder />
       {handoff.busy ? (
         <p className="mt-3 flex items-center gap-2 rounded-sm border border-water bg-water/10 p-2 text-sm text-ink" role="status" data-testid="handoff-running">
@@ -2868,9 +3057,9 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
       {handoff.busy ? (
         <JobProgressBar progress={handoff.progress} estimate={handoff.estimate} elapsedSecs={(Date.now() - handoff.startedAt) / 1000} />
       ) : handoff.done ? (
-        <p
+        <div
           className={
-            "mt-3 flex items-start justify-between gap-2 rounded-sm border p-2 text-sm " +
+            "mt-3 rounded-sm border p-2 text-sm " +
             (handoff.done.cancelled
               ? "border-line bg-sand text-ink"
               : handoff.done.ok || handoff.done.partial
@@ -2880,19 +3069,38 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
           role="status"
           data-testid="handoff-done"
         >
-          <span>
-            {handoff.done.cancelled
-              ? `${handoff.done.label} cancelled after ${elapsedText(0, handoff.done.secs)}.`
-              : handoff.done.partial
-                ? `${handoff.done.label} finished with a partial result after ${elapsedText(0, handoff.done.secs)}.`
-                : handoff.done.ok
-                  ? `${handoff.done.label} finished in ${elapsedText(0, handoff.done.secs)}.`
-                  : `${handoff.done.label} stopped after ${elapsedText(0, handoff.done.secs)}. See the log below.`}
-          </span>
-          <button type="button" className="shrink-0 text-muted underline" onClick={() => ((handoff.done = null), bump((n) => n + 1))} aria-label="Dismiss">
-            Dismiss
-          </button>
-        </p>
+          <p className="flex items-start justify-between gap-2">
+            <span>
+              {handoff.done.cancelled
+                ? `${handoff.done.label} cancelled after ${elapsedText(0, handoff.done.secs)}.`
+                : handoff.done.partial
+                  ? `${handoff.done.label} finished with a partial result after ${elapsedText(0, handoff.done.secs)}.`
+                  : handoff.done.ok
+                    ? `${handoff.done.label} finished in ${elapsedText(0, handoff.done.secs)}.`
+                    : `${handoff.done.label} stopped after ${elapsedText(0, handoff.done.secs)}. See the log below.`}
+            </span>
+            <button type="button" className="shrink-0 text-muted underline" onClick={() => ((handoff.done = null), bump((n) => n + 1))} aria-label="Dismiss">
+              Dismiss
+            </button>
+          </p>
+          {handoff.done.engineProblem ? (
+            <p className="mt-1 flex flex-wrap items-baseline gap-2" data-testid="handoff-engine-problem">
+              <span>{handoff.done.engineProblem}</span>
+              {doneFix ? (
+                <button type="button" className="rounded-sm border border-water bg-water px-2 py-0.5 text-xs text-card disabled:opacity-50" disabled={handoff.busy} onClick={() => onFix(doneFix)}>
+                  {doneFix.label}
+                </button>
+              ) : null}
+            </p>
+          ) : null}
+          {handoff.done.warnings.length ? (
+            <ul className="mt-1 list-disc pl-5 text-xs" data-testid="handoff-warnings">
+              {handoff.done.warnings.map((w, i) => (
+                <li key={i}>{w}</li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
       ) : null}
       {handoff.warning ? (
         <p className="mt-2 rounded-sm border border-amber bg-amber/10 p-2 text-sm text-ink" role="status" data-testid="screening-partial">
@@ -2900,6 +3108,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
         </p>
       ) : null}
       <LiveLog text={handoff.log} busy={handoff.busy} />
+      {dlOpen ? <DemDownloadDialog dam={dam} onClose={() => setDlOpen(false)} onDone={() => setDemTick((n) => n + 1)} /> : null}
     </div>
   );
 }
@@ -3328,7 +3537,6 @@ function StepNav({ step, setStep, blocked }: { step: StepId; setStep: (s: StepId
 }
 
 function ExportPanel({ dam, result, desk }: { dam: DamRecord; result: ReturnType<typeof analyze>; desk: ReturnType<typeof analyze> }) {
-  const update = useDesk((s) => s.update);
   const root = (dam.nid || dam.id).toLowerCase().replace(/[^a-z0-9]/g, "_");
   // UTM zone for the dam's longitude, so the grid hint matches the zone the export actually projects into
   // (western ND is 13N, central/eastern 14N) rather than always claiming 14N.
@@ -3489,29 +3697,10 @@ function ExportPanel({ dam, result, desk }: { dam: DamRecord; result: ReturnType
           {saved}
         </p>
       ) : null}
-      <div className="mt-3 grid gap-3 sm:grid-cols-3">
-        <OptNumField
-          label="LISFLOOD cell size (m)"
-          value={dam.lisflood?.cellSizeM}
-          placeholder="10"
-          onChange={(cellSizeM) => update({ lisflood: { ...dam.lisflood, cellSizeM } })}
-        />
-        <OptNumField
-          label="Point X (DEM CRS, m)"
-          value={dam.lisflood?.pointX}
-          placeholder={`breach point in ${utmLabel}`}
-          onChange={(pointX) => update({ lisflood: { ...dam.lisflood, pointX } })}
-        />
-        <OptNumField
-          label="Point Y (DEM CRS, m)"
-          value={dam.lisflood?.pointY}
-          placeholder={`breach point in ${utmLabel}`}
-          onChange={(pointY) => update({ lisflood: { ...dam.lisflood, pointY } })}
-        />
-      </div>
-      <p className="mt-1 text-xs text-muted">
-        Default grid: NAD83 / {utmLabel} at 10 m, point at the drawn breach point (else the record lat/lon). Leave blank for the
-        default; enter both X and Y for another DEM (e.g. the Runner&apos;s EPSG:5070 30 m grid).
+      <p className="mt-3 text-xs text-muted" data-testid="export-run-settings">
+        LISFLOOD cell size {dam.lisflood?.cellSizeM && dam.lisflood.cellSizeM > 0 ? dam.lisflood.cellSizeM : 10} m; dam point{" "}
+        {dam.lisflood?.pointX != null && dam.lisflood?.pointY != null ? `${dam.lisflood.pointX}, ${dam.lisflood.pointY} (DEM CRS)` : `the drawn breach point in ${utmLabel}`}. Both are set in
+        Run → Model at the top of this tab.
       </p>
       <p className="mt-2 text-xs whitespace-pre-line text-muted">{lisflood.pkg ? lisflood.pkg.notes : lisflood.error}</p>
     </div>

@@ -3169,3 +3169,183 @@ def _python_for(cli: str) -> str:
     if os.name == "nt":
         return sys.executable
     return "python3"
+
+
+# ---- Download DEM (run setup, field test 2026-12-01) -----------------------------------------------------------
+
+#: The DamSafety Screening algorithm the ND profile prefers when it is installed (DAMIT_ND_ALG_DOWNLOADDEM overrides).
+ND_DOWNLOADDEM = "nddam:downloaddem"
+#: The grids the Download DEM dialog offers (m); 1 m = the 3DEP lidar tiles through downloaddem.
+DEM_CELLS = (10.0, 5.0, 3.0, 1.0)
+DEFAULT_DEM_BUFFER_MI = 15.0
+#: Auto area: the drawn downstream area plus this margin (m) on every side, and the dam point.
+AUTO_MARGIN_M = 1000.0
+
+
+def _num_opt(value, default=None):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    return number if math.isfinite(number) else default
+
+
+def dem_area(dam: dict, options: dict, log) -> dict | None:
+    """The box to download: {"point" (lon, lat), "extent" (EPSG:5070), "bufferMi" (a dam-centred buffer that covers
+    it, for downloaddem), "bearing", "how" (words)}. None, after a log line, when the dam has no position."""
+    from damit_desktop import dem_fetch
+    from damit_desktop.layers import _nums
+
+    point = _crest_lonlat(dam) or _lonlat(dam)
+    if point is None:
+        log("No dam location (latitude and longitude, a breach point or a dam line), so no DEM was downloaded.")
+        return None
+    x, y = dem_fetch.to_5070(point[0], point[1])
+    bearing = _num_opt(options.get("bearing"))
+    area = str(options.get("area") or "buffer").lower()
+    geom = dam.get("geometry") if isinstance(dam.get("geometry"), dict) else {}
+    aoi = geom.get("aoi") if isinstance(geom.get("aoi"), dict) else {}
+    coords = _nums((aoi.get("geometry") or {}).get("coordinates") if isinstance(aoi.get("geometry"), dict) else None)
+    if area == "auto" and len(coords) >= 6:
+        pts = [dem_fetch.to_5070(coords[i], coords[i + 1]) for i in range(0, len(coords) - 1, 2)] + [(x, y)]
+        m = _num_opt(options.get("marginM"), AUTO_MARGIN_M)
+        extent = (min(p[0] for p in pts) - m, min(p[1] for p in pts) - m,
+                  max(p[0] for p in pts) + m, max(p[1] for p in pts) + m)
+        reach = max(abs(extent[0] - x), abs(extent[2] - x), abs(extent[1] - y), abs(extent[3] - y))
+        buf = math.ceil(reach / dem_fetch.MI * 2) / 2
+        return {"point": point, "extent": extent, "bufferMi": buf, "bearing": None,
+                "how": f"the drawn downstream area and the dam, plus {m:g} m"}
+    if area == "auto":
+        log(f"No downstream area is drawn, so the area is the {DEFAULT_DEM_BUFFER_MI:g} mi buffer around the dam.")
+    buf = _num_opt(options.get("bufferMi"), DEFAULT_DEM_BUFFER_MI) if area != "auto" else DEFAULT_DEM_BUFFER_MI
+    buf = min(max(buf, 0.5), 100.0)
+    extent = dem_fetch.point_box(x, y, buf, bearing)
+    how = f"{buf:g} mi around the dam" + (f", moved downstream (bearing {bearing:g} deg)" if bearing is not None else "")
+    return {"point": point, "extent": extent, "bufferMi": buf, "bearing": bearing, "how": how}
+
+
+def _area_tag(area: dict, cell: float) -> str:
+    import hashlib
+
+    key = ",".join(f"{v:.0f}" for v in area["extent"]) + f"|{cell:g}"
+    return f"{cell:g}m_" + hashlib.sha1(key.encode()).hexdigest()[:8]
+
+
+def run_download_dem(dam: dict, options: dict, work: str | None, log, cancel: threading.Event | None = None,
+                     fetch_bytes=None, sleep=time.sleep) -> dict:
+    """The "download_dem" job: a DEM for this dam into <work>/dem (never 2_terrain). In the North Dakota profile
+    nddam:downloaddem runs when it is installed (SOURCE 0 with CELL for 10/5/3 m, SOURCE 2 with LIDAR_DOWNLOAD for the
+    1 m lidar tiles); when it is missing, or stops on a server error (HTTP 5xx), the desk's own tiled 3DEP fetch runs
+    (dem_fetch.download_3dep, kept tiles and 30 tries a tile). Result: {"ok", "dem", "extent" (lon/lat), "cell",
+    "units", "via"}. options: area ("auto" | "buffer"), bufferMi, bearing, cell, use (make it the desk's DEM)."""
+    from damit_desktop import dem_fetch
+
+    dam = dam or {}
+    root = work_dir(work)
+    cell = _num_opt(options.get("cell"), 10.0)
+    if cell not in DEM_CELLS:
+        log(f"Grid {cell:g} m is not offered; using 10 m.")
+        cell = 10.0
+    area = dem_area(dam, options, log)
+    if area is None:
+        return {"ok": False, "stopped": True, "work": str(root), "folder": ""}
+    dam_id = safe_name(str(dam.get("nid") or dam.get("id") or "dam"))
+    out_dir = root / "dem" / dam_id
+    out_dir.mkdir(parents=True, exist_ok=True)
+    n = dem_fetch.cells_of(dem_fetch.snap(area["extent"], cell), cell)
+    log(f"Download DEM: {area['how']}; {cell:g} m grid; about {n / 1e6:.1f} M cells ({n * 4 / 1e6:,.0f} MB before "
+        "compression).")
+    result: dict | None = None
+    via = ""
+    if desk_profile.is_nd() and not options.get("deskOnly"):
+        alg = (os.environ.get("DAMIT_ND_ALG_DOWNLOADDEM") or "").strip() or ND_DOWNLOADDEM
+        exe = find_qgis_process()
+        if not exe:
+            log(f"qgis_process was not found, so {alg} cannot run; the desk downloads the DEM itself.")
+        elif not algorithm_available(exe, alg, cancel):
+            if _cancelled(cancel, log, "Download DEM"):
+                return {"ok": False, "stopped": True, "cancelled": True, "work": str(root), "folder": ""}
+            log(f"{alg} is not installed in the QGIS profile; the desk downloads the DEM itself.")
+        else:
+            lon, lat = area["point"]
+            sub = out_dir / _area_tag(area, cell)
+            sub.mkdir(parents=True, exist_ok=True)
+            values: dict = {"SOURCE": 2 if cell == 1 else 0, "SCOPE": 0, "DAM_POINT": f"{lon:.7f},{lat:.7f}",
+                            "DAM_ID": dam_id, "BUFFER_MI": area["bufferMi"],
+                            "BEARING_DEG": "" if area["bearing"] is None else f"{area['bearing']:g}", "OUT": str(sub)}
+            if cell == 1:
+                folder = root / "dams" / dam_id
+                values.update(LIDAR_DOWNLOAD="true", DAM_FOLDER=str(folder) if folder.is_dir() else None,
+                              BBOX=",".join(f"{v:.6f}" for v in dem_fetch.lonlat_of_5070(area["extent"])))
+            else:
+                values["CELL"] = f"{cell:g}"
+            log(f"Download DEM: {alg} (DamSafety Screening).")
+            code, text = _run_logged([exe, "run", alg, *_args(exe, alg, values, log)], log, timeout=None, cancel=cancel)
+            if code == STOPPED_CANCEL:
+                log("Download DEM was cancelled.")
+                return {"ok": False, "stopped": True, "cancelled": True, "work": str(root), "folder": ""}
+            dem = _outputs(text).get("VRT") or ""
+            if code == 0 and dem and Path(dem).is_file():
+                via = alg
+                result = {"ok": True, "dem": str(Path(dem).resolve()), "cell": cell, "units": "meters"}
+            elif dem_fetch.is_http_5xx(text):
+                log(f"{alg} stopped on a server error (HTTP 5xx: the ImageServer has been giving intermittent 502s); "
+                    "the desk downloads it again itself, with 30 tries a tile and the finished tiles kept.")
+            elif cell == 1:
+                log(f"{alg} did not write the 1 m lidar DEM (see its output above). Nothing else was tried: the desk's "
+                    "own download reads the ImageServer, not the lidar tiles.")
+                return {"ok": False, "stopped": True, "work": str(root), "folder": ""}
+            else:
+                log(f"{alg} did not write a DEM (see its output above); the desk downloads it itself.")
+    if result is None:
+        out_tif = out_dir / f"{dam_id}_{_area_tag(area, cell)}_5070.tif"
+        if out_tif.is_file() and out_tif.with_name(out_tif.stem + "_dem.txt").is_file():
+            log(f"Reusing {out_tif} (the same area and grid was downloaded before).")
+            result = {"ok": True, "dem": str(out_tif), "cell": cell, "units": "meters"}
+        else:
+            try:
+                result = dem_fetch.download_3dep(area["extent"], cell, out_tif, log, cancel=cancel,
+                                                 fetch_bytes=fetch_bytes, sleep=sleep)
+            except dem_fetch.Cancelled:
+                log("Download DEM was cancelled. Finished tiles are kept for the next try.")
+                return {"ok": False, "stopped": True, "cancelled": True, "work": str(root), "folder": ""}
+            except dem_fetch.DemFetchError as exc:
+                log(f"Download DEM stopped: {exc}")
+                return {"ok": False, "stopped": True, "work": str(root), "folder": ""}
+        via = "USGS 3DEP ImageServer (the desk's own download)"
+    checked = dem_fetch.dem_check(result["dem"], area["point"][1], area["point"][0])
+    result["extent"] = checked.get("extent_lonlat") or dem_fetch.lonlat_of_5070(area["extent"])
+    result.update(via=via, work=str(root), folder="")
+    if options.get("use") and DESK_SETTINGS_FILE is not None:
+        localdem.write_dem_path(DESK_SETTINGS_FILE, result["dem"])
+        log(f"This DEM is now the desk's terrain (all dams): {result['dem']}")
+    return result
+
+
+def work_check(requested) -> dict:
+    """GET /api/work/check: the work folder a job would use, whether the desk can write there, and Windows path
+    warnings (spaces, long paths) for the plugins that cannot take them."""
+    out: dict = {"path": "", "writable": False, "problem": "", "warnings": []}
+    try:
+        resolved = resolve_work(requested)
+    except WorkFolderError as exc:
+        out["problem"] = str(exc)
+        return out
+    path = Path(resolved) if resolved else default_work_dir()
+    out["path"] = str(path)
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / f".damit-write-test-{os.getpid()}"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        out["writable"] = True
+    except OSError as exc:
+        out["problem"] = f"the desk cannot write in {path}: {exc}"
+    if os.name == "nt":
+        if " " in str(path):
+            out["warnings"].append("the path has spaces, which some QGIS tools and LISFLOOD-FP cannot take; "
+                                   "a short folder such as C:\\dams is safer")
+        if len(str(path)) > 80:
+            out["warnings"].append(f"the path is long ({len(str(path))} characters); the model's own files under it "
+                                   "can pass Windows' 260-character limit")
+    return out

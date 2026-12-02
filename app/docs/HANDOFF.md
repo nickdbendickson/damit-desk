@@ -143,6 +143,43 @@ the suite installer builds it), `/install_anuga` runs the installer's offline `m
 `DAMIT_SUITE_PACKAGE` / `DAMSUITE_PACKAGE`, else the one the install log names. A failed job carries `fix` (the next
 job to offer) or `needs` (`package`, `download`).
 
+## Run setup (field test 2026-12-01)
+
+The run panel leads the **Export & Hand-off** tab (the Report step); the header's **Run…**, the palette and Getting
+started's **Check QGIS hand-off** open it there, name the dam and the profile (ND / US) in its header and offer
+**Back to <step>**. A readiness checklist (`src/lib/crest/run-setup.ts`) has one row each, green / amber / red with its
+Fix: **QGIS & profile** (Check QGIS hand-off; "timed out — check again" is amber, a missing algorithm red),
+**Engines** (`GET /api/engines`, polled while ANUGA is being checked; Install / Locate jobs, ANUGA's size shown with a
+confirm, a path box when a job answers `needs: "package"`), **Dam** (`runBlockers`, Fix jumps to the field),
+**Terrain** (`GET /api/dem/check`), **Model** (Purpose *Final* needs the LISFLOOD-FP or ANUGA tier, a stated datum and
+known DEM units; the height-multiple breach and an unusable HEC-RAS grey the flood model out) and **Output**
+(`GET /api/work/check`; on Windows a path with spaces or over 80 characters is a warning). **Run** is disabled with the
+first red row's reason; it runs Write folder → Screening → Flood model → Classify as four jobs in turn, each with its
+own log, and stops at the first that fails (a partial screening goes on). The single steps (1-4) are under *Run one
+step*; Get layers, Download layers, Atlas 14, Find fills, Download DEM and Check QGIS hand-off under *More tools*.
+Every run-panel field is kept per dam in this browser (`run-store.ts`); the work folder and the DEM units are
+desk-wide. A saved "lisflood" / "builtin" model from before is moved to Boann once, with a note and *Switch back*.
+
+**One terrain choice.** The run panel's DEM field is gone: the flood model gets the Flood step's terrain choice (a
+local DEM, sent as `dem`; with USGS 3DEP the server's own fallbacks apply), with one **Elevation units** control beside
+it (sent as `demUnits`; the desk's own reads of a DEM in feet are scaled to metres). Both apply to all dams.
+
+- **`POST /api/dem/download`** (job `download_dem`, `qgis_run.run_download_dem`; body `download: {area: "auto" |
+  "buffer", bufferMi, bearing, cell: 10 | 5 | 3 | 1, use}`). In the ND profile `nddam:downloaddem` runs when it is
+  installed (`SOURCE` 0 with `CELL`, or 2 with `LIDAR_DOWNLOAD` and `DAM_FOLDER` for the 1 m lidar tiles;
+  `DAMIT_ND_ALG_DOWNLOADDEM` overrides the id); when it is missing, or stops on an HTTP 5xx, the desk's own fetch runs
+  (`dem_fetch.py`: 3DEP ImageServer `exportImage`, EPSG:5070, 1,200 px F32 tiles, up to 30 tries a tile with a growing
+  pause, finished tiles kept for the next try, one GeoTIFF mosaic with band unit `metre`). The DEM goes to
+  `<work>/dem/<id>/`, never `2_terrain`; `use` makes it the desk's terrain. Result: `dem`, `extent` (lon/lat), `cell`,
+  `units`, `via`. Get layers' download uses the same fetch (it was one 1,500 px request capped at 0.2°).
+- **`GET /api/dem/check?path=&lat=&lon=&crest_ft=`** (`dem_fetch.dem_check`): `{ok, value, value_m, units, guess, crs,
+  extent_lonlat, cell, problem}`. A VRT whose source tiles are missing ("a source file is missing: …; plug in the drive
+  or choose another DEM"), an all-nodata clip, a dam outside the DEM and a file in a `2_terrain` folder are problems.
+  Without a unit tag, `guess` compares the value with the crest. Only the chosen DEM or files under the desk's read
+  folders are opened.
+- **`GET /api/work/check?path=`**: the work folder a job would use, whether the desk can write there, and warnings.
+- `run_model`'s `warnings` now reach the job record; the panel shows them, and `engineProblem` with the `fix` button.
+
 ## What each button sends
 
 Every `qgis_process` call sends **only the parameters the installed algorithm's `qgis_process help <id>` lists**, so
@@ -152,7 +189,7 @@ such a port also works. Enums are sent as the option index read from `help` (QGI
 
 | Button | Calls | Arguments sent to the published algorithms |
 |---|---|---|
-| Get layers | nothing in QGIS | Downloads USGS 3DEP + NHD for the area, or points `damit_settings.json` at the DamIT data folder |
+| Get layers | nothing in QGIS | Downloads USGS 3DEP (the tiled fetch above) + NHD for the area, or points `damit_settings.json` at the DamIT data folder |
 | Write the dam folder | nothing in QGIS | `<work>/dams/<id>/dam.json` (`damit/dam_record`), geometries, hydrographs, LISFLOOD package, flood strip |
 | Write folder and run screening | `preflight`, then `runchain` **only if READY** | `--WORK --DAMS=<dam folder>/dam_point.geojson --MODE --PRESET` (preset) or `--SCENARIOS --METHODS` (custom) `[--TERRAIN] [--APPLY_ADVISORIES] --SETTINGS`; preflight adds `--REPORT`, runchain `--PREFLIGHT=true --FAIL_ON_ERROR=true` |
 | Run the flood model | `rundam` (one dam) or the runner CLI | `--HANDOFF=<work>/handoff/<id>/damit_handoff.json` when the screening wrote it, else `--DAM_ID --X --Y --CRS=EPSG:4326 --HEIGHT_FT --STORAGE_ACFT --MODE --PRESET/--SCENARIOS/--METHODS [--TERRAIN] [--HYDROGRAPH]`; always `--OUTPUT_FOLDER=<work>/runs --DRY_RUN=true`, never `ENGINE`; CLI: `run runner_config.json` |
@@ -228,7 +265,7 @@ Details:
   on a Mac GPU, else LISFLOOD-FP when installed). The option text goes to `FLOOD_ENGINE`, the word to DamIT's
   `LISFLOOD_EXE` or the CLI's `model.lisflood_exe`; a Runner that does not list the option is not started. The
   research solvers (MUSCL, DG2, sub-grid FV) stay in QGIS. **Run settings** (`run.maxRuns`, `run.durationMaxHr`
-  from the panel's Advanced fold) fill the dam's `lisflood` box when positive; a line under the selects summarises
+  from the run panel's Model section) fill the dam's `lisflood` box when positive; a line under the selects summarises
   engine, solver, cell size, runs and hours before Run. On the runner CLI route (Point X and Point Y) the DWR CLI
   gets `model.cell_size_m`, `model.max_iterations` and `model.sim_time_hr` when they differ from its defaults (10 m,
   6, automatic); it has no longest-duration key, so a typed one is a warning (log and `warnings`), and the summary
