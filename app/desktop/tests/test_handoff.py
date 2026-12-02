@@ -615,7 +615,9 @@ class GateTests(unittest.TestCase):
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(b"x")
 
+        # test_dem_download imports without GDAL (it sets gdal = None), so check GDAL itself: CI's plain Python has none.
         try:
+            from osgeo import gdal  # noqa: F401
             from test_dem_download import tile_tiff
         except ImportError:  # pragma: no cover - no GDAL in this Python
             self.skipTest("GDAL is not available")
