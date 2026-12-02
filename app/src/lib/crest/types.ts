@@ -186,6 +186,12 @@ export type DamRecord = {
    *  home is Medium by rule (Nick, 2026-10-30), as damsuite classify_nd now defaults. */
   judgmentAsProbable?: boolean;
   /**
+   * North Dakota profile: the habitability rule ndhazard:classify applies (its HABITABLE_RULE). "reviewed" = only ND 911
+   * address points and engineer-reviewed structures count as habitable; absent or "legacy" = Hazard's existing rule.
+   * Set by Structure Review's "Reclassify with the reviewed rule" and kept for the next Classify.
+   */
+  habitableRule?: "legacy" | "reviewed";
+  /**
    * Where the hazard-screen structures come from. "nd911" (picked ND dams): ND NG911 address points inside the flood
    * strip, looked up and added automatically. "nsi" (picked dams in every other state): USACE National Structure
    * Inventory structures (nsi.ts), the same way. Unset: the record's own seeds (samples and blank records keep the

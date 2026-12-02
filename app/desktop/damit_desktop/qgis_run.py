@@ -2558,7 +2558,13 @@ def _run_classify_nd(dam: dict, folder: Path, cfg: HandoffConfig, log, base: dic
         # The dam being classified, so its own NID record is not listed as a dam in series below it (install test
         # 2026-11-30: Absaraka's report listed Absaraka).
         "SUBJECT_NID": nid_id,
+        # Structure Review's "Reclassify with reviewed habitability": HABITABLE_RULE option 1 = "Only ND 911 address
+        # points and engineer-reviewed structures" (DamSafety Hazard processing_provider). Option 0, the existing rule,
+        # is the algorithm's default and is not sent.
+        "HABITABLE_RULE": "1" if str(dam.get("habitableRule") or "").lower() == "reviewed" else None,
     }
+    if values["HABITABLE_RULE"]:
+        log("Habitability rule: HABITABLE_RULE=1 (only ND 911 address points and engineer-reviewed structures count).")
     if from_folder:
         # The flood model's own rasters beside Depth (Max), as the Runner writes them.
         for param, name in (("VELOCITY", "Velocity (Max).tif"), ("ARRIVAL", "Arrival Time.tif")):

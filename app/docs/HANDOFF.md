@@ -195,9 +195,13 @@ it (sent as `demUnits`; the desk's own reads of a DEM in feet are scaled to metr
 - **One run at a time.** The server refuses a second QGIS / CLI job while one runs: HTTP 409 `{"error": "A run is
   already going for <dam> (<kind>); wait for it or cancel it", "busy": true}`, shown in the log. Engine Install /
   Locate and Download DEM jobs may run beside a run, but not two of the same kind (`__main__.job_conflict_locked`).
-- **Typed paths do not leak across dams.** The run panel's fields were already kept per dam (`run-store.ts`); when the
+- **Typed paths do not leak across dams.** The run panel's fields were already kept per dam (`run-store.ts`). When the
   active dam changes, its raster paths (depth, velocity, dv, wse, nonbreach, arrival) that are not inside its own dam
-  folder (`<work>/dams/<id>/`, `run-jobs.ts staleRasterPaths`) are cleared, with a one-line note.
+  folder (`<work>/dams/<id>/`) are no longer cleared silently (2026-12-01 follow-up): they are flagged
+  (`run-jobs.ts foreignRasters`, `run-store.ts foreign`), the panel asks inline "Depth raster is from another dam
+  (<folder>): Keep / Clear", and the Run checklist shows an amber **Rasters** row with the same Keep / Clear. Typing
+  another path is an answer too. If nobody answered, Classify (and Save and reclassify) clears the flagged paths before
+  it starts and says so at the top of the log (the default answer is Clear).
 - **Finished banner.** It names the dam folder and the work folder (`folder` / `work` of the job record), each with
   **Open folder** (**`POST /api/open {path}`**: `os.startfile` on Windows, `open` on macOS, `xdg-open` on Linux; only
   paths under the allowed work roots, `run_files.open_path`), **Import this run** after a flood model (the dam folder's
@@ -231,6 +235,63 @@ it (sent as `demUnits`; the desk's own reads of a DEM in feet are scaled to metr
 - **Words.** Environment variables and algorithm ids moved under "Details"; the batch id is not listed. Glossary:
   Terrain (DEM), dam folder (`<work>/dams/<id>`) vs work folder, downstream area, failure mode, breach method; blank
   means auto / unknown (0 is still read as such in old records).
+
+## Review: structures and judgment items (2026-12-01)
+
+After an ND classify (`ndhazard:classify`) the **Review: structures and judgment items** card on the Export &
+Hand-off tab opens the review screen. Placement: the card stays on the Export & Hand-off tab, under the run panel,
+because Save and reclassify is a run-panel job (its log, progress and Cancel are there); instead of moving it to the
+Review tab, opening it hides the desk's side panels (`structure-review.ts useReviewFocus`, the same wide layout as
+"Hide side panels", without changing that saved choice) so the list, the map and the decision get the whole width.
+
+- **Structures** (`GET /api/review/structures`, `structure_review.review_list`): the wet structures of
+  `outputs/Classification/Habitable_Structures.gpkg`, unverified ones in the high-danger or judgment zone first, then
+  habitable only by Hazard's existing rule (not a 911 point, not reviewed: the "rule differs" ones), then the other
+  unverified / flagged ones, then the reviewed ones; with depth, velocity, ACER zone, source (NSI / 911 / footprint),
+  the 911 record's date (ND GIS Hub `DateUpdate` joined by `ND_Site_NGUID` from the run's
+  `outputs/_downloads/NDGISHUB_address_points_*.geojson`), Hazard's reasons and the saved decision. The map opens on
+  the aerial ("Aerial (high-res)"; USGS Imagery and the topo maps are in the layers control), zooms to the selected
+  structure and draws its footprint (`shape`), with the flood depth overlay (`GET /api/review/depth`) when ticked.
+- **Decisions and keys:** Habitable - house on foundation (H), Habitable - mobile home (M), Not habitable (N), Unsure
+  (U), People work there, not a dwelling (D), persons (P), note (E), up/down or J/K, Enter = next not decided, Z undo,
+  X remove the saved decision, Ctrl+S save. Unsure is saved as Hazard's category `Unverified` (it stays out of the
+  class under either rule). Reviewer: the name in Settings, "Your name (reviewer)" (or typed on the screen; one value
+  in this browser), else the computer's login name.
+- **Judgment items** (`GET /api/review/judgment?gpkg=&nid=`, `judgment_review.judgment_list`), from Hazard's own
+  layers: rail stretches (`Rail_Inundated.gpkg`: confirm trains/day and overtopping (C), set trains/day (T), not
+  overtopped (N)), dams in series (`Dams_In_Series.gpkg`, Flooded = Yes: confirm (C) / dismiss (D); a listed dam whose
+  `NID_ID` is this dam's own is dismissed automatically with a note, saved with the next save), bridges / culverts /
+  crossings (`Bridges_Culverts_Crossings.gpkg`, Flooded = Yes: overtopped (O) / washed out (W) / not overtopped (N))
+  and lone 911 points (wet structures Hazard notes "911 point with no building": built (B) / not built (N)).
+- **Where the decisions go (one store the desk and QGIS share):**
+  - structures and lone 911 points: `<dam>/outputs/Structure_Review_Decisions.csv`, written through DamSafety
+    Hazard's own `review.ReviewStore` under `qgis_process` (as before), plus the extra columns `Saved_By = DamIT Desk`
+    and `Saved_At` (date and time; ReviewStore keeps extra columns). Built = Dwelling / House on foundation; not built
+    = Not habitable. Classify applies the file on every run (`structures._apply_review`), and with
+    `habitable_rule = reviewed` Hazard's `dvchart.structs_for_rule` counts a reviewed-habitable structure.
+  - rail and bridges: `<dam>/outputs/Facility_Review_Decisions.csv`, Hazard's road / facility review file
+    (`facility_review.py`), written by the desk in Hazard's format (`facility_review.FIELDS`, UTF-8 with BOM, rows the
+    user added and their extra columns kept, never overwritten when it cannot be read; one row per item: a saved row of
+    the same kind within 50 ft of the stretch / 30 ft of the point is replaced). Rail: `Confirmed`, `Set trains per
+    day` (Value; the same count as Hazard's is saved as Confirmed) or `Excluded` (note "not overtopped"). Crossings:
+    `Overtopped: yes` (washed out: the same, with "washed out" in the note: Hazard has no washed-out decision) or
+    `Overtopped: no`. Lon / Lat are a point on the item (half-way along a stretch), so `FacilityReviewStore.match`
+    finds it on the next run; classify applies these before classifying.
+  - dams in series: **Hazard keeps no decision for them**, so the desk writes `<dam>/reviews/judgment_reviews.json`
+    (`{"format": "damit-desk-judgment-reviews", "version": 1, "items": [{kind: "dam", key: "dam:<NID>", nid, name,
+    decision: confirmed | dismissed, note, reviewer, date, time, auto, at: [lon, lat]}]}`) and the same rows as
+    `judgment_reviews.csv`. **This is the shared store for a later plugin change**: DamSafety Hazard does not read it
+    yet, so a dismissed dam in series still appears in its summary.
+- **Save and reclassify** (job `/api/review`, `structure_review.run_review`; `review = {gpkg, reviewer, decisions,
+  judgment, habitableRule}`): the figures before, the structure decisions through Hazard, the judgment decisions, then
+  Classify again. "Count only 911 points and reviewed structures (habitable_rule = reviewed)" sends
+  `HABITABLE_RULE=1` to `ndhazard:classify` (its enum: 0 existing rule (default, not sent), 1 "Only ND 911 address
+  points and engineer-reviewed structures"); the dam keeps `habitableRule: "reviewed"` for the next Classify. With the
+  box changed and no decision the button is just **Reclassify**. The result shows before / after with what changed
+  highlighted and in one line: ND class, TM 11 class, lives in jeopardy, the habitability rule applied (the summary's
+  "rule applied:" line), wet / habitable flooded / unverified / reviewed structures, habitable in the high-danger and
+  judgment zones, persons, overtopped roads (all, ND High), inundated rail (all, ND High), flooded bridges and dams in
+  series (`structure_review.run_summary`, `other_counts`).
 
 ## What each button sends
 
@@ -448,3 +509,6 @@ is out of date).
    `src/lib/crest/handoff.ts` (and their tests), rebuild the bundle (`npm run build:desktop`) and commit; until then
    users can set `DAMIT_ALG_*` or `damit-handoff.json`. Parameter renames are absorbed by the `help` filter but the
    value then is not sent; check the job log.
+5. **Dams in series decisions** are in the desk's `<dam>/reviews/judgment_reviews.json` only; DamSafety Hazard needs a
+   change to read it (e.g. leave a dismissed `NID_ID` out of `Dams_In_Series` and its 5.3(c) line). Washed-out
+   crossings are saved as `Overtopped: yes` with a note until Hazard has a decision of its own for them.

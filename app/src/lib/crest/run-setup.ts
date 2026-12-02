@@ -37,11 +37,14 @@ export type FixAction =
   | { kind: "model"; model: string }
   | { kind: "purpose"; purpose: Purpose }
   | { kind: "work" }
-  | { kind: "retry" };
+  | { kind: "retry" }
+  /** A typed raster path from another dam's folder: keep it for this dam, or clear it (run-jobs.ts foreignRasters). */
+  | { kind: "keep-rasters" }
+  | { kind: "clear-rasters" };
 export type Fix = { label: string; action: FixAction };
 export type RowLine = { tone: Tone | "muted"; text: string };
 export type ReadyRow = {
-  key: "qgis" | "engines" | "dam" | "terrain" | "model" | "output";
+  key: "qgis" | "engines" | "dam" | "terrain" | "model" | "output" | "rasters";
   label: string;
   tone: Tone;
   /** One line, beside the label. */

@@ -29,6 +29,10 @@ export type DashPoint = {
   driver?: boolean;
 };
 
+/** A footprint or a line drawn over the points (the Structure Review map: the selected structure's outline, a rail
+ * stretch). points are [lon, lat]; closed = a polygon. */
+export type DashShape = { id: string; points: [number, number][]; closed: boolean; color: string; weight?: number };
+
 type Props = {
   depth: FloodStrip | null;
   points: DashPoint[];
@@ -50,7 +54,11 @@ type Props = {
   base?: string;
   /** The map's focus zoom (receptor-focus.ts) goes this close; 17 by default. */
   focusZoom?: number;
+  /** Outlines and lines drawn above the depth (DashShape). */
+  shapes?: DashShape[];
 };
+
+const NO_SHAPES: DashShape[] = [];
 
 const ll = (b: Bounds) => L.latLngBounds([b.south, b.west], [b.north, b.east]);
 
@@ -153,7 +161,7 @@ function DepthLayer({ depth }: { depth: FloodStrip | null }) {
   return null;
 }
 
-export function DashboardMap({ depth, points, classify = [], arrival, hillshade, overlays, outline, fit, base, focusZoom, onPick }: Props) {
+export function DashboardMap({ depth, points, classify = [], arrival, hillshade, overlays, outline, fit, base, focusZoom, onPick, shapes = NO_SHAPES }: Props) {
   const first = base && LAYERS.some((b) => b.id === base) ? base : LAYERS[0].id;
   // The groups below are rebuilt only when their points change, so the click handler is read through a ref.
   const pick = useRef(onPick);
@@ -248,6 +256,20 @@ export function DashboardMap({ depth, points, classify = [], arrival, hillshade,
             g.addLayer(m);
           }
           return g;
+        }}
+      />
+      <Group
+        deps={[shapes]}
+        build={() => {
+          if (!shapes.length) return null;
+          const g = L.featureGroup();
+          for (const sh of shapes) {
+            if (sh.points.length < (sh.closed ? 3 : 2)) continue;
+            const ll2 = sh.points.map(([lon, lat]) => [lat, lon] as [number, number]);
+            const style = { color: sh.color, weight: sh.weight ?? 3, interactive: false, fill: sh.closed, fillOpacity: 0.08 };
+            g.addLayer(sh.closed ? L.polygon(ll2, style) : L.polyline(ll2, style));
+          }
+          return g.getLayers().length ? g : null;
         }}
       />
       <Group

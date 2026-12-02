@@ -32,6 +32,7 @@ from damit_desktop import classify_receptors
 from damit_desktop import defaults
 from damit_desktop import engines
 from damit_desktop import jobtimes
+from damit_desktop import judgment_review
 from damit_desktop import localdem
 from damit_desktop import nid
 from damit_desktop import profile as desk_profile
@@ -705,6 +706,13 @@ class _Handler(SimpleHTTPRequestHandler):
             # already saved (Structure_Review_Decisions.csv for ndhazard:classify, habitable_review.json for damit:).
             self._reply(lambda: structure_review.review_list(
                 structure_review.structures_gpkg((parse_qs(parsed.query).get("gpkg") or [""])[0])))
+            return
+        if parsed.path == "/api/review/judgment":
+            # Judgment items of an ND classify result (rail, dams in series, bridges / crossings, lone 911 points), each
+            # with its saved decision (judgment_review.py); nid: the dam being classified (auto-dismissed in series).
+            q = parse_qs(parsed.query)
+            self._reply(lambda: judgment_review.judgment_list(
+                structure_review.structures_gpkg((q.get("gpkg") or [""])[0]), (q.get("nid") or [""])[0][:40]))
             return
         if parsed.path == "/api/review/depth":
             # Structure Review map: the flood depth around one structure (float32 cells, base64) for an overlay.

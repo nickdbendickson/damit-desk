@@ -11,6 +11,7 @@ import { create } from "zustand";
 import { setLocalDemScale } from "./dem-source.ts";
 import { DEFAULT_RUN_FIELDS, isDemUnits, parseRunFieldsMap, type DemUnits, type RunFields } from "./run-setup.ts";
 import type { StepId } from "./types.ts";
+import type { FlaggedRasters } from "./run-jobs.ts";
 
 const KEY = "damit-desk-run-setup";
 /** The old key (work, dem, demUnits), read once. */
@@ -24,6 +25,9 @@ export type RunStore = {
   legacyDem: string;
   /** The step "Run…" was opened from, for "Back to …". */
   from: StepId | null;
+  /** Raster paths found outside a dam's own folder when the desk switched to it, per dam, waiting for Keep / Clear
+   * (run-jobs.ts unansweredRasters). Not kept across reloads. */
+  foreign: Record<string, FlaggedRasters>;
 };
 
 function read(): Pick<RunStore, "work" | "demUnits" | "fields" | "legacyDem"> {
@@ -52,7 +56,7 @@ function read(): Pick<RunStore, "work" | "demUnits" | "fields" | "legacyDem"> {
   return out;
 }
 
-export const useRunStore = create<RunStore>(() => ({ ...read(), from: null }));
+export const useRunStore = create<RunStore>(() => ({ ...read(), from: null, foreign: {} }));
 
 /** Metres per unit of the desk's DEM units choice ("auto" reads metres, as 3DEP and the band-tagged DEMs are). */
 export const METRES_PER_UNIT: Record<DemUnits, number> = { auto: 1, meters: 1, feet: 0.3048, us_feet: 1200 / 3937 };
@@ -81,4 +85,13 @@ export function setDemUnits(units: DemUnits): void {
 
 export function setWork(work: string): void {
   useRunStore.setState({ work });
+}
+
+/** Flag (or, with {}, forget) the raster paths of a dam that wait for Keep / Clear. */
+export function setForeignRasters(damId: string, flagged: FlaggedRasters): void {
+  useRunStore.setState((s) => {
+    const { [damId]: _old, ...rest } = s.foreign;
+    void _old;
+    return { foreign: Object.keys(flagged).length ? { ...rest, [damId]: flagged } : rest };
+  });
 }

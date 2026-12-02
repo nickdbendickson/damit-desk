@@ -47,7 +47,7 @@ import {
   type RunFields,
   type TerrainChoice,
 } from "@/lib/crest/run-setup";
-import { runFields, setDemUnits, setRunFields, setWork, useRunStore } from "@/lib/crest/run-store";
+import { runFields, setDemUnits, setForeignRasters, setRunFields, setWork, useRunStore } from "@/lib/crest/run-store";
 import { ChainView, DemDownloadDialog, ReadinessList } from "./RunSetup";
 import { useDemCheck, useDemSource, useEngines, useWindows, useWorkCheck } from "./use-run-setup";
 import { choiceKey, choiceText, classifyReceptors, receptorKey, reportLead } from "@/lib/crest/classify-receptors";
@@ -182,13 +182,13 @@ import { ProgressRing, RailChecklist } from "./RailChecklist";
 import { ReviewSummary } from "./ReviewSummary";
 import { ClassifyReceptorsPanel } from "./ClassifyReceptors";
 import { StructureReview } from "./StructureReview";
-import { clearReviewDrafts, parseOutcome, takePendingReview, useReviewOutcome } from "@/lib/crest/structure-review";
+import { clearReviewDrafts, parseOutcome, takePendingReview, useReviewFocus, useReviewOutcome } from "@/lib/crest/structure-review";
 import { useRulingBackfill } from "./use-classify-receptors";
 import { ClassBanner } from "./ClassBanner";
 import { useRationaleExport } from "./use-rationale-export";
 import { parseDriving } from "@/lib/crest/class-drivers";
 import { explainFailure, type Failure } from "@/lib/crest/job-errors";
-import { KIND_PATH, parseJobs, reattachJob, staleRasterPaths } from "@/lib/crest/run-jobs";
+import { clearPatch, flagOf, foreignRasters, foreignText, KIND_PATH, parseJobs, rastersRow, reattachJob, unansweredRasters } from "@/lib/crest/run-jobs";
 
 // Leaflet touches `window` when it loads, so the map is a client-only chunk.
 const MapDraw = lazy(() => import("./MapDraw").then((m) => ({ default: m.MapDraw })));
@@ -347,6 +347,9 @@ export function Desk() {
   const [field, toggleField] = useFieldMode();
   const [mapOpen, toggleMap] = useMapOpen();
   const [wide, toggleWide] = useWide();
+  // The review screen (StructureReview.tsx) takes the whole width while it is open, without changing the saved choice.
+  const reviewWide = useReviewFocus((s) => s.open);
+  const wideView = wide || reviewWide;
   // On narrow windows the step list is folded so the step's form and map are not pushed off the bottom; the toggle
   // opens it as a drawer. On wide windows (xl and up) the list always shows beside the content (DamIT Desk UI review
   // 2026-11-25).
@@ -584,10 +587,10 @@ export function Desk() {
         </main>
       ) : (
       <div
-        className={"mx-auto grid w-full min-w-0 gap-0 " + (wide ? "max-w-none" : "max-w-[1600px] lg:grid-cols-[240px_minmax(0,1fr)]")}
-        data-wide={wide ? "1" : "0"}
+        className={"mx-auto grid w-full min-w-0 gap-0 " + (wideView ? "max-w-none" : "max-w-[1600px] lg:grid-cols-[240px_minmax(0,1fr)]")}
+        data-wide={wideView ? "1" : "0"}
       >
-        <aside className={"min-w-0 border-b border-line bg-card lg:border-r lg:border-b-0 " + (wide ? "lg:hidden" : "")}>
+        <aside className={"min-w-0 border-b border-line bg-card lg:border-r lg:border-b-0 " + (wideView ? "lg:hidden" : "")}>
           <div className="flex items-center justify-between px-4 pt-4">
             <h2 className="text-base">Dams</h2>
             <button
@@ -665,10 +668,10 @@ export function Desk() {
             data-tab={tab ?? ""}
             className={
               "grid min-w-0 gap-4 " +
-              (wide ? "" : tab === "dashboard" ? "xl:grid-cols-[210px_minmax(0,1fr)]" : "xl:grid-cols-[210px_minmax(0,1fr)_280px]")
+              (wideView ? "" : tab === "dashboard" ? "xl:grid-cols-[210px_minmax(0,1fr)]" : "xl:grid-cols-[210px_minmax(0,1fr)_280px]")
             }
           >
-            <div className={"min-w-0 flex flex-col gap-3 xl:order-1 " + (wide ? "xl:hidden" : "")}>
+            <div className={"min-w-0 flex flex-col gap-3 xl:order-1 " + (wideView ? "xl:hidden" : "")}>
               <SituationStrip dam={dam} result={result} analysis={recordAnalysis} />
               <ProgressRing dam={dam} analysis={recordAnalysis} />
               <button
@@ -719,7 +722,7 @@ export function Desk() {
           {step !== "setup" ? <StepNav step={step} setStep={setStep} blocked={nextBlockers(dam)} /> : null}
             </div>
             {tab === "dashboard" ? null : (
-              <div className={"min-w-0 xl:order-3 " + (wide ? "xl:hidden" : "")}>
+              <div className={"min-w-0 xl:order-3 " + (wideView ? "xl:hidden" : "")}>
                 <InspectorPanel dam={dam} result={result} step={step} />
               </div>
             )}
@@ -2334,8 +2337,10 @@ function pollJob(jobId: string, ctx: PollCtx): void {
       if (found.done && ctx.review && !found.review) useReviewOutcome.getState().set(null);
       if (found.done && ctx.review && found.review) {
         const outcome = parseOutcome(found.review);
-        if (outcome && (outcome.written || outcome.cleared)) clearReviewDrafts(ctx.review.gpkg);
+        if (outcome && (outcome.written || outcome.cleared || outcome.judgmentWritten)) clearReviewDrafts(ctx.review.gpkg);
         if (outcome) useReviewOutcome.getState().set({ ...outcome, damId: forDam });
+        // The rule a reclassify used stays with the dam, so the next Classify keeps it (handoffDam sends habitableRule).
+        if (outcome?.rule && found.ok) save(forDam, { habitableRule: outcome.rule === "reviewed" ? "reviewed" : "legacy" });
       }
       if (found.done && ctx.classify && found.ok && found.classification?.suggestedClass) {
         const ran = ctx.ran ?? ranNow(forDam);
@@ -2502,6 +2507,9 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
   const from = useRunStore((s) => s.from);
   const saved = useRunStore((s) => s.fields[dam.id]);
   const f = saved ?? DEFAULT_RUN_FIELDS;
+  // Raster paths from another dam's folder, flagged when this dam became the active one (Keep / Clear; Run clears).
+  const flagged = useRunStore((s) => s.foreign[dam.id]);
+  const foreign = useMemo(() => unansweredRasters(f, flagged), [f, flagged]);
   const set = useCallback((patch: Partial<RunFields>) => setRunFields(dam.id, patch), [dam.id]);
   const check = useJobStatus((s) => s.check);
   const [server, setServer] = useState(false);
@@ -2548,20 +2556,16 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
       panelHooks.needsPackage = () => {};
     };
   }, []);
-  // Typed paths do not leak across dams (field test 2026-12-01): when the active dam changed since the panel last
-  // showed one, this dam's raster paths that are not inside its own dam folder (<work>/dams/<id>) are cleared.
+  // Typed paths do not leak across dams (field test 2026-12-01; gentler 2026-12-01): when the active dam changed since
+  // the panel last showed one, this dam's raster paths that are not inside its own dam folder (<work>/dams/<id>) are
+  // flagged, not cleared: the panel asks "Depth raster is from another dam (<folder>): Keep / Clear", the Run
+  // checklist shows it amber, and Classify clears an unanswered one before it runs.
   useEffect(() => {
     if (lastPanelDam.id === dam.id) return;
     const changed = lastPanelDam.id !== "";
     lastPanelDam.id = dam.id;
     if (!changed) return;
-    const clear = staleRasterPaths(runFields(dam.id), [dam.id, dam.nid ?? ""]);
-    const n = Object.keys(clear).length;
-    if (!n) return;
-    setRunFields(dam.id, clear);
-    handoff.autoFor = dam.id;
-    handoff.autoNote = `Cleared ${n} raster path${n === 1 ? "" : "s"} that ${n === 1 ? "is" : "are"} not in this dam's folder, so another dam's run is not sent to Classify.`;
-    bump((n2) => n2 + 1);
+    setForeignRasters(dam.id, flagOf(foreignRasters(runFields(dam.id), [dam.id, dam.nid ?? ""])));
   }, [dam.id, dam.nid]);
   useEffect(() => {
     if (handoffInfos[profile] || !hasDesktopServer()) return;
@@ -2652,11 +2656,19 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
           if (path === "/api/review" && !review) return resolve({ ok: false, cancelled: false, partial: false, found: null });
           // Save and re-run classifies again, with the same rasters and receptors as Classify.
           const classifying = path === "/api/classify" || path === "/api/review";
+          // A raster path from another dam that nobody kept is cleared now (the default answer is Clear).
+          const unanswered = classifying ? unansweredRasters(runFields(dam.id), useRunStore.getState().foreign[dam.id]) : [];
+          if (unanswered.length) {
+            setRunFields(dam.id, clearPatch(unanswered));
+            setForeignRasters(dam.id, {});
+          }
           const fields = runFields(dam.id);
           const runStore = useRunStore.getState();
           if (handoffTimer) window.clearInterval(handoffTimer);
           handoff.busy = true;
-          handoff.log = "Starting…\n";
+          handoff.log = unanswered.length
+            ? `Cleared before the run (not kept for this dam): ${unanswered.map((u) => foreignText(u)).join("; ")}.\nStarting…\n`
+            : "Starting…\n";
           handoff.warning = "";
           handoff.label = JOB_LABEL[path] ?? path;
           handoff.startedAt = Date.now();
@@ -2811,6 +2823,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
     terrainRow({ terrain, check: demCheck, units: demUnits, crestFt, aoi }),
     modelRow({ state: modelState, dam, engines, demCheck, terrain, crestFt }),
     outputRow({ work: workCheck, typed: work, windows, server }),
+    ...(rastersRow(foreign) ? [rastersRow(foreign)!] : []),
   ];
   const blockedBy = runDisabledReason(rows);
   const floodProblem = modelOptionProblem({ value: f.model, engines, method: dam.method });
@@ -2849,6 +2862,11 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
         return focusFix('[data-testid="handoff-work"]');
       case "retry":
         return handoff.done ? void start(handoff.done.path as JobPath) : undefined;
+      case "keep-rasters":
+        return setForeignRasters(dam.id, {});
+      case "clear-rasters":
+        setRunFields(dam.id, clearPatch(foreign));
+        return setForeignRasters(dam.id, {});
     }
   };
   const doneFix = fixButton(handoff.done?.fix);
@@ -3276,6 +3294,35 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
           </p>
         </details>
       </details>
+      {foreign.length ? (
+        <div className="mt-3 rounded-sm border border-amber bg-sand p-2 text-sm" role="status" data-testid="handoff-foreign-rasters">
+          {foreign.map((x) => {
+            const rest = () => setForeignRasters(dam.id, flagOf(foreign.filter((y) => y.key !== x.key)));
+            return (
+              <p key={x.key} className="flex flex-wrap items-baseline gap-2">
+                <span className="min-w-0 [overflow-wrap:anywhere]" title={x.path}>
+                  {foreignText(x)}:
+                </span>
+                <button type="button" className="rounded-sm border border-line bg-paper px-1.5 text-ink" onClick={rest} data-testid={`foreign-keep-${x.key}`}>
+                  Keep
+                </button>
+                <button
+                  type="button"
+                  className="rounded-sm border border-line bg-paper px-1.5 text-ink"
+                  onClick={() => {
+                    setRunFields(dam.id, clearPatch([x]));
+                    rest();
+                  }}
+                  data-testid={`foreign-clear-${x.key}`}
+                >
+                  Clear
+                </button>
+              </p>
+            );
+          })}
+          <p className="text-xs text-muted">Run clears the ones not answered, so another dam&apos;s run is not sent to Classify for this one.</p>
+        </div>
+      ) : null}
       {handoff.autoNote ? (
         <p className="mt-3 flex flex-wrap items-baseline gap-2 text-xs text-muted" role="status" data-testid="handoff-autofill">
           <span>{handoff.autoNote}</span>

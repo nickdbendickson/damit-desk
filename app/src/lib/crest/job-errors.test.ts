@@ -136,3 +136,38 @@ describe("failureFixes", () => {
     assert.deepEqual(failureFixes("none"), []);
   });
 });
+
+describe("raster paths from another dam: Keep / Clear", () => {
+  it("names where a path comes from and asks only for the flagged paths still in their field", async () => {
+    const { foreignRasters, flagOf, unansweredRasters, clearPatch, rastersRow, rasterOrigin, foreignText } = await import("./run-jobs.ts");
+    const fields = {
+      ...DEFAULT_RUN_FIELDS,
+      depth: "C:\\w\\dams\\ND00200\\Depth (Max).tif",
+      velocity: "C:\\w\\dams\\ND00199\\Velocity (Max).tif",
+      wse: "D:/models/run7/wse.tif",
+    };
+    const found = foreignRasters(fields, ["ND00199"]);
+    assert.deepEqual(found.map((f) => [f.key, f.folder]), [["depth", "ND00200"], ["wse", "D:/models/run7"]]);
+    assert.equal(rasterOrigin("wse.tif"), "wse.tif");
+    assert.equal(foreignText(found[0]), "Depth raster is from another dam (ND00200)");
+    const flagged = flagOf(found);
+    assert.deepEqual(unansweredRasters(fields, flagged).map((f) => f.key), ["depth", "wse"]);
+    // typing another path is an answer: only the untouched one is still asked
+    assert.deepEqual(unansweredRasters({ ...fields, depth: "C:\\w\\dams\\ND00199\\Depth (Max).tif" }, flagged).map((f) => f.key), ["wse"]);
+    assert.deepEqual(unansweredRasters(fields, undefined), []);
+    assert.deepEqual(clearPatch(found), { depth: "", wse: "" });
+    const row = rastersRow(found)!;
+    assert.equal(row.tone, "amber");
+    assert.match(row.text, /^Depth raster is from another dam \(ND00200\): Keep or Clear\. Run clears them if not answered\.$/);
+    assert.deepEqual(row.fixes.map((f) => f.action.kind), ["keep-rasters", "clear-rasters"]);
+    assert.equal(rastersRow([]), null);
+  });
+
+  it("the flags live per dam and Keep forgets them", async () => {
+    const { setForeignRasters, useRunStore } = await import("./run-store.ts");
+    setForeignRasters("dam-x", { depth: "D:/a.tif" });
+    assert.deepEqual(useRunStore.getState().foreign["dam-x"], { depth: "D:/a.tif" });
+    setForeignRasters("dam-x", {});
+    assert.equal(useRunStore.getState().foreign["dam-x"], undefined);
+  });
+});

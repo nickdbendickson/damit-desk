@@ -3,7 +3,7 @@
  * (GET /api/jobs), which running job to reattach to after a reload, the request path of a job kind, and which typed
  * raster paths belong to a dam's own folder. Pure functions; desk.tsx does the fetching.
  */
-import type { RunFields } from "./run-setup.ts";
+import type { ReadyRow, RunFields } from "./run-setup.ts";
 
 export type JobState = "running" | "ok" | "failed" | "cancelled" | "partial";
 
@@ -105,4 +105,83 @@ export function staleRasterPaths(fields: Pick<RunFields, RasterKey>, damKeys: st
     if (v && !insideDamFolder(v, damKeys)) out[k] = "";
   }
   return out;
+}
+
+/** The words for each raster field. */
+export const RASTER_LABEL: Record<RasterKey, string> = {
+  depth: "Depth raster",
+  velocity: "Velocity raster",
+  dv: "Depth × velocity raster",
+  wse: "WSE raster",
+  nonbreach: "Non-breach depth raster",
+  arrival: "Arrival raster",
+};
+
+/** Where a typed path comes from, in words: the dam folder name of <work>/dams/<name>/..., else the file's folder. */
+export function rasterOrigin(path: string): string {
+  const segs = parts(path);
+  for (let i = 0; i + 2 < segs.length; i++) if (segs[i].toLowerCase() === "dams") return segs[i + 1];
+  const dir = path.replace(/[\\/][^\\/]*$/, "");
+  return dir && dir !== path ? dir : path;
+}
+
+export type ForeignRaster = { key: RasterKey; path: string; folder: string };
+
+/** The typed raster paths outside this dam's own folder, with where they come from (the paths staleRasterPaths used to
+ * clear when the dam changed; now the desk asks Keep / Clear instead). */
+export function foreignRasters(fields: Pick<RunFields, RasterKey>, damKeys: string[]): ForeignRaster[] {
+  const out: ForeignRaster[] = [];
+  for (const k of RASTER_KEYS) {
+    const v = (fields[k] ?? "").trim();
+    if (v && !insideDamFolder(v, damKeys)) out.push({ key: k, path: v, folder: rasterOrigin(v) });
+  }
+  return out;
+}
+
+/** Paths flagged when the dam changed, per field. */
+export type FlaggedRasters = Partial<Record<RasterKey, string>>;
+
+export function flagOf(list: ForeignRaster[]): FlaggedRasters {
+  const out: FlaggedRasters = {};
+  for (const f of list) out[f.key] = f.path;
+  return out;
+}
+
+/** The flagged paths not answered yet: still in their field as they were flagged (a path typed again or changed since
+ * is the user's answer). */
+export function unansweredRasters(fields: Pick<RunFields, RasterKey>, flagged: FlaggedRasters | undefined): ForeignRaster[] {
+  const out: ForeignRaster[] = [];
+  for (const k of RASTER_KEYS) {
+    const want = flagged?.[k];
+    if (want && (fields[k] ?? "").trim() === want) out.push({ key: k, path: want, folder: rasterOrigin(want) });
+  }
+  return out;
+}
+
+/** The patch that clears the unanswered paths (Clear, and what Run does when nobody answered). */
+export function clearPatch(list: ForeignRaster[]): Partial<Pick<RunFields, RasterKey>> {
+  const out: Partial<Pick<RunFields, RasterKey>> = {};
+  for (const f of list) out[f.key] = "";
+  return out;
+}
+
+/** One line for an unanswered path: "Depth raster is from another dam (ND00200)". */
+export function foreignText(f: ForeignRaster): string {
+  return `${RASTER_LABEL[f.key]} is from another dam (${f.folder})`;
+}
+
+/** The Run checklist's row for unanswered paths (amber: Run clears them unless kept), or null when there are none. */
+export function rastersRow(list: ForeignRaster[]): ReadyRow | null {
+  if (!list.length) return null;
+  return {
+    key: "rasters",
+    label: "Rasters",
+    tone: "amber",
+    text: `${foreignText(list[0])}: Keep or Clear. Run clears ${list.length === 1 ? "it" : "them"} if not answered.`,
+    lines: list.slice(1).map((f) => ({ tone: "amber", text: foreignText(f) })),
+    fixes: [
+      { label: "Keep", action: { kind: "keep-rasters" } },
+      { label: "Clear", action: { kind: "clear-rasters" } },
+    ],
+  };
 }
