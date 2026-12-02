@@ -1136,5 +1136,19 @@ class ToolTests(Base):
         self.assertNotIn("pointpf", self.calls_text())
 
 
+class ModelLaunchedTests(unittest.TestCase):
+    def test_the_damsafety_runner_names_its_rasters_instead_of_model_launched(self):
+        # e2e 2026-12-01: ndbreach:rundam ran five LISFLOOD-FP passes (152 min) and prints DEPTH / VELOCITY / WSE /
+        # ARRIVAL, no MODEL_LAUNCHED; the desk logged "did not launch a model".
+        with tempfile.TemporaryDirectory() as tmp:
+            depth = Path(tmp) / "Depth (Max).tif"
+            depth.write_bytes(b"tif")
+            self.assertTrue(qr.model_launched(qr._outputs(f"DEPTH:\t{depth}\nFOLDER:\t{tmp}\n")))
+            self.assertFalse(qr.model_launched(qr._outputs(f"DEPTH:\t{Path(tmp) / 'missing.tif'}\n")))
+        self.assertFalse(qr.model_launched({"MODEL_LAUNCHED": "false", "DEPTH": __file__}))
+        self.assertTrue(qr.model_launched({"MODEL_LAUNCHED": "true"}))
+        self.assertFalse(qr.model_launched({}))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

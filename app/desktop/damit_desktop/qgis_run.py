@@ -2300,7 +2300,7 @@ def run_model(
     if results.get("RUN_FOLDER"):
         out["runFolder"] = results["RUN_FOLDER"]
         log(f"Run folder: {results['RUN_FOLDER']} (status {results.get('STATUS') or 'unknown'}).")
-    launched = str(results.get("MODEL_LAUNCHED") or "").strip().lower() in ("true", "1")
+    launched = model_launched(results)
     out["modelLaunched"] = launched
     for key, name in (("depthRaster", "Depth (Max).tif"), ("velocityRaster", "Velocity (Max).tif"),
                       ("hmaxRaster", "hmax_ft.tif"), ("floodPolygons", "Flood Polygons (Max Depth).geojson")):
@@ -2318,6 +2318,17 @@ def run_model(
         log(f"The installed DamIT Runner does not know Boann: LISFLOOD_EXE = gpu needs {US_RUNNER_BOANN} or later. "
             "Update the DamIT plugins, or choose another flood model.")
     return out
+
+
+def model_launched(results: dict[str, str]) -> bool:
+    """Whether rundam ran a model, from its result lines. The DamIT Runner says MODEL_LAUNCHED; the DamSafety Runner's
+    ndbreach:rundam has no such output and names the rasters it wrote instead (DEPTH, VELOCITY, WSE, ARRIVAL). e2e
+    test 2026-12-01: a five-pass LISFLOOD-FP run of ND00199 (152 min) was logged as "did not launch a model"."""
+    flag = str(results.get("MODEL_LAUNCHED") or "").strip().lower()
+    if flag:
+        return flag in ("true", "1")
+    depth = str(results.get("DEPTH") or "").strip()
+    return bool(depth) and Path(depth).is_file()
 
 
 def _lisflood_empty_text(profile: str) -> str:
