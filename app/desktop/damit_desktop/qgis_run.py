@@ -19,7 +19,7 @@ import subprocess
 import threading
 import time
 from collections import deque
-from pathlib import Path
+from pathlib import Path, PurePath
 from urllib.parse import quote
 
 from damit_desktop.algorithms import HandoffConfig, find_damit_cli, load_config
@@ -510,6 +510,14 @@ def classify_env() -> dict[str, str]:
     model run's (often a product-of-record folder) and are read only; with PAM on, GDAL and QGIS (layer statistics)
     write <raster>.aux.xml sidecars beside them. damit:classify writes only its OUTPUT folder (reports, GeoPackage)."""
     return {**os.environ, "GDAL_PAM_ENABLED": "NO"}
+
+
+def script_arg(script: Path | str) -> str:
+    """A Processing script's path for ``qgis_process run <script>`` / ``help <script>``: with forward slashes. qgis_process
+    puts the path into Python source text, so a Windows path's backslashes are read as escapes: "\\N" (NICHOL~1, the
+    8.3 temp folder) and "\\U" (C:\\Users) make it a syntax error and "\\t" a tab, and the run stops with "is not a
+    valid Processing script!" (e2e test 2026-12-01: Structure Review's Save and reclassify on the Windows PC)."""
+    return (script if isinstance(script, PurePath) else Path(script)).as_posix()
 
 
 def _argv(cmd: list[str]) -> list[str]:

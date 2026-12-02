@@ -345,7 +345,7 @@ def write_decisions(gpkg: Path, decisions: list[dict], reviewer: str, log,
         script.write_text(SCRIPT, encoding="utf-8")
         data = Path(tmp) / "decisions.json"
         data.write_text(json.dumps(decisions), encoding="utf-8")
-        cmd = [exe, "run", str(script), "--", f"REVIEW_FILE={path}", f"DECISIONS={data}", f"REVIEWER={reviewer}"]
+        cmd = [exe, "run", qr.script_arg(script), "--", f"REVIEW_FILE={path}", f"DECISIONS={data}", f"REVIEWER={reviewer}"]
         log(f"Saving {len(decisions)} decision(s) with DamIT Hazard's habitable_review code into {path}.")
         code, text = qr._run_logged(cmd, log, timeout=600, cancel=cancel, env=qr.classify_env())
     if code == qr.STOPPED_CANCEL:

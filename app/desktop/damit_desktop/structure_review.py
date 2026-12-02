@@ -753,7 +753,7 @@ def write_decisions(gpkg: Path, decisions: list[dict], reviewer: str, log,
         script.write_text(SCRIPT, encoding="utf-8")
         data = Path(tmp) / "decisions.json"
         data.write_text(json.dumps(decisions), encoding="utf-8")
-        cmd = [exe, "run", str(script), "--", f"GPKG={gpkg}", f"DECISIONS={data}", f"REVIEWER={reviewer}"]
+        cmd = [exe, "run", qr.script_arg(script), "--", f"GPKG={gpkg}", f"DECISIONS={data}", f"REVIEWER={reviewer}"]
         log(f"Saving {len(decisions)} decision(s) with DamSafety Hazard's review code into "
             f"{outputs_of(gpkg) / REVIEW_FILE}.")
         code, text = qr._run_logged(cmd, log, timeout=600, cancel=cancel, env=qr.classify_env())
