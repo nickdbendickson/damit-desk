@@ -545,7 +545,7 @@ export const DEFAULT_RUN_FIELDS: RunFields = {
 };
 
 const STR_KEYS = ["boannSolver", "screenEngine", "maxRuns", "durationMaxHr", "depth", "velocity", "dv", "wse", "nonbreach", "arrival", "railLookup", "source"] as const;
-/** Old model choices that move to Boann once (Nick, 2026-12-01: "default to boann"). */
+/** Old model choices that move to Boann once (PierreD, 2026-12-01: "default to boann"). */
 export const MIGRATED_MODELS = ["lisflood", "builtin"] as const;
 
 /**

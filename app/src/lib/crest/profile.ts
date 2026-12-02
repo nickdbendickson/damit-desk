@@ -2,7 +2,7 @@
  * The desk's profile: "us" (any state, NID only; the default) or "nd" (North Dakota: the NID plus the ND Department of
  * Water Resources' own dam values, joined on NID ID).
  *
- * One desk serves both (Nick, 2026-11-22: damit-desk is the one desk codebase, with ND and US profiles; the ND-only
+ * One desk serves both (PierreD, 2026-11-22: damit-desk is the one desk codebase, with ND and US profiles; the ND-only
  * dwr_crest desk and damit_crest retire into it). The profile chooses the QGIS plugins the run panel hands off to
  * ("nd": the ND DamSafety plugins; "us": the DamIT plugins; desktop/damit_desktop/profile.py) and with them the dam
  * folder format and the algorithm ids, and what the Record step offers to fill a record from: in "nd", the dam picker

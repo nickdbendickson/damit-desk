@@ -1,4 +1,4 @@
-"""Which flood engines this computer has, and the Install / Locate jobs that fix a missing one (Nick, 2026-12-01:
+"""Which flood engines this computer has, and the Install / Locate jobs that fix a missing one (PierreD, 2026-12-01:
 "default to boann. build all recommendations").
 
 The desk defaults to Boann, which the plugins carry. LISFLOOD-FP (the engine for final classifications), ANUGA (the

@@ -45,7 +45,7 @@ class ReportHits(unittest.TestCase):
         self.assertEqual(rows[3]["scenario"], "")
 
     def test_hits_keep_every_receptor_id(self):
-        """Nick, 2026-12-01: reviewers need the full list, so a hit keeps all its ids (it kept the first 5)."""
+        """PierreD, 2026-12-01: reviewers need the full list, so a hit keeps all its ids (it kept the first 5)."""
         many = {"method": "M2", "class": 3, "strength": "rule", "receptors": [f"structure:{i}" for i in range(40)] + [True]}
         rows, _ = qr.report_hits({"hits": [many]}, LABELS)
         self.assertEqual(rows[0]["receptors"], [f"structure:{i}" for i in range(40)])

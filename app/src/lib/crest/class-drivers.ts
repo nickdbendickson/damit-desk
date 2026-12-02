@@ -151,7 +151,7 @@ const LAYER_OF: Record<string, string> = {
 export const layerOfId = (id: string): string => LAYER_OF[id.split(":", 1)[0].toLowerCase()] ?? "OTHER";
 
 /** Validate the driving hits handed back by the desk server before they are stored (receptorIds is new, optional).
- * Every hit and every receptor id is kept (Nick, 2026-12-01: reviewers need the full list). */
+ * Every hit and every receptor id is kept (PierreD, 2026-12-01: reviewers need the full list). */
 export function parseDriving(v: unknown): NonNullable<HazardResult["driving"]> {
   if (!Array.isArray(v)) return [];
   const out: NonNullable<HazardResult["driving"]> = [];

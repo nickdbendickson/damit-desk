@@ -1,4 +1,4 @@
-"""Boann as a choice (Nick, 2026-11-30), then the default (Nick, 2026-12-01: "default to boann"): the screening and the
+"""Boann as a choice (PierreD, 2026-11-30), then the default (PierreD, 2026-12-01: "default to boann"): the screening and the
 flood model ask for Boann when the desk chooses it or names no engine, and the built-in engine and LISFLOOD-FP, when
 chosen, write and send exactly what they did before. Both profiles, against a fake qgis_process and a fake runner CLI;
 nothing real is ever started.
@@ -238,7 +238,7 @@ class WriteSettingsTests(unittest.TestCase):
         self.assertEqual({k: v for k, v in boann.items() if k not in ("engine", "engine2d")}, default)
 
     def test_screen_engine_choice_defaults_to_boann(self):
-        # Nick, 2026-12-01: "default to boann". The built-in engine only when the request names it.
+        # PierreD, 2026-12-01: "default to boann". The built-in engine only when the request names it.
         self.assertEqual(layers.screen_engine_choice("builtin"), "builtin")
         self.assertEqual(layers.screen_engine_choice(" Builtin "), "builtin")
         for value in (None, "", "boann", " Boann ", "gpu", "metal", 4, True):
@@ -522,7 +522,7 @@ class NdFloodModelTests(Base):
 
 
 class SolverTests(Base):
-    """Boann's solver (qgis_run.BOANN_SOLVERS; Nick, 2026-11-30): fast stays the default, each other solver is asked
+    """Boann's solver (qgis_run.BOANN_SOLVERS; PierreD, 2026-11-30): fast stays the default, each other solver is asked
     for by its option text (ND) or engine word (DamIT rundam, the runner CLI), never guessed."""
 
     def nd_model(self, dam: dict) -> dict:

@@ -63,7 +63,7 @@ class DemDigest(unittest.TestCase):
         self.assertIsNone(got["sha256"])
         self.assertEqual(got["bytes"], 100)
         self.assertIn("not hashed", got["note"])
-        # Nick, 2026-12-01: over the limit it is still traceable by path, size and date.
+        # PierreD, 2026-12-01: over the limit it is still traceable by path, size and date.
         self.assertEqual(got["path"], str(dem))
         self.assertTrue(got["modified"].endswith("Z"))
         self.assertEqual(got["fingerprint"], "size and modified time")
@@ -76,7 +76,7 @@ class DemDigest(unittest.TestCase):
         return vrt
 
     def test_vrt_tiles_are_hashed(self):
-        """Nick, 2026-12-01: hash the tiles a .vrt lists, or a changed tile goes unnoticed. Relative paths resolve
+        """PierreD, 2026-12-01: hash the tiles a .vrt lists, or a changed tile goes unnoticed. Relative paths resolve
         against the .vrt's folder; a tile over the limit keeps its size and date; a gone or virtual one is named."""
         (self.root / "tiles").mkdir()
         a = self.root / "tiles" / "a.tif"

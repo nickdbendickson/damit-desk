@@ -277,7 +277,7 @@ def start_job(
     profile: the page's desk profile; the job runs under it (profile.profile_scope), so "nd" hands off to the DWR
     DamSafety plugins and "us" (the default) to the DamIT plugins.
 
-    screen_engine: the screening flood engine chosen in the desk, "boann" (the default since Nick, 2026-12-01) or
+    screen_engine: the screening flood engine chosen in the desk, "boann" (the default since PierreD, 2026-12-01) or
     "builtin"; only the screening reads it (qgis_run.run_screening).
 
     options: the Install / Locate jobs' request (ENGINE_JOBS): "path" for a Locate, "package" (the suite package
@@ -380,7 +380,7 @@ def start_job(
                 for key in ("chainLog", "previous", "rerunFrom"):
                     if result.get(key):
                         job[key] = str(result[key])
-                # Engines (Nick, 2026-12-01): what Check QGIS hand-off found, the engine an Install / Locate job
+                # Engines (PierreD, 2026-12-01): what Check QGIS hand-off found, the engine an Install / Locate job
                 # kept, and the job that fixes a missing one (engines.FIX_*: install_lisflood, locate_anuga...).
                 for key in ("engines", "engine"):
                     if isinstance(result.get(key), dict):
@@ -880,7 +880,7 @@ class _Handler(SimpleHTTPRequestHandler):
         if box:
             dam = dict(dam)
             dam["lisflood"] = {**(dam.get("lisflood") if isinstance(dam.get("lisflood"), dict) else {}), **box}
-        # Nick, 2026-12-01: "default to boann" (qgis_run.DEFAULT_MODEL).
+        # PierreD, 2026-12-01: "default to boann" (qgis_run.DEFAULT_MODEL).
         model = str(payload.get("model") or qgis_run.DEFAULT_MODEL)
         source = str(payload.get("source") or "data").lower()
         if source == "pack":  # the Crest desk's name for the shared data folder
@@ -904,7 +904,7 @@ class _Handler(SimpleHTTPRequestHandler):
         profile = desk_profile.normalize(payload.get("profile"))
         review = payload.get("review") if kind == "review" and isinstance(payload.get("review"), dict) else None
         # The screening flood engine (hand-off panel): "builtin" only when the page names it, else Boann (the default
-        # since Nick, 2026-12-01).
+        # since PierreD, 2026-12-01).
         screen_engine = screen_engine_choice(payload.get("screenEngine"))
         options = {k: str(payload[k]) for k in ("path", "package") if isinstance(payload.get(k), str)} \
             if kind in ENGINE_JOBS else None
