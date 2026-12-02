@@ -6,6 +6,8 @@ import { layerKey, mountFloodLayer } from "./flood-layer";
 import "leaflet/dist/leaflet.css";
 import { WheelAfterClick } from "./map-wheel";
 import { basemaps, referenceOverlays } from "@/lib/crest/basemap";
+import { useProfile, type DeskProfile } from "@/lib/crest/profile";
+import { ArcgisExportLayer } from "./arcgis-export-layer";
 import { HILLSHADE_URL } from "@/lib/crest/dashboard";
 import type { FloodStrip } from "@/lib/crest/floodstrip";
 import { ND_CENTER } from "@/lib/crest/mapview";
@@ -13,8 +15,6 @@ import type { Bounds, Overlay } from "./ResultsMap";
 import { escHtml } from "@/lib/crest/esc-html";
 import { useReceptorFocus } from "@/lib/crest/receptor-focus";
 
-const LAYERS = basemaps(import.meta.env);
-const OVERLAYS = referenceOverlays(import.meta.env);
 const PANE = "crest-dash";
 
 export type DashPoint = {
@@ -52,6 +52,8 @@ type Props = {
   onPick?: (id: string, source: "desk" | "classify") => void;
   /** The basemap shown first (basemap.ts id); the first one when absent. The Structure Review map opens on imagery. */
   base?: string;
+  /** The desk profile, which picks the sharp aerial and the roads/rail overlay. Defaults to the desk's own profile. */
+  profile?: DeskProfile;
   /** The map's focus zoom (receptor-focus.ts) goes this close; 17 by default. */
   focusZoom?: number;
   /** Outlines and lines drawn above the depth (DashShape). */
@@ -161,7 +163,11 @@ function DepthLayer({ depth }: { depth: FloodStrip | null }) {
   return null;
 }
 
-export function DashboardMap({ depth, points, classify = [], arrival, hillshade, overlays, outline, fit, base, focusZoom, onPick, shapes = NO_SHAPES }: Props) {
+export function DashboardMap({ depth, points, classify = [], arrival, hillshade, overlays, outline, fit, base, profile: profileProp, focusZoom, onPick, shapes = NO_SHAPES }: Props) {
+  const storeProfile = useProfile((s) => s.profile);
+  const profile = profileProp ?? storeProfile;
+  const LAYERS = basemaps(import.meta.env, profile);
+  const OVERLAYS = referenceOverlays(import.meta.env, profile);
   const first = base && LAYERS.some((b) => b.id === base) ? base : LAYERS[0].id;
   // The groups below are rebuilt only when their points change, so the click handler is read through a ref.
   const pick = useRef(onPick);
@@ -177,7 +183,11 @@ export function DashboardMap({ depth, points, classify = [], arrival, hillshade,
         ))}
         {OVERLAYS.map((o) => (
           <LayersControl.Overlay key={o.id} name={o.name} checked>
-            <TileLayer url={o.url} attribution={o.attribution} maxZoom={o.maxZoom} maxNativeZoom={o.maxNativeZoom} zIndex={250} />
+            {o.kind === "arcgis-export" ? (
+              <ArcgisExportLayer baseUrl={o.url} attribution={o.attribution} maxZoom={o.maxZoom} maxNativeZoom={o.maxNativeZoom} zIndex={250} />
+            ) : (
+              <TileLayer url={o.url} attribution={o.attribution} maxZoom={o.maxZoom} maxNativeZoom={o.maxNativeZoom} zIndex={250} />
+            )}
           </LayersControl.Overlay>
         ))}
       </LayersControl>

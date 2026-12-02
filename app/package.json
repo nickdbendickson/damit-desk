@@ -35,6 +35,7 @@
     "validate:crest": "node --experimental-strip-types scripts/validate-crest.mjs"
   },
   "dependencies": {
+    "@react-leaflet/core": "^3.0.0",
     "@tailwindcss/vite": "^4.3.0",
     "@tanstack/react-table": "^8.21.0",
     "@types/leaflet": "^1.9.20",

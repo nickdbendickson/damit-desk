@@ -14,10 +14,13 @@
  */
 
 /** Basemap, reference-overlay and hillshade tiles: shown as images, and fetched (CORS) when a map view is exported to
- *  PNG / PDF. server.arcgisonline.com serves the high-res Esri aerial and the roads/railroads overlay (basemap.ts). */
+ *  PNG / PDF. server.arcgisonline.com serves the US-profile Esri aerial and roads/rail overlay; ndgishub.nd.gov
+ *  serves the North Dakota profile's aerial (Basemap_Imagery) and its roads/rail overlay (All_Transportation export)
+ *  (basemap.ts). */
 export const TILE_HOSTS = [
   "https://basemap.nationalmap.gov",
   "https://server.arcgisonline.com",
+  "https://ndgishub.nd.gov",
   "https://tile.openstreetmap.org",
 ] as const;
 

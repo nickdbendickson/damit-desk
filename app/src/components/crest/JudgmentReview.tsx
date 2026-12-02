@@ -270,7 +270,7 @@ export function JudgmentReview({
             </table>
           </div>
         </div>
-        <ReviewMap points={points} shapes={shapes} fit={fit} outline={outline} depthOn={depthOn} setDepthOn={setDepthOn} depth={depth} testid="judgment-review-map" />
+        <ReviewMap points={points} shapes={shapes} fit={fit} outline={outline} depthOn={depthOn} setDepthOn={setDepthOn} depth={depth} profile="nd" testid="judgment-review-map" />
         <div className="min-w-0 @4xl:[grid-area:form]">
           {item && draft ? (
             <div className="rounded-sm border border-line p-3 text-sm" data-testid="judgment-review-form">
