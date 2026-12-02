@@ -7,7 +7,7 @@ import type { Analysis, ReceptorKind } from "./types.ts";
 type Flood = Analysis["flood"];
 type FloodReceptor = Flood["receptors"][number];
 
-/** Wet = flooded at 0.1 ft or more; dry = inside the reach and not wet; unscreened = past the reach or the drawn area. */
+/** Wet = flooded at 0.1 ft or more; dry = inside the reach and not wet; unscreened = past the reach or the downstream area. */
 export type ReceptorStatus = "wet" | "dry" | "unscreened";
 
 export const WET_FT = 0.1;
@@ -162,7 +162,7 @@ export function corridorLayout(flood: Flood): CorridorLayout {
     if (status === "wet")
       detail = `${r.depthFt.toFixed(1)} ft ${r.kind === "road" ? "over the road" : "deep"}`;
     else if (status === "dry") detail = "Above the flood";
-    else if (r.outsideAoi) detail = "Outside the drawn area";
+    else if (r.outsideAoi) detail = "Outside the downstream area";
     else detail = `Past the ${km1(reachKm)} km reach`;
     const inFrame = status !== "unscreened" && r.distanceKm <= frameKm + 1e-9;
     return {

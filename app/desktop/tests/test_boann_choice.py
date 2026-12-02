@@ -1,6 +1,7 @@
-"""Boann as a choice (Nick, 2026-11-30): the screening and the flood model ask for Boann only when the desk chooses it,
-and the defaults (the screener's built-in engine, LISFLOOD-FP) write and send exactly what they did before. Both
-profiles, against a fake qgis_process and a fake runner CLI; nothing real is ever started.
+"""Boann as a choice (Nick, 2026-11-30), then the default (Nick, 2026-12-01: "default to boann"): the screening and the
+flood model ask for Boann when the desk chooses it or names no engine, and the built-in engine and LISFLOOD-FP, when
+chosen, write and send exactly what they did before. Both profiles, against a fake qgis_process and a fake runner CLI;
+nothing real is ever started.
 
     python3 app/desktop/tests/test_boann_choice.py
 """
@@ -24,6 +25,8 @@ from damit_desktop import jobtimes, layers  # noqa: E402
 from damit_desktop.algorithms import ENV_VARS, ND_ENV_VARS  # noqa: E402
 from damit_desktop.profile import profile_scope  # noqa: E402
 from fakeproc import pin_home, write_exe  # noqa: E402
+# The flood model's engine gate (engines.py) finds a fake LISFLOOD-FP and ANUGA, never this computer's own.
+from fakeproc import setup_fake_engines as setUpModule, teardown_fake_engines as tearDownModule  # noqa: E402,F401
 
 # Both suites' parameter lists. FAKE_FLOOD_ENGINE gives rundam a Flood engine enum: "new" = DamSafety Runner 3.44.0+
 # (algorithms.py FLOOD_ENGINES_TEXT), "old" = a Runner before 3.44.0, whose labels said "Apple GPU". FAKE_RUNDAM=bare
@@ -72,6 +75,8 @@ if flood:
     ENUMS["FLOOD_ENGINE"] = FLOOD_ENGINES[flood]
 if os.environ.get("FAKE_RUNDAM") == "bare":
     LISTS["rundam"] = [p for p in LISTS["rundam"] if p != "LISFLOOD_EXE"]
+if os.environ.get("FAKE_RUNDAM_EXTRA"):
+    LISTS["rundam"] = LISTS["rundam"] + os.environ["FAKE_RUNDAM_EXTRA"].split(",")
 if args[:1] == ["help"] and os.environ.get("FAKE_HELP_BARE") and args[1].endswith(":rundam"):
     print("Runs one dam.")
     sys.exit(0)
@@ -216,8 +221,11 @@ class WriteSettingsTests(unittest.TestCase):
             '    "mode": "preset",\n    "preset": "ND"\n  }\n}\n'
         )
         self.assertEqual(self.write(), before)
-        for value in (None, "", "builtin", "gpu", "lisflood", 4):
+        for value in (None, "builtin", " Builtin "):
             self.assertEqual(self.write(screen_engine=value), before, value)
+        # Since 2026-12-01 any other value (none chosen, an unknown word) is Boann, the desk's default.
+        for value in ("", "boann", "gpu", "lisflood", 4):
+            self.assertEqual(json.loads(self.write(screen_engine=value))["engine"], 4, value)
 
     def test_boann_adds_both_screeners_keys_and_nothing_else(self):
         default = json.loads(self.write())
@@ -229,17 +237,19 @@ class WriteSettingsTests(unittest.TestCase):
         self.assertEqual(boann["engine2d"], "gpu")
         self.assertEqual({k: v for k, v in boann.items() if k not in ("engine", "engine2d")}, default)
 
-    def test_screen_engine_choice(self):
-        self.assertEqual(layers.screen_engine_choice("boann"), "boann")
-        self.assertEqual(layers.screen_engine_choice(" Boann "), "boann")
-        for value in (None, "", "builtin", "gpu", "metal", 4, True):
-            self.assertEqual(layers.screen_engine_choice(value), "builtin", value)
-        self.assertEqual(layers.SCREEN_ENGINES, ("builtin", "boann"))
+    def test_screen_engine_choice_defaults_to_boann(self):
+        # Nick, 2026-12-01: "default to boann". The built-in engine only when the request names it.
+        self.assertEqual(layers.screen_engine_choice("builtin"), "builtin")
+        self.assertEqual(layers.screen_engine_choice(" Builtin "), "builtin")
+        for value in (None, "", "boann", " Boann ", "gpu", "metal", 4, True):
+            self.assertEqual(layers.screen_engine_choice(value), "boann", value)
+        self.assertEqual(layers.SCREEN_ENGINES, ("boann", "builtin"))
 
 
 class ModelsTests(unittest.TestCase):
-    def test_boann_is_a_model_and_lisflood_stays_the_default(self):
-        self.assertEqual(list(qr.MODELS), ["lisflood", "anuga", "hecras", "builtin", "boann"])
+    def test_boann_is_the_first_model_and_the_default(self):
+        self.assertEqual(list(qr.MODELS), ["boann", "lisflood", "anuga", "hecras", "builtin"])
+        self.assertEqual(qr.DEFAULT_MODEL, "boann")
         self.assertEqual(qr.model_choice("boann"), ("LISFLOOD-FP only", "lisflood", "gpu"))
         self.assertEqual(qr.model_choice("builtin"), ("LISFLOOD-FP only", "lisflood", "builtin"))
         for name in (None, "", "lisflood", "nonsense", "gpu"):
@@ -249,8 +259,11 @@ class ModelsTests(unittest.TestCase):
 
 
 class JobTimeTests(unittest.TestCase):
-    def test_boann_jobs_are_timed_apart_from_the_default_engine(self):
-        self.assertEqual(jobtimes.timed_kind("screen"), "screen")
+    def test_boann_jobs_are_timed_apart_from_the_other_engines(self):
+        # Boann is the default (2026-12-01): a job that names no engine is timed as a Boann one.
+        self.assertEqual(jobtimes.timed_kind("screen"), "screen-boann")
+        self.assertEqual(jobtimes.timed_kind("model"), "model-boann")
+        self.assertEqual(jobtimes.timed_kind("screen", screen_engine="builtin"), "screen")
         self.assertEqual(jobtimes.timed_kind("screen", screen_engine="boann"), "screen-boann")
         self.assertEqual(jobtimes.timed_kind("model", model="lisflood"), "model")
         self.assertEqual(jobtimes.timed_kind("model", model="boann"), "model-boann")
@@ -492,7 +505,9 @@ class NdFloodModelTests(Base):
             self.assertIn('Boann: model.lisflood_exe "gpu"', self.text())
             result = self.model("lisflood", dam)
             config = json.loads((Path(result["folder"]) / "runner_config.json").read_text(encoding="utf-8"))
-            self.assertEqual(config["model"], {"tier": "lisflood", "elev_datum": "NAVD88"})
+            # Field test 2026-12-01: LISFLOOD-FP goes by the path the engine gate checked (here the fake one).
+            self.assertEqual(config["model"], {"tier": "lisflood", "elev_datum": "NAVD88",
+                                               "lisflood_exe": os.environ["NDBREACH_LISFLOOD"]})
         self.assertEqual(self.runs("rundam"), [])
 
     def test_a_runner_cli_that_does_not_know_boann_is_named(self):

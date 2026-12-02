@@ -133,6 +133,16 @@ export type DamRecord = {
   isNew?: boolean;
   /** A note shown with the screen (sample records). */
   sampleNote?: string;
+  /**
+   * A sample record that ships with the desk (samples.ts SAMPLE_DAMS). Badged "Sample" in the dam list. Never set from
+   * an id: ND00199 is also a real NID dam, and a user record filled from the NID is not a sample.
+   */
+  isSample?: boolean;
+  /**
+   * "I checked: keep my value": the user confirmed a crest more than 5 ft from the DEM crest (engine.ts DEM_STOP_FT),
+   * so the mismatch is a warning, not a stop. Cleared when the crest or the DEM crest changes (store.ts applyPatch).
+   */
+  demCheckedKeep?: boolean;
   /** LISFLOOD-FP export settings. Default: 10 m cells, point = breach location in UTM 14N. */
   lisflood?: { cellSizeM?: number; pointX?: number; pointY?: number };
   /** Reservoir surface area at the top of dam (acres). Sets the storage-depth curve for routing. */
@@ -175,6 +185,12 @@ export type DamRecord = {
   /** Old option: ACER TM 11 judgment zone counts as probable loss of life (High, 5.3). Default false: a judgment-zone
    *  home is Medium by rule (Nick, 2026-10-30), as damsuite classify_nd now defaults. */
   judgmentAsProbable?: boolean;
+  /**
+   * North Dakota profile: the habitability rule ndhazard:classify applies (its HABITABLE_RULE). "reviewed" = only ND 911
+   * address points and engineer-reviewed structures count as habitable; absent or "legacy" = Hazard's existing rule.
+   * Set by Structure Review's "Reclassify with the reviewed rule" and kept for the next Classify.
+   */
+  habitableRule?: "legacy" | "reviewed";
   /**
    * Where the hazard-screen structures come from. "nd911" (picked ND dams): ND NG911 address points inside the flood
    * strip, looked up and added automatically. "nsi" (picked dams in every other state): USACE National Structure
@@ -225,8 +241,12 @@ export type HazardResult = {
   ranPreset?: string | null;
   ranPresetLabel?: string | null;
   ranMode?: string | null;
-  /** The hits that set the class (method, class, reason), first few. */
-  driving?: { method: string; label: string; reason: string; receptors: number }[];
+  /**
+   * The hits that set the class (method, class, reason), first few. `receptors` is how many receptors each names;
+   * `receptorIds` which ones (first 50, from damit_hazard_report.json "driving"; class-drivers.ts). Absent in results
+   * from before 2026-11-27.
+   */
+  driving?: { method: string; label: string; reason: string; receptors: number; receptorIds?: string[] }[];
   /**
    * Every criteria hit damit:classify scored (damit_hazard_report.json "hits"), strongest class first, at most 300
    * (qgis_run.report_hits); `hitsTotal` is how many the run had. Absent in results from before 2026-11-21.
@@ -365,9 +385,9 @@ export type Analysis = {
     acres: number;
     /** Desk reach length (m). */
     lengthM: number;
-    /** What ended the reach: the 0.1 ft wet limit, the user's reach, or the drawn area (AOI). */
+    /** What ended the reach: the 0.1 ft wet limit, the user's reach, or the downstream area (AOI). */
     reachSource: "user" | "wet" | "aoi";
-    /** Drawn area limit, or null when no AOI is drawn (behaviour then is unchanged). */
+    /** Downstream area limit, or null when no AOI is drawn (behaviour then is unchanged). */
     aoi: {
       /** False when an AOI is drawn but cannot be used (no breach location, not a polygon, bad ring). */
       applied: boolean;
@@ -392,7 +412,7 @@ export type Analysis = {
       /** Schematic depth at the downstream exit (ft); 0.1 ft or more with limitsReach means wet at the edge. */
       edgeDepthFt: number;
       wetAtEdge: boolean;
-      /** "Limited by drawn area: X km / Y ac", or why the AOI was not applied. */
+      /** "Limited by downstream area: X km / Y ac", or why the AOI was not applied. */
       label: string;
     } | null;
     /** Flood-step review flags (also listed in Things to check), as text. */
@@ -413,11 +433,11 @@ export type Analysis = {
       velocityFps: number;
       arrivalHr: number | null;
       flooded: boolean;
-      /** Past the desk reach or outside the drawn area: no depth computed, not screened. */
+      /** Past the desk reach or outside the downstream area: no depth computed, not screened. */
       unresolved: boolean;
-      /** Unresolved because it lies outside the drawn area (AOI). */
+      /** Unresolved because it lies outside the downstream area (AOI). */
       outsideAoi: boolean;
-      /** Outside the drawn area but inside the un-clipped desk reach: how it would rank without the AOI. */
+      /** Outside the downstream area but inside the un-clipped desk reach: how it would rank without the AOI. */
       wouldBe: { ndClass: "High" | "Medium" | "Low" | null; zone: "low" | "judgment" | "high" | null; depthFt: number; velocityFps: number } | null;
       /** ACER TM 11 zone (structures only). */
       zone: "low" | "judgment" | "high" | null;

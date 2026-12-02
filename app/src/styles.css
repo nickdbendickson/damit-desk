@@ -591,6 +591,8 @@ tr.hl-low td:first-child, tr.hl-low th:first-child { border-left: 4px solid var(
 .hyb-root .flag-pill.critical { background: #FEE2E2; color: #B91C1C; border: 1px solid #FCA5A5; }
 .hyb-root .flag-pill.info { background: #E0F2F5; color: #0B5C6C; border: 1px solid #B7DEE6; }
 .hyb-root .hyb-form { padding: 12px; background: var(--bg); border-top: 1px solid var(--border); }
+.hyb-root .hyb-split > .hyb-form { flex: 1; min-width: 0; border-top: 0; }
+.hyb-root .hyb-map-below { min-height: 320px; border-top: 1px solid var(--border); }
 .hyb-root .hyb-inline-error { color: var(--red); font-weight: 600; font-size: 13px; margin-bottom: 8px; }
 .hyb-root .disclaimer { font-size: 11px; color: var(--muted); padding: 6px 16px; }
 @media (max-width: 900px) {

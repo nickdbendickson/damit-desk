@@ -299,6 +299,35 @@ class LiveLogAndCancelTests(Base):
         self.assertIn("last line", seen_at)
         self.assertIn("first line", text)
 
+    def test_milestones_still_reach_the_log_after_the_live_output_is_paused(self):
+        # e2e 2026-12-01: a six-pass LISFLOOD-FP run passed the live cap in pass 5 and the log stood still for an hour.
+        cmd = self.script(
+            "import time\n"
+            "for i in range(40):\n    print('run 5: LISFLOOD-FP t = %d h' % i, flush=True)\n"
+            "print('LISFLOOD-FP finished in 26.2 min', flush=True)\n"
+            "print('Run 6 with LISFLOOD-FP: 13 x 9 mi', flush=True)\n"
+            "time.sleep(2)\n"
+            "print('the end', flush=True)\n")
+        seen_at: dict[str, float] = {}
+        lines: list[str] = []
+        start = time.monotonic()
+
+        def log(line):
+            lines.append(str(line))
+            seen_at.setdefault(str(line), time.monotonic() - start)
+
+        with mock.patch.object(qr, "_LIVE_CHARS", 200), mock.patch.object(qr, "_PAUSED_BEAT_S", 3600.0):
+            code, _ = qr._run_logged(cmd, log, timeout=30)
+        self.assertEqual(code, 0)
+        self.assertTrue(any("live output paused" in ln for ln in lines))
+        self.assertLess(seen_at["Run 6 with LISFLOOD-FP: 13 x 9 mi"], 1.8, "a new model run shows while it runs")
+        self.assertIn("LISFLOOD-FP finished in 26.2 min", seen_at)
+        # logged once: not again in the rest shown at the end
+        everything = "\n".join(lines)
+        self.assertEqual(everything.count("Run 6 with LISFLOOD-FP"), 1)
+        self.assertIn("run 5: LISFLOOD-FP t = 39 h", everything)
+        self.assertIn("the end", everything)
+
     def test_cancel_stops_a_plugin_job_and_its_children(self):
         child_pid = self.root / "child.pid"
         cmd = self.script(
@@ -618,6 +647,26 @@ class BrowserApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(Path(saved["saved"]).read_bytes()[:4], b"\x89PNG")
         self.assertEqual(self.req("GET", "/api/export_dir")[1]["dir"], str((self.root / "work").resolve() / "exports"))
+
+    def test_dem_digest_for_the_rationale(self):
+        """rationale.json (2026-11-27): GET /api/dem/digest names and hashes the chosen DEM only (no path from the
+        page), and says 3DEP when none is chosen."""
+        import hashlib
+
+        self.assertEqual(self.req("GET", "/api/dem/digest", token=False)[0], 403)
+        (self.root / "work").mkdir(exist_ok=True)
+        dem = self.root / "work" / "digest.vrt"
+        dem.write_bytes(b"<VRTDataset/>")
+        self.assertEqual(self.req("POST", "/api/dem/choose", {"path": str(dem)})[0], 200)
+        status, got = self.req("GET", "/api/dem/digest?path=/etc/passwd")
+        self.assertEqual(status, 200)
+        self.assertEqual((got["kind"], got["path"], got["bytes"]), ("local", str(dem), 13))
+        self.assertEqual(got["sha256"], hashlib.sha256(b"<VRTDataset/>").hexdigest())
+        self.assertIn(".vrt", got["note"])
+        self.assertTrue(got["modified"].endswith("Z"))
+        self.assertEqual(self.req("POST", "/api/dem/clear", {})[0], 200)
+        status, got = self.req("GET", "/api/dem/digest")
+        self.assertEqual((status, got["kind"], got["sha256"]), (200, "3dep", None))
 
 
 @unittest.skipIf(os.name == "nt" or shutil.which("sh") is None, "the Linux / Mac launcher is a shell script")

@@ -6,14 +6,15 @@
  */
 import { create } from "zustand";
 
-export type CheckRow = { role: string; algorithm: string; found: boolean };
+/** timedOut: qgis_process gave no answer in time (a busy computer), which is not the same as the plugin missing. */
+export type CheckRow = { role: string; algorithm: string; found: boolean; timedOut?: boolean };
 
 export type JobStatus = {
   busy: boolean;
   /** The running (or last) job, in words: "Check QGIS hand-off", "Run the flood model", … */
   label: string | null;
   last: { label: string; ok: boolean; cancelled: boolean; partial: boolean; at: string } | null;
-  check: { ok: boolean; found: number; total: number; missing: string[]; at: string } | null;
+  check: { ok: boolean; found: number; total: number; missing: string[]; slow?: string[]; at: string } | null;
   /** No desk server answered (a page opened without bin/damit-desk). */
   noServer: boolean;
 };
@@ -31,6 +32,12 @@ export const JOB_LABEL: Record<string, string> = {
   "/api/pmp": "Atlas 14 point",
   "/api/finder": "Find fills",
   "/api/review": "Save review and re-run Classify",
+  "/api/engines/install_lisflood": "Install LISFLOOD-FP",
+  "/api/engines/locate_lisflood": "Locate LISFLOOD-FP",
+  "/api/engines/install_anuga": "Install ANUGA",
+  "/api/engines/locate_anuga": "Locate ANUGA",
+  "/api/dem/download": "Download DEM",
+  "/api/rerun_from": "Re-run the screening from a step",
 };
 
 export function jobStarted(path: string): void {
@@ -59,7 +66,23 @@ export function jobNoServer(): void {
 }
 
 export function checkSummary(rows: CheckRow[], ok: boolean, at: string): NonNullable<JobStatus["check"]> {
-  return { ok: ok && rows.length > 0 && rows.every((r) => r.found), found: rows.filter((r) => r.found).length, total: rows.length, missing: rows.filter((r) => !r.found).map((r) => r.algorithm), at };
+  return {
+    ok: ok && rows.length > 0 && rows.every((r) => r.found),
+    found: rows.filter((r) => r.found).length,
+    total: rows.length,
+    missing: rows.filter((r) => !r.found && !r.timedOut).map((r) => r.algorithm),
+    slow: rows.filter((r) => !r.found && r.timedOut).map((r) => r.algorithm),
+    at,
+  };
+}
+
+/** The check's outcome in words when it is not ready: what is missing, and what QGIS was too slow to answer for. */
+export function checkProblem(c: NonNullable<JobStatus["check"]>): string {
+  if (c.total === 0) return "qgis_process not found — install QGIS and the DamIT plugins.";
+  const parts = [];
+  if (c.missing.length) parts.push(`${c.missing.length} plugin(s) not found: ${c.missing.join(", ")}.`);
+  if (c.slow?.length) parts.push(`QGIS did not answer in time for ${c.slow.join(", ")} (a busy computer?); check again.`);
+  return parts.join(" ");
 }
 
 /** The status bar's engine line. */
@@ -68,6 +91,7 @@ export function engineText(s: Pick<JobStatus, "check" | "noServer">, server: boo
   if (!s.check) return { text: "QGIS hand-off: not checked yet", tone: "muted" };
   if (s.check.ok) return { text: `QGIS hand-off ✓ ${s.check.found}/${s.check.total} algorithms`, tone: "ok" };
   if (s.check.total === 0) return { text: "QGIS hand-off: qgis_process not found", tone: "warn" };
+  if (!s.check.missing.length && s.check.slow?.length) return { text: `QGIS hand-off: no answer in time (${s.check.slow.join(", ")})`, tone: "warn" };
   return { text: `QGIS hand-off: ${s.check.missing.length} missing (${s.check.missing.join(", ")})`, tone: "warn" };
 }
 

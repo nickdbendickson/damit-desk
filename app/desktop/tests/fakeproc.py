@@ -28,3 +28,44 @@ def pin_home(env: dict, home: Path) -> None:
     """Make Path.home() and expanduser('~') land in the test home on every OS."""
     env["HOME"] = str(home)
     env["USERPROFILE"] = str(home)
+
+
+# Fake flood engines for the pre-run gate (engines.py; Nick, 2026-12-01): a LISFLOOD-FP that carries the Runner
+# patch's marker and prints its banner for -version, and an ANUGA interpreter whose `-c "import anuga, gmsh"` succeeds.
+FAKE_LISFLOOD = """#!/usr/bin/env python3
+# inittm_depth: the Runner patch's marker (engines.LISFLOOD_MARKER)
+print("LISFLOOD-FP 8.3 (fake)")
+"""
+FAKE_ANUGA_PYTHON = """#!/usr/bin/env python3
+import sys
+sys.exit(0)
+"""
+
+
+def fake_engines(folder: Path) -> dict:
+    """Write a fake LISFLOOD-FP and ANUGA interpreter in folder; the environment that points the desk at them."""
+    folder.mkdir(parents=True, exist_ok=True)
+    lisflood = write_exe(folder / "lisflood", FAKE_LISFLOOD)
+    anuga = write_exe(folder / "anuga_python", FAKE_ANUGA_PYTHON)
+    return {"NDBREACH_LISFLOOD": str(lisflood), "NDBREACH_ANUGA_PYTHON": str(anuga)}
+
+
+_ENGINES = []
+
+
+def setup_fake_engines() -> None:
+    """setUpModule for a test module that runs LISFLOOD-FP / ANUGA models: the fakes for every test in it."""
+    import tempfile
+    from unittest import mock
+
+    tmp = tempfile.TemporaryDirectory()
+    patch = mock.patch.dict(os.environ, fake_engines(Path(tmp.name)))
+    patch.start()
+    _ENGINES.append((tmp, patch))
+
+
+def teardown_fake_engines() -> None:
+    while _ENGINES:
+        tmp, patch = _ENGINES.pop()
+        patch.stop()
+        tmp.cleanup()

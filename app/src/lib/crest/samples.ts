@@ -11,7 +11,7 @@ const line = (coords: [number, number][]): GeoJSONFeature => ({
   properties: {},
 });
 
-// The samples carry a dam line and a reservoir point so a drawn area has a downstream direction
+// The samples carry a dam line and a reservoir point so a downstream area has a downstream direction
 // (without them a corridor AOI fell back to "nearest edge in any direction": 100 m / 2.06 ac).
 //
 // ND00199: from the DWR-2801 DSS-WISE input shapes (117417_Input_Shapes, UTM 14N, read-only).
@@ -119,7 +119,8 @@ function nd00199Receptors(): ReceptorSeed[] {
   return valley("abs").map((r) => ({ ...r, distanceKm: (r.station * baseM) / 1000 }));
 }
 
-export const SAMPLE_DAMS: DamRecord[] = [
+/** The samples that ship with the desk; each is flagged isSample (the dam list's "Sample" badge). */
+export const SAMPLE_DAMS: DamRecord[] = ([
   {
     id: "nd00199",
     name: "Swan Buffalo Detention 12",
@@ -222,7 +223,7 @@ export const SAMPLE_DAMS: DamRecord[] = [
       },
     ],
   },
-];
+] as DamRecord[]).map((d) => ({ ...d, isSample: true }));
 
 export function blankDam(): DamRecord {
   return {
@@ -264,6 +265,10 @@ export function emptyDam(): DamRecord {
   return {
     ...blankDam(),
     name: "New dam",
+    // Field test 2026-12-01: "+ New" started on datum Local and this year, so the datum never showed as missing.
+    // Both blank until the user (or the NID / DEM) gives them.
+    statedDatum: "",
+    year: Number.NaN,
     heightFt: Number.NaN,
     lengthFt: Number.NaN,
     crestFt: Number.NaN,

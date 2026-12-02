@@ -27,6 +27,7 @@ a = Analysis(
         "damit_desktop.qgis_run",
         "damit_desktop.layers",
         "damit_desktop.localdem",
+        "damit_desktop.dem_fetch",
         "damit_desktop.progress",
         "damit_desktop.jobtimes",
     ],

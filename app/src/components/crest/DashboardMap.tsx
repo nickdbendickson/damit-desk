@@ -4,6 +4,7 @@ import L from "leaflet";
 import { extentLine, openEdgeLine } from "./extent-layer";
 import { layerKey, mountFloodLayer } from "./flood-layer";
 import "leaflet/dist/leaflet.css";
+import { WheelAfterClick } from "./map-wheel";
 import { basemaps, referenceOverlays } from "@/lib/crest/basemap";
 import { useProfile, type DeskProfile } from "@/lib/crest/profile";
 import { ArcgisExportLayer } from "./arcgis-export-layer";
@@ -24,7 +25,13 @@ export type DashPoint = {
   color: string;
   label?: string;
   ring?: boolean;
+  /** One of the receptors the class rests on (class-drivers.ts): drawn larger with a heavy outline. */
+  driver?: boolean;
 };
+
+/** A footprint or a line drawn over the points (the Structure Review map: the selected structure's outline, a rail
+ * stretch). points are [lon, lat]; closed = a polygon. */
+export type DashShape = { id: string; points: [number, number][]; closed: boolean; color: string; weight?: number };
 
 type Props = {
   depth: FloodStrip | null;
@@ -41,13 +48,19 @@ type Props = {
    */
   outline?: FloodStrip | null;
   fit: Bounds | null;
+  /** Click a receptor dot: open it in the receptor inspector (ReceptorInspector.tsx). */
+  onPick?: (id: string, source: "desk" | "classify") => void;
   /** The basemap shown first (basemap.ts id); the first one when absent. The Structure Review map opens on imagery. */
   base?: string;
   /** The desk profile, which picks the sharp aerial and the roads/rail overlay. Defaults to the desk's own profile. */
   profile?: DeskProfile;
   /** The map's focus zoom (receptor-focus.ts) goes this close; 17 by default. */
   focusZoom?: number;
+  /** Outlines and lines drawn above the depth (DashShape). */
+  shapes?: DashShape[];
 };
+
+const NO_SHAPES: DashShape[] = [];
 
 const ll = (b: Bounds) => L.latLngBounds([b.south, b.west], [b.north, b.east]);
 
@@ -150,14 +163,18 @@ function DepthLayer({ depth }: { depth: FloodStrip | null }) {
   return null;
 }
 
-export function DashboardMap({ depth, points, classify = [], arrival, hillshade, overlays, outline, fit, base, profile: profileProp, focusZoom }: Props) {
+export function DashboardMap({ depth, points, classify = [], arrival, hillshade, overlays, outline, fit, base, profile: profileProp, focusZoom, onPick, shapes = NO_SHAPES }: Props) {
   const storeProfile = useProfile((s) => s.profile);
   const profile = profileProp ?? storeProfile;
   const LAYERS = basemaps(import.meta.env, profile);
   const OVERLAYS = referenceOverlays(import.meta.env, profile);
   const first = base && LAYERS.some((b) => b.id === base) ? base : LAYERS[0].id;
+  // The groups below are rebuilt only when their points change, so the click handler is read through a ref.
+  const pick = useRef(onPick);
+  pick.current = onPick;
   return (
-    <MapContainer center={ND_CENTER} zoom={12} className="dash-leaflet" scrollWheelZoom preferCanvas>
+    <MapContainer center={ND_CENTER} zoom={12} className="dash-leaflet" scrollWheelZoom={false} preferCanvas>
+      <WheelAfterClick />
       <LayersControl position="topright">
         {LAYERS.map((b) => (
           <LayersControl.BaseLayer key={b.id} name={b.name} checked={b.id === first}>
@@ -217,8 +234,15 @@ export function DashboardMap({ depth, points, classify = [], arrival, hillshade,
           if (!classify.length) return null;
           const g = L.featureGroup();
           for (const p of classify) {
-            const m = L.circleMarker([p.lat, p.lon], { radius: 4, color: "#111", weight: 1, fillColor: p.color, fillOpacity: 0.9 });
+            const m = L.circleMarker([p.lat, p.lon], {
+              radius: p.driver ? 6 : 4,
+              color: "#111",
+              weight: p.driver ? 3 : 1,
+              fillColor: p.color,
+              fillOpacity: 0.9,
+            });
             m.bindTooltip(escHtml(p.label ?? p.name), { direction: "top" });
+            m.on("click", () => pick.current?.(p.id, "classify"));
             g.addLayer(m);
           }
           return g;
@@ -231,16 +255,31 @@ export function DashboardMap({ depth, points, classify = [], arrival, hillshade,
           const g = L.featureGroup();
           for (const p of points) {
             const m = L.circleMarker([p.lat, p.lon], {
-              radius: 6,
+              radius: p.driver ? 8 : 6,
               color: p.ring ? p.color : "#111",
-              weight: 2,
+              weight: p.driver ? 3.5 : 2,
               fillColor: p.color,
               fillOpacity: p.ring ? 0.15 : 0.95,
             });
             m.bindTooltip(escHtml(p.label ?? p.name), { direction: "top" });
+            m.on("click", () => pick.current?.(p.id, "desk"));
             g.addLayer(m);
           }
           return g;
+        }}
+      />
+      <Group
+        deps={[shapes]}
+        build={() => {
+          if (!shapes.length) return null;
+          const g = L.featureGroup();
+          for (const sh of shapes) {
+            if (sh.points.length < (sh.closed ? 3 : 2)) continue;
+            const ll2 = sh.points.map(([lon, lat]) => [lat, lon] as [number, number]);
+            const style = { color: sh.color, weight: sh.weight ?? 3, interactive: false, fill: sh.closed, fillOpacity: 0.08 };
+            g.addLayer(sh.closed ? L.polygon(ll2, style) : L.polyline(ll2, style));
+          }
+          return g.getLayers().length ? g : null;
         }}
       />
       <Group

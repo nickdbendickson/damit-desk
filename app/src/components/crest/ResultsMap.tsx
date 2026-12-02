@@ -3,6 +3,7 @@ import { MapContainer, TileLayer, LayersControl, useMap } from "react-leaflet";
 import L from "leaflet";
 import { extentLine, openEdgeLine } from "./extent-layer";
 import "leaflet/dist/leaflet.css";
+import { WheelAfterClick } from "./map-wheel";
 import { basemaps } from "@/lib/crest/basemap";
 import type { FloodStrip } from "@/lib/crest/floodstrip";
 import { ND_CENTER } from "@/lib/crest/mapview";
@@ -85,7 +86,8 @@ function Layers({ overlays, strip, points }: Omit<Props, "fit">) {
 
 export function ResultsMap({ overlays, strip, points, fit }: Props) {
   return (
-    <MapContainer center={ND_CENTER} zoom={12} className="h-[460px] w-full rounded-md border border-line" scrollWheelZoom>
+    <MapContainer center={ND_CENTER} zoom={12} className="h-[460px] w-full rounded-md border border-line" scrollWheelZoom={false}>
+      <WheelAfterClick />
       <LayersControl position="topright">
         {LAYERS.map((b, i) => (
           <LayersControl.BaseLayer key={b.id} name={b.name} checked={i === 0}>

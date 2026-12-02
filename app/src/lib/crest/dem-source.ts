@@ -15,6 +15,7 @@
 import { parseBsq, setDemOverride, type DemGrid, type DemRequest } from "./outline.ts";
 import { getServer, hasDeskServer, pickOnServer, postServer } from "./server-picker.ts";
 import { desktopToken } from "./desktop-server.ts";
+import { FINGERPRINTS, fingerprintOf, type DemDigest, type DemTile, type Fingerprint } from "./rationale.ts";
 
 type DemReply = { path?: string | null; gdalwarp?: string | null; cancelled?: boolean; error?: string };
 
@@ -67,6 +68,16 @@ export function localDemUrl(req: DemRequest): string {
   return `/api/dem?bbox=${w},${s},${e},${n}&w=${req.width}&h=${req.height}&cell=${req.cellM}`;
 }
 
+/**
+ * Metres per DEM unit for the local DEM's reads: 1 unless the desk's elevation units (Flood step, run-store.ts) say
+ * feet or US survey feet, so a DEM in feet is read as metres like 3DEP (run setup 2026-12-01: the page said
+ * "Elevations must be metres" while the run panel let feet be chosen).
+ */
+let localScale = 1;
+export function setLocalDemScale(metresPerUnit: number): void {
+  localScale = Number.isFinite(metresPerUnit) && metresPerUnit > 0 ? metresPerUnit : 1;
+}
+
 /** Read a window of the chosen DEM through the desktop server. */
 export async function fetchLocalDem(req: DemRequest, name: string, fetchFn: Fetch = fetch as unknown as Fetch): Promise<DemGrid> {
   const res = await fetchFn(localDemUrl(req), { headers: { "X-DamIT-Token": token() } });
@@ -79,7 +90,9 @@ export async function fetchLocalDem(req: DemRequest, name: string, fetchFn: Fetc
     }
     throw new Error(`The local DEM ${name} could not be read (${res.status}${why ? `: ${why}` : ""}). Choose it again, or switch back to 3DEP.`);
   }
-  return { ...req, z: parseBsq(await res.arrayBuffer(), req.width, req.height) };
+  const z = parseBsq(await res.arrayBuffer(), req.width, req.height);
+  if (localScale !== 1) for (let i = 0; i < z.length; i++) if (Number.isFinite(z[i])) z[i] *= localScale;
+  return { ...req, z };
 }
 
 function install(reply: DemReply): DemState {
@@ -145,4 +158,41 @@ export function ensureDemSource(): Promise<DemState> {
   if (state) return Promise.resolve(state);
   loading ??= loadDemSource().then((s) => (publishDemSource(s), s));
   return loading;
+}
+
+/**
+ * The chosen DEM's path, SHA-256, size and modified time for rationale.json (GET /api/dem/digest: the server reads only
+ * the DEM already chosen). null with no desk server (the web desk), or when the server cannot answer.
+ */
+export async function fetchDemDigest(fetchFn: Fetch = fetch as unknown as Fetch): Promise<DemDigest | null> {
+  if (!token()) return null;
+  try {
+    const res = await fetchFn("/api/dem/digest", { headers: { "X-DamIT-Token": token() } });
+    if (!res.ok) return null;
+    return parseDemDigest(JSON.parse(await res.text()));
+  } catch {
+    return null;
+  }
+}
+
+/** Validate GET /api/dem/digest's reply: hashes must be SHA-256 hex, a missing fingerprint is read from what it holds. */
+export function parseDemDigest(raw: unknown): DemDigest | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const o = raw as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === "string" && v ? v : null);
+  const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+  const kind = o.kind === "local" || o.kind === "3dep" ? o.kind : "unavailable";
+  const hex = (v: unknown) => (typeof v === "string" && /^[0-9a-f]{64}$/.test(v) ? v : null);
+  const fp = (v: unknown, d: { sha256: string | null; bytes: number | null; modified: string | null }): Fingerprint =>
+    FINGERPRINTS.includes(v as Fingerprint) ? (v as Fingerprint) : fingerprintOf(d);
+  const base = { sha256: hex(o.sha256), bytes: n(o.bytes), modified: str(o.modified) };
+  const tiles: DemTile[] | null = Array.isArray(o.tiles)
+    ? o.tiles
+        .filter((x): x is Record<string, unknown> => !!x && typeof x === "object")
+        .map((x) => {
+          const d = { sha256: hex(x.sha256), bytes: n(x.bytes), modified: str(x.modified) };
+          return { listedAs: str(x.listedAs) ?? "", path: str(x.path), ...d, fingerprint: fp(x.fingerprint, d), note: str(x.note) };
+        })
+    : null;
+  return { kind, path: str(o.path), ...base, note: str(o.note), fingerprint: fp(o.fingerprint, base), tiles };
 }

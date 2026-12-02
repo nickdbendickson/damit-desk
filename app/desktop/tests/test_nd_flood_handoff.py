@@ -30,6 +30,8 @@ from damit_desktop.algorithms import find_damit_cli, load_config  # noqa: E402
 from damit_desktop.handoff import FORMAT, ND_FORMAT, write_dam_folder  # noqa: E402
 from damit_desktop.profile import profile_scope  # noqa: E402
 from fakeproc import write_exe  # noqa: E402
+# The flood model's engine gate (engines.py) finds a fake LISFLOOD-FP and ANUGA, never this computer's own.
+from fakeproc import setup_fake_engines as setUpModule, teardown_fake_engines as tearDownModule  # noqa: E402,F401
 from test_nd_profile import ANALYSIS, DAM, Base  # noqa: E402
 
 #: ndbreach:rundam and ndhazard:classify as DamSafety Runner 3.112 / Hazard 2.25 publish them (the parameters and
@@ -40,8 +42,8 @@ from pathlib import Path
 args = sys.argv[1:]
 Path(os.environ["CALLS"]).open("a").write(" ".join(args) + "\n")
 LISTS = {
-    "rundam": ["DAM_ID", "NID_ID", "DAMS_FOLDER", "DEM", "DEM_Z", "DAM_POINT", "ELEV_DATUM", "METHOD", "TIER",
-               "LISFLOOD_EXE", "HEIGHT_FT", "STORAGE_ACFT", "TOP_FT", "AREA_AC", "DAM_LINES"],
+    "rundam": ["DAM_ID", "DAM_NAME", "NID_ID", "DAMS_FOLDER", "DEM", "DEM_Z", "DAM_POINT", "ELEV_DATUM", "METHOD",
+               "TIER", "LISFLOOD_EXE", "HEIGHT_FT", "STORAGE_ACFT", "TOP_FT", "AREA_AC", "DAM_LINES"],
     "classify": ["DAM_FOLDER", "DEPTH", "VELOCITY", "ARRIVAL", "DXV", "BASE_DEPTH", "SUBJECT_NID"],
 }
 ENUMS = {
@@ -145,21 +147,26 @@ class DamJsonTests(NdFloodBase):
         self.assertEqual((record["fields"]["lon"], record["fields"]["lat"]), (-97.4, 46.99))
         self.assertEqual(record["fields"]["top_of_dam_datum"], "NAVD88 ft")
 
-    def test_us_profile_keeps_the_damit_format(self):
+    def test_us_profile_writes_the_nd_format_too(self):
+        # The installed DamIT Runner 0.14.0 (damit_runner/compat/dam_record.py) loads only nd_dam_suite/dam_record.
         with profile_scope("us"):
             folder, _notes = write_dam_folder(self.root / "work", ABSARAKA, ANALYSIS)
-        self.assertEqual(json.loads((folder / "dam.json").read_text(encoding="utf-8"))["format"], FORMAT)
+        self.assertEqual(json.loads((folder / "dam.json").read_text(encoding="utf-8"))["format"], ND_FORMAT)
 
-    def test_an_earlier_desk_record_is_relabelled_in_the_nd_profile(self):
-        with profile_scope("us"):
-            folder, _notes = write_dam_folder(self.root / "work", ABSARAKA, ANALYSIS)
-        before = json.loads((folder / "dam.json").read_text(encoding="utf-8"))
-        with profile_scope("nd"):
-            _folder, notes = write_dam_folder(self.root / "work", ABSARAKA, ANALYSIS)
-        after = json.loads((folder / "dam.json").read_text(encoding="utf-8"))
-        self.assertEqual(after["format"], ND_FORMAT)
-        self.assertEqual(after["fields"], before["fields"])
-        self.assertTrue(any("relabelled" in n for n in notes), notes)
+    def test_an_earlier_damit_record_is_relabelled_in_either_profile(self):
+        for prof in ("nd", "us"):
+            with self.subTest(prof):
+                with profile_scope("us"):
+                    folder, _notes = write_dam_folder(self.root / prof, ABSARAKA, ANALYSIS)
+                old = json.loads((folder / "dam.json").read_text(encoding="utf-8"))
+                old["format"] = FORMAT   # what the desk wrote in the US profile before 2026-12-01
+                (folder / "dam.json").write_text(json.dumps(old), encoding="utf-8")
+                with profile_scope(prof):
+                    _folder, notes = write_dam_folder(self.root / prof, ABSARAKA, ANALYSIS)
+                after = json.loads((folder / "dam.json").read_text(encoding="utf-8"))
+                self.assertEqual(after["format"], ND_FORMAT)
+                self.assertEqual(after["fields"], old["fields"])
+                self.assertTrue(any("relabelled" in n for n in notes), notes)
 
     def test_an_nd_record_stays_nd_in_the_us_profile(self):
         with profile_scope("nd"):
@@ -187,7 +194,10 @@ class CliRouteTests(NdFloodBase):
         self.assertEqual(cfg["model"]["elev_datum"], "NAVD88")
         self.assertEqual(cfg["dem"]["z_units"], "meters")
         self.assertNotIn("failure_mode", cfg["breach"])
-        self.assertTrue(any("takes no dam line" in ln for ln in self.lines), self.lines)
+        # Field test 2026-12-01: the line goes where ndbreach_cli.py takes DWR dam lines (layers.dam_lines).
+        self.assertEqual(Path(cfg["layers"]["dam_lines"]).name, "dam_line.geojson")
+        self.assertEqual(cfg["layers"]["vector_crs"], "EPSG:4326")
+        self.assertTrue(any("layers.dam_lines" in ln for ln in self.lines), self.lines)
 
     def test_auto_units_stay_auto(self):
         self.assertEqual(self.run_cli(ABSARAKA)["dem"]["z_units"], "auto")
@@ -225,6 +235,23 @@ class CliSearchTests(NdFloodBase):
         with mock.patch.dict(os.environ, {"QGIS_CUSTOM_CONFIG_PATH": ""}):
             self.assertIsNone(qr.plugin_profiles(str(self.qgis)))
         self.assertIsNone(qr.plugin_profiles(None))
+
+    def test_a_run_with_no_sandbox_profile_does_not_use_the_users_cli(self):
+        old = self.plugin_cli(self.home / ".local/share/QGIS/QGIS3/profiles")
+        point = {"lisflood": {"pointX": 622352.12, "pointY": 5204572.24}}
+        with mock.patch.object(qr, "plugin_profiles", return_value=None), profile_scope("nd"):
+            result = qr.run_model(
+                {**ABSARAKA, **point, "demPath": str(self.dem)},
+                ANALYSIS,
+                str(self.root / "work"),
+                self.log,
+            )
+        self.assertTrue(result["ok"], self.lines)
+        calls = Path(os.environ["CALLS"]).read_text(encoding="utf-8")
+        self.assertNotIn("CLI ", calls)
+        self.assertNotIn(old.name, calls)
+        self.assertIn("run ndbreach:rundam", calls)
+        self.assertTrue(any("own QGIS profiles" in ln for ln in self.lines), self.lines)
 
     def test_the_cli_runs_with_the_desks_own_qgis_env_python(self):
         env = self.root / "ndqgis"

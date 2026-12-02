@@ -12,7 +12,8 @@
 import { create } from "zustand";
 import type { HazardResult } from "./types.ts";
 
-export type Habitable = "yes" | "no" | "";
+/** unsure: the engineer looked and could not tell (ND: saved as Hazard's category "Unverified"). */
+export type Habitable = "yes" | "no" | "unsure" | "";
 /** house = house on foundation, mobile = mobile home, other = not a dwelling (people work or gather there). */
 export type Kind = "house" | "mobile" | "other" | "";
 
@@ -30,6 +31,8 @@ export type SavedDecision = {
   note: string;
   reviewer: string;
   date: string;
+  /** ND: when the desk saved it ("YYYY-MM-DD HH:MM", its Saved_At column); "" or absent when saved in QGIS. */
+  time?: string;
   /** US: DamIT Hazard's occupancy ("" = not recorded). */
   occupancy: string;
   /** ND: where it was saved: "desk" (the desk's Saved_By column) or "qgis" (QGIS's Review tab); null when unknown (US). */
@@ -64,6 +67,10 @@ export type ReviewRow = {
   reasons: string[];
   at: [number, number] | null;
   bbox: [number, number, number, number] | null;
+  /** The footprint (or the point's buffer circle) as [lon, lat] points, for the review map; [] when not known. */
+  shape: [number, number][];
+  /** The 911 address point's date (ND GIS Hub DateUpdate, YYYY-MM-DD); "" for a structure without one. */
+  date911: string;
   decision: SavedDecision | null;
 };
 
@@ -76,9 +83,19 @@ export type RunCounts = {
   high: number;
   judgment: number;
   persons: number;
+  /** Hazard's other layers (ND): overtopped road stretches (all, ND High, ND Medium), inundated rail stretches (all,
+   * High), flooded bridges / culverts / crossings and flooded dams in series. */
+  roads: number;
+  roadsHigh: number;
+  roadsMedium: number;
+  rail: number;
+  railHigh: number;
+  crossings: number;
+  damsInSeries: number;
 };
 
-export type RunSummary = { nd: string | null; tm11: string | null; lij: number | null; time: string | null; counts: RunCounts };
+/** rule: the habitability rule the run applied ("legacy" or "reviewed", from Hazard's summary), null when unknown. */
+export type RunSummary = { nd: string | null; tm11: string | null; lij: number | null; time: string | null; counts: RunCounts; rule: string | null };
 
 export type ReviewList = {
   profile: Profile;
@@ -106,6 +123,10 @@ export type ReviewOutcome = {
   file: string;
   reclassified: boolean;
   at: string;
+  /** Rail / bridge / dam-in-series decisions written (judgment_review.py). */
+  judgmentWritten: number;
+  /** The habitability rule this re-run used ("reviewed" / "legacy"), null when it was not set. */
+  rule: string | null;
 };
 
 /** A decision being made in the desk (not saved yet). clear = remove the saved decision. occupancy: US only. */
@@ -141,12 +162,19 @@ function parseCounts(v: unknown): RunCounts {
     high: n("high"),
     judgment: n("judgment"),
     persons: n("persons"),
+    roads: n("roads"),
+    roadsHigh: n("roadsHigh"),
+    roadsMedium: n("roadsMedium"),
+    rail: n("rail"),
+    railHigh: n("railHigh"),
+    crossings: n("crossings"),
+    damsInSeries: n("damsInSeries"),
   };
 }
 
 export function parseSummary(v: unknown): RunSummary {
   const o = (v && typeof v === "object" ? v : {}) as Record<string, unknown>;
-  return { nd: str(o.nd) || null, tm11: str(o.tm11) || null, lij: num(o.lij), time: str(o.time) || null, counts: parseCounts(o.counts) };
+  return { nd: str(o.nd) || null, tm11: str(o.tm11) || null, lij: num(o.lij), time: str(o.time) || null, counts: parseCounts(o.counts), rule: o.rule === "legacy" || o.rule === "reviewed" ? o.rule : null };
 }
 
 function parseSaved(v: unknown): SavedDecision | null {
@@ -155,12 +183,13 @@ function parseSaved(v: unknown): SavedDecision | null {
   const hab = str(o.habitable);
   const kind = str(o.kind);
   return {
-    habitable: hab === "yes" || hab === "no" ? hab : "",
+    habitable: hab === "yes" || hab === "no" || hab === "unsure" ? hab : "",
     kind: kind === "house" || kind === "mobile" || kind === "other" ? kind : "",
     persons: num(o.persons),
     note: str(o.note),
     reviewer: str(o.reviewer),
     date: str(o.date),
+    time: str(o.time),
     occupancy: OCCUPANCIES.includes(str(o.occupancy)) ? str(o.occupancy) : "",
     savedBy: o.savedBy === "desk" || o.savedBy === "qgis" ? o.savedBy : null,
   };
@@ -219,6 +248,8 @@ export function parseReviewList(raw: unknown): ReviewList | null {
       reasons: strings(x.reasons),
       at: pair(x.at),
       bbox: box(x.bbox),
+      shape: Array.isArray(x.shape) ? (x.shape as unknown[]).map(pair).filter((p): p is [number, number] => p != null) : [],
+      date911: /^\d{4}-\d{2}-\d{2}$/.test(str(x.date911)) ? str(x.date911) : "",
       decision: parseSaved(x.decision),
     });
   }
@@ -253,6 +284,8 @@ export function parseOutcome(v: unknown): ReviewOutcome | null {
     file: str(o.file),
     reclassified: o.reclassified === true,
     at: str(o.at),
+    judgmentWritten: num(o.judgmentWritten) ?? 0,
+    rule: o.rule === "legacy" || o.rule === "reviewed" ? o.rule : null,
   };
 }
 
@@ -260,6 +293,7 @@ export function parseOutcome(v: unknown): ReviewOutcome | null {
 export function draftComplete(d: Draft | undefined, profile: Profile = "nd"): boolean {
   if (!d) return false;
   if (d.clear) return true;
+  if (d.habitable === "unsure") return profile === "nd";
   return d.habitable === "no" || (d.habitable === "yes" && (profile === "us" || d.kind !== ""));
 }
 
@@ -293,7 +327,7 @@ export function setHabitable(d: Draft, hab: Habitable, profile: Profile = "nd"):
     const agrees = !occ || (hab === "yes") === (OCCUPANCY_LIVED as readonly string[]).includes(occ);
     return { ...d, habitable: hab, kind: "", persons: null, occupancy: agrees ? occ : "", clear: false };
   }
-  if (hab === "no") return { ...d, habitable: "no", kind: "", persons: null, clear: false };
+  if (hab === "no" || hab === "unsure") return { ...d, habitable: hab, kind: "", persons: null, clear: false };
   return { ...d, habitable: hab, kind: hab === "yes" ? d.kind || "house" : d.kind, clear: false };
 }
 
@@ -427,21 +461,22 @@ export type KeyAction =
   | { kind: "save" }
   | { kind: "help" };
 
-/** The keyboard shortcuts, for the help line. */
+/** The keyboard shortcuts, for the help line (owner's request 2026-12-01: H, M, N, U, arrows and Enter, so twenty
+ * structures take minutes). */
 export const SHORTCUTS: [string, string][] = [
-  ["J / ↓", "next"],
-  ["K / ↑", "previous"],
-  ["Enter", "next not decided"],
-  ["Y", "habitable"],
+  ["H", "habitable – house on foundation"],
+  ["M", "habitable – mobile home"],
   ["N", "not habitable"],
-  ["H", "house"],
-  ["M", "mobile home"],
-  ["D", "not a dwelling"],
-  ["P", "persons"],
+  ["U", "unsure (stays unverified)"],
+  ["D", "habitable – not a dwelling (people work there)"],
+  ["↓ / J", "next"],
+  ["↑ / K", "previous"],
+  ["Enter", "next not decided"],
   ["E", "note"],
-  ["U", "undo my change"],
+  ["P", "persons"],
+  ["Z", "undo my change"],
   ["X", "remove the saved decision"],
-  ["Ctrl/⌘ S", "save and re-run"],
+  ["Ctrl/⌘ S", "save and reclassify"],
   ["?", "show keys"],
 ];
 
@@ -450,43 +485,35 @@ export function keyAction(e: { key: string; ctrlKey?: boolean; metaKey?: boolean
   const k = e.key;
   if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === "s") return { kind: "save" };
   if (e.ctrlKey || e.metaKey || e.altKey) return null;
-  switch (k) {
+  switch (k.length === 1 ? k.toLowerCase() : k) {
     case "ArrowDown":
     case "j":
-    case "J":
       return { kind: "move", by: 1 };
     case "ArrowUp":
     case "k":
-    case "K":
       return { kind: "move", by: -1 };
     case "Enter":
       return { kind: "next-open" };
     case "y":
-    case "Y":
       return { kind: "habitable", value: "yes" };
     case "n":
-    case "N":
       return { kind: "habitable", value: "no" };
+    case "u":
+      return { kind: "habitable", value: "unsure" };
     case "h":
-    case "H":
       return { kind: "type", value: "house" };
     case "m":
-    case "M":
       return { kind: "type", value: "mobile" };
     case "d":
-    case "D":
       return { kind: "type", value: "other" };
     case "p":
-    case "P":
       return { kind: "focus", field: "persons" };
     case "e":
-    case "E":
       return { kind: "focus", field: "note" };
-    case "u":
-    case "U":
+    case "z":
+    case "Backspace":
       return { kind: "undo" };
     case "x":
-    case "X":
       return { kind: "remove" };
     case "?":
       return { kind: "help" };
@@ -501,6 +528,7 @@ export function decisionText(d: (Pick<Draft, "habitable" | "kind" | "persons" | 
   if (d.clear) return "remove decision";
   const occ = d.occupancy ? `, ${d.occupancy.replace("_", " ")}` : "";
   if (d.habitable === "no") return `not habitable${occ}`;
+  if (d.habitable === "unsure") return "unsure (unverified)";
   if (d.habitable === "yes") {
     if (!d.kind) return `habitable${occ}${d.persons != null ? `, ${d.persons} persons` : ""}`;
     return `habitable, ${KIND_LABEL[d.kind].toLowerCase()}${d.persons != null ? `, ${d.persons} persons` : ""}`;
@@ -508,26 +536,56 @@ export function decisionText(d: (Pick<Draft, "habitable" | "kind" | "persons" | 
   return "";
 }
 
-/** Before / after rows for Save and re-run: [label, before, after, changed]. */
+/** Before / after rows for Save and reclassify: [label, before, after, changed]. ND adds the habitability rule and
+ * Hazard's roads, rail, bridges and dams in series. */
 export function compareRows(o: Pick<ReviewOutcome, "before" | "after">, us = false): [string, string, string, boolean][] {
   const b = o.before;
   const a = o.after;
   const t = (v: string | null) => v ?? "—";
   const f = (v: number | null) => (v == null ? "—" : v.toFixed(1));
+  const c = (k: keyof RunCounts): [string, string] => [String(b.counts[k]), String(a.counts[k])];
+  const ruleText = (r: string | null) => (r === "reviewed" ? "911 / reviewed" : r === "legacy" ? "existing rule" : "—");
   const rows: [string, string, string][] = [
     [us ? "Suggested class" : "ND class", t(b.nd), t(a.nd)],
     ["ACER TM 11 class", t(b.tm11), t(a.tm11)],
     ["Lives in jeopardy (LIJ)", f(b.lij), f(a.lij)],
-    ["Wet structures", String(b.counts.wet), String(a.counts.wet)],
-    ["Habitable", String(b.counts.habitable), String(a.counts.habitable)],
-    ["Unverified", String(b.counts.unverified), String(a.counts.unverified)],
-    ["Reviewed", String(b.counts.reviewed), String(a.counts.reviewed)],
-    ["Habitable in the high-danger zone", String(b.counts.high), String(a.counts.high)],
-    ["Habitable in the judgment zone", String(b.counts.judgment), String(a.counts.judgment)],
-    ["Persons in wet habitable structures", String(b.counts.persons), String(a.counts.persons)],
+    ["Habitability rule", ruleText(b.rule), ruleText(a.rule)],
+    ["Wet structures", ...c("wet")],
+    ["Habitable flooded", ...c("habitable")],
+    ["Unverified", ...c("unverified")],
+    ["Reviewed", ...c("reviewed")],
+    ["Habitable in the high-danger zone", ...c("high")],
+    ["Habitable in the judgment zone", ...c("judgment")],
+    ["Persons in wet habitable structures", ...c("persons")],
+    ["Roads overtopped", ...c("roads")],
+    ["Roads overtopped, ND High", ...c("roadsHigh")],
+    ["Rail stretches inundated", ...c("rail")],
+    ["Rail stretches, ND High", ...c("railHigh")],
+    ["Bridges / culverts in the flood", ...c("crossings")],
+    ["Dams in series in the flood", ...c("damsInSeries")],
   ];
-  // Figures neither run has (TM 11 and LIJ for DamIT Hazard; zones and persons for it too) are left out.
-  return rows.filter(([l, x, y]) => !(us && x === y && (x === "—" || (x === "0" && /zone|Persons/.test(l))))).map(([l, x, y]) => [l, x, y, x !== y]);
+  // Figures neither run has (TM 11, LIJ, rule, zones, persons, roads and rail for DamIT Hazard) are left out.
+  const nd = /rule|Roads|Rail|Bridges|Dams in series/;
+  return rows
+    .filter(([l, x, y]) => !(us && x === y && (x === "—" || (x === "0" && (/zone|Persons/.test(l) || nd.test(l))))))
+    .filter(([l, x, y]) => !(us && nd.test(l) && x === y))
+    .map(([l, x, y]) => [l, x, y, x !== y]);
+}
+
+/** The rows of compareRows that changed, in words, for a one-line summary ("ND class High → Medium; ..."). */
+export function changedText(rows: [string, string, string, boolean][]): string {
+  return rows
+    .filter((r) => r[3])
+    .map(([l, b, a]) => `${l} ${b} → ${a}`)
+    .join("; ");
+}
+
+/** The reviewer's name: the one set in the desk (Settings, kept in this browser), else the computer's login name the
+ * server read (structure_review.default_reviewer). */
+export const REVIEWER_KEY = "damit-desk.reviewer";
+
+export function reviewerName(saved: string | null | undefined, osUser: string): string {
+  return (saved ?? "").trim() || osUser.trim();
 }
 
 /** Where the desk keeps a review's unsaved choices in this browser (one structures layer each). */
@@ -537,6 +595,7 @@ export const draftKey = (gpkg: string) => `damit-desk.review-drafts:${gpkg}`;
 export function clearReviewDrafts(gpkg: string): void {
   try {
     globalThis.localStorage?.removeItem(draftKey(gpkg));
+    globalThis.localStorage?.removeItem(`damit-desk.judgment-drafts:${gpkg}`);
   } catch {
     /* blocked storage: nothing was kept */
   }
@@ -549,7 +608,16 @@ export const useReviewOutcome = create<{ outcome: (ReviewOutcome & { damId: stri
 }));
 
 /** What Save and re-run hands the plugin panel's job starter (the panel holds the work folder and rasters). */
-let pending: { damId: string; gpkg: string; reviewer: string; decisions: SentDecision[] } | null = null;
+let pending: {
+  damId: string;
+  gpkg: string;
+  reviewer: string;
+  decisions: SentDecision[];
+  /** Rail / bridge / dam-in-series decisions (judgment-review.ts). */
+  judgment?: unknown[];
+  /** "reviewed": re-classify with habitable_rule = reviewed (ndhazard:classify HABITABLE_RULE). */
+  habitableRule?: "reviewed" | "legacy";
+} | null = null;
 
 export function setPendingReview(p: typeof pending): void {
   pending = p;
@@ -562,3 +630,13 @@ export function takePendingReview(damId: string): Omit<NonNullable<typeof pendin
   pending = null;
   return rest;
 }
+
+/** The review screen is open: the desk hides its side panels (wide mode) so the list, the map and the decision get the
+ * whole width, and shows them again when the review closes. */
+export const useReviewFocus = create<{ open: boolean; set: (open: boolean) => void }>((set) => ({
+  open: false,
+  set: (open) => set({ open }),
+}));
+
+/** Where the desk keeps a result's unsaved judgment choices in this browser. */
+export const judgmentDraftKey = (gpkg: string) => `damit-desk.judgment-drafts:${gpkg}`;

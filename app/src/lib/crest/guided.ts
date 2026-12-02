@@ -32,9 +32,25 @@ export type BuildStatus = { busy: string | null; error: string | null };
 export const GUIDED_LABEL: Record<GuidedKey, string> = {
   record: "Dam record",
   breach: "Breach",
-  terrain: "Terrain layer",
+  terrain: "Flood (terrain layer)",
   review: "Review results",
 };
+
+/** The guided cards in order: Next walks Record → Breach → Flood → Review (field test 2026-12-01: it skipped to Flood). */
+export const GUIDED_ORDER: readonly GuidedKey[] = ["record", "breach", "terrain", "review"];
+
+/** Where Next goes from a guided card: the next card, or after Review the Results step of the desk. */
+export function guidedNext(key: GuidedKey): { key: GuidedKey; label: string } | { step: "results"; label: string } {
+  const i = GUIDED_ORDER.indexOf(key);
+  const k = GUIDED_ORDER[i + 1];
+  return k ? { key: k, label: GUIDED_LABEL[k] } : { step: "results", label: "Results" };
+}
+
+/** Where Back goes from a guided card: the card before, or null on the first card. */
+export function guidedPrev(key: GuidedKey): { key: GuidedKey; label: string } | null {
+  const k = GUIDED_ORDER[GUIDED_ORDER.indexOf(key) - 1];
+  return k ? { key: k, label: GUIDED_LABEL[k] } : null;
+}
 
 /**
  * What is wrong with the record's latitude and longitude, or null: missing, out of range, or the two swapped (a

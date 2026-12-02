@@ -26,6 +26,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 
 from damit_desktop import layers, localdem
@@ -172,6 +173,155 @@ def list_dir(path: str | None, mode: str = "dem", settings_file: Path | None = N
 
 def dem_state(settings_file: Path | None) -> dict:
     return {"path": localdem.read_dem_path(settings_file), "gdalwarp": localdem.find_gdalwarp()}
+
+
+#: Largest file dem_digest hashes (2 GiB, a few seconds): the DEM itself and each tile a .vrt lists. A bigger file is
+#: pinned by its path, size and modified time instead (Nick, 2026-12-01: "record the file size and date for anything
+#: over the limit so it's still traceable").
+DEM_DIGEST_CAP = 2 * 1024 * 1024 * 1024
+#: Hashes already taken, per (path, size, mtime_ns); kept on disk beside the settings file as well, so a big mosaic's
+#: tiles are read once per file version, not on every export or after a restart.
+_DEM_DIGESTS: dict[tuple[str, int, int], str] = {}
+DEM_DIGEST_CACHE = "dem-digests.json"
+_DEM_CACHE_MAX = 50000
+
+
+def _iso_mtime(st) -> str:
+    import datetime as _dt
+    return _dt.datetime.fromtimestamp(st.st_mtime, _dt.timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _load_digest_cache(cache: Path | None) -> None:
+    if not cache or not cache.is_file():
+        return
+    try:
+        data = json.loads(cache.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    for row in data.get("files", []) if isinstance(data, dict) else []:
+        try:
+            path, size, mtime_ns, sha = row
+        except (TypeError, ValueError):
+            continue
+        if isinstance(path, str) and isinstance(size, int) and isinstance(mtime_ns, int) and isinstance(sha, str) \
+                and re.fullmatch(r"[0-9a-f]{64}", sha):
+            _DEM_DIGESTS.setdefault((path, size, mtime_ns), sha)
+
+
+def _save_digest_cache(cache: Path | None) -> None:
+    if not cache:
+        return
+    rows = [[k[0], k[1], k[2], v] for k, v in list(_DEM_DIGESTS.items())[-_DEM_CACHE_MAX:]]
+    try:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cache.with_name(cache.name + ".tmp")
+        tmp.write_text(json.dumps({"format": "damit_desk/dem_digests", "files": rows}), encoding="utf-8")
+        os.replace(tmp, cache)
+    except OSError:
+        pass  # a cache only: the next export hashes again
+
+
+def _file_digest(p: Path, cap: int) -> tuple[dict, bool]:
+    """One file's {path, sha256, bytes, modified, fingerprint, note}, and whether a new hash was taken. Over the cap,
+    or unreadable, the path, size and modified time still pin it (fingerprint "size and modified time")."""
+    try:
+        st = p.stat()
+    except OSError as exc:
+        return ({"path": str(p), "sha256": None, "bytes": None, "modified": None, "fingerprint": "none",
+                 "note": f"could not be read: {exc.strerror or exc}"}, False)
+    out = {"path": str(p), "sha256": None, "bytes": st.st_size, "modified": _iso_mtime(st),
+           "fingerprint": "size and modified time", "note": None}
+    if st.st_size > cap:
+        out["note"] = (f"larger than the {cap // (1024 * 1024)} MB hashing limit, so not hashed; "
+                       "pinned by path, size and modified time.")
+        return out, False
+    key = (str(p), st.st_size, st.st_mtime_ns)
+    digest = _DEM_DIGESTS.get(key)
+    fresh = False
+    if digest is None:
+        h = hashlib.sha256()
+        try:
+            with open(p, "rb") as f:
+                for block in iter(lambda: f.read(1 << 20), b""):
+                    h.update(block)
+        except OSError as exc:
+            out["note"] = f"could not be read ({exc.strerror or exc}), so not hashed; pinned by size and modified time."
+            return out, False
+        digest = _DEM_DIGESTS[key] = h.hexdigest()
+        fresh = True
+    out["sha256"] = digest
+    out["fingerprint"] = "sha256"
+    return out, fresh
+
+
+def vrt_sources(vrt: Path) -> list[tuple[str, Path | None]]:
+    """The files a .vrt lists (every <SourceFilename>, in order, each once): (as written, resolved path). A relative
+    path is resolved against the .vrt's own folder (relativeToVRT, and also when the flag is missing: the desk reads
+    the .vrt from its folder). A GDAL virtual path (/vsicurl/..., /vsizip/...) resolves to None: not a local file."""
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.parse(vrt).getroot()
+    except (OSError, ET.ParseError):
+        return []
+    seen: set[str] = set()
+    out: list[tuple[str, Path | None]] = []
+    for el in root.iter("SourceFilename"):
+        raw = (el.text or "").strip()
+        if not raw or raw in seen:
+            continue
+        seen.add(raw)
+        if raw.lower().startswith("/vsi"):
+            out.append((raw, None))
+            continue
+        q = Path(raw if os.sep == "\\" else raw.replace("\\", "/"))  # a .vrt written on Windows, read on Linux
+        if not q.is_absolute():
+            q = vrt.parent / q
+        out.append((raw, Path(os.path.normpath(q))))
+    return out
+
+
+def dem_digest(settings_file: Path | None, cap: int = DEM_DIGEST_CAP) -> dict:
+    """The desk's chosen DEM for rationale.json: its path, SHA-256, size and modified time (2026-11-27). Takes no path
+    from the page: only the DEM already chosen (and, for a .vrt, the files it lists) is read. 3DEP (none chosen) has no
+    file to hash. A file over `cap` is not hashed but keeps its path, size and modified time. A .vrt's own text is
+    hashed and so is every tile it lists, each under the same cap (Nick, 2026-12-01: "otherwise a changed tile goes
+    unnoticed"); "tiles" lists them. Hashes are kept per (path, size, mtime) in memory and in dem-digests.json beside
+    the settings file, so a mosaic's tiles are read once per file version."""
+    path = localdem.read_dem_path(settings_file)
+    if not path:
+        return {"kind": "3dep", "path": None, "sha256": None, "bytes": None, "modified": None, "fingerprint": "none",
+                "note": "USGS 3DEP elevation service: no file to hash.", "tiles": None}
+    cache = Path(settings_file).parent / DEM_DIGEST_CACHE if settings_file else None
+    _load_digest_cache(cache)
+    p = Path(path)
+    main, fresh = _file_digest(p, cap)
+    out = {"kind": "local", **main, "tiles": None}
+    if main["note"]:
+        out["note"] = "the DEM file " + main["note"]
+    if p.suffix.lower() == ".vrt" and main["bytes"] is not None:
+        tiles = []
+        for listed, q in vrt_sources(p):
+            if q is None:
+                tiles.append({"listedAs": listed, "path": None, "sha256": None, "bytes": None, "modified": None,
+                              "fingerprint": "none", "note": "a GDAL virtual path (not a local file), not hashed."})
+                continue
+            t, new = _file_digest(q, cap)
+            fresh = fresh or new
+            tiles.append({"listedAs": listed, **t})
+        out["tiles"] = tiles
+        hashed = sum(1 for t in tiles if t["fingerprint"] == "sha256")
+        pinned = sum(1 for t in tiles if t["fingerprint"] == "size and modified time")
+        missing = len(tiles) - hashed - pinned
+        parts = [f"{hashed} of {len(tiles)} tiles hashed"]
+        if pinned:
+            parts.append(f"{pinned} pinned by size and modified time (over the limit or unreadable)")
+        if missing:
+            parts.append(f"{missing} not found or not local")
+        lead = out["note"] + "; " if out["note"] else "SHA-256 of the .vrt text; "
+        out["note"] = lead + ", ".join(parts) + "."
+    if fresh:
+        _save_digest_cache(cache)
+    return out
 
 
 def choose_dem(settings_file: Path | None, path: str) -> dict:

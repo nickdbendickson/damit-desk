@@ -75,6 +75,14 @@ export function isNidId(v: unknown): v is string {
 export const DESK_SAMPLE_IDS: ReadonlySet<string> = new Set(["SAMPLE-4031", "DESK-014"]);
 
 /**
+ * The dam list's "Sample" badge: a record that ships with the desk (samples.ts flags each one isSample). Never read
+ * from the NID ID: ND00199 is both a sample and a real NID dam, and a user record filled from the NID is not a sample.
+ */
+export function isSampleRecord(dam: Pick<DamRecord, "isSample">): boolean {
+  return dam.isSample === true;
+}
+
+/**
  * The ids a record goes out under (same rule as desktop/damit_desktop/handoff.py handoff_ids): dam_id is the NID ID
  * when the record has one (nidId, else nid), else the desk record's own id, never a made-up NID ID.
  */
@@ -349,6 +357,8 @@ export function prefillPatch(
       // A different dam starts as an existing dam; "New dam" is never carried over or inferred.
       isNew: undefined,
       sampleNote: undefined,
+      isSample: undefined,
+      demCheckedKeep: undefined,
       geometry: undefined,
       reachKm: undefined,
       // Real receptors: a picked dam drops the generic demo seeds. ND dams use ND 911 address points
@@ -502,6 +512,9 @@ export function demElevationsPatch(dam: DamRecord, crestFt: number, streambedFt:
   };
 }
 
+/** "Tie to DEM crest" refuses a crest this far (ft) from the DEM crest unless the user confirms it (engine.ts DEM_STOP_FT). */
+export const DEM_TIE_CONFIRM_FT = 5;
+
 export type DemTieOffer = {
   /** Patch to apply, or null when nothing should be written (no DEM crest, or a mismatch to review). */
   patch: Partial<DamRecord> | null;
@@ -511,6 +524,11 @@ export type DemTieOffer = {
   /** Set when the record crest and the DEM crest differ by more than 100 ft (after any local shift). */
   review: string | null;
   note: string;
+  /**
+   * Set when the crest is more than 5 ft (but not 100 ft) from the DEM crest and the tie was not confirmed: the patch
+   * is null until demTieOffer is called again with `confirmed`.
+   */
+  needsConfirm?: string | null;
 };
 
 /** Datum is blank or Local: the record elevations need a NAVD 88 tie before they mean anything absolute. */
@@ -522,9 +540,11 @@ export function needsDemTie(dam: DamRecord): boolean {
  * Record-step DEM tie for a blank or local datum, the same rule as the Runner:
  * a crest of 0-300 ft is a local value and every elevation (crest, streambed, spillway, normal pool) is moved to
  * NAVD 88 by the offset DEM mid-crest minus record crest. A larger crest is taken as already NAVD 88-like; if it
- * is more than 100 ft from the DEM crest the tie is not offered and the record is flagged for review.
+ * is more than 100 ft from the DEM crest the tie is not offered and the record is flagged for review. Over 5 ft (field
+ * test 2026-12-01: it took anything up to 100 ft) the tie waits for the user to confirm the value (`confirmed`).
+ * Every stated elevation moves with the crest: streambed, spillway, normal pool and an entered starting pool.
  */
-export function demTieOffer(dam: DamRecord, demName = "DEM mid-crest"): DemTieOffer {
+export function demTieOffer(dam: DamRecord, demName = "DEM mid-crest", confirmed = false): DemTieOffer {
   const dem = dam.demCrestFt;
   const crest = dam.crestFt;
   if (!needsDemTie(dam)) return { patch: null, mode: null, offsetFt: null, review: null, note: "Datum is stated; no DEM tie needed." };
@@ -544,6 +564,16 @@ export function demTieOffer(dam: DamRecord, demName = "DEM mid-crest"): DemTieOf
       note: "Not tied.",
     };
   }
+  if (mismatch > DEM_TIE_CONFIRM_FT && !confirmed) {
+    return {
+      patch: null,
+      mode: local ? "local" : "as-is",
+      offsetFt: null,
+      review: null,
+      needsConfirm: `Record crest ${crest} ft ${local ? `ties to ${tiedCrest} ft, ` : ""}${round2(mismatch)} ft from the DEM crest ${dem} ft (over ${DEM_TIE_CONFIRM_FT} ft): check the crest or the location before tying.`,
+      note: "Not tied.",
+    };
+  }
   const shift = (v: number) => (Number.isFinite(v) ? round2(v + offsetFt) : v);
   const base = demElevationsPatch(dam, tiedCrest, shift(dam.streambedFt), demName);
   const asOf = new Date().toISOString().slice(0, 10);
@@ -555,6 +585,8 @@ export function demTieOffer(dam: DamRecord, demName = "DEM mid-crest"): DemTieOf
     ...base,
     spillwayFt: shift(dam.spillwayFt),
     normalPoolFt: shift(dam.normalPoolFt),
+    ...(dam.startPoolFt != null && Number.isFinite(dam.startPoolFt) ? { startPoolFt: shift(dam.startPoolFt) } : {}),
+    ...(mismatch > DEM_TIE_CONFIRM_FT ? { demCheckedKeep: true } : {}),
     provenance: {
       ...base.provenance,
       crestFt: prov("crest (DEM-tied)", tiedCrest),

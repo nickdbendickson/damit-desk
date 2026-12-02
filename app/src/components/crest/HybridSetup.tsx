@@ -1,10 +1,14 @@
-import { lazy, Suspense, useMemo, useState, type ReactNode } from "react";
+import { lazy, Suspense, useMemo, useRef, useState, type ReactNode } from "react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
+import { MISSING_FIELD } from "@/lib/crest/checklist";
 import { boundsOf, crest, DISCLAIMER } from "@/lib/crest/dashboard";
 import { floodStrip, type FloodStrip } from "@/lib/crest/floodstrip";
 import {
   type BuildStatus,
   type GuidedKey,
   guidedFlags,
+  guidedNext,
+  guidedPrev,
   guidedSteps,
   stackFlags,
   type StepState,
@@ -13,7 +17,7 @@ import { num } from "@/lib/crest/format";
 import { outlineState } from "@/lib/crest/outline";
 import { receptorPoints } from "@/lib/crest/results";
 import { useDesk } from "@/lib/crest/store";
-import type { Analysis, DamRecord } from "@/lib/crest/types";
+import type { Analysis, DamRecord, StepId } from "@/lib/crest/types";
 import type { DashFlag } from "@/lib/crest/dashboard";
 import { ClientOnly } from "./ClientOnly";
 import type { DashPoint } from "./DashboardMap";
@@ -36,22 +40,32 @@ export type RenderStep = (
 ) => ReactNode;
 
 /**
- * Style C: guided setup. Left rail = setup steps with their state, right = a live map preview of the current record
- * and flood layer, flags stacked bottom-left of the map. The active step's form is below, fully editable (nothing is
- * locked, C4). A broken step says why on its own card (C2). The map redraws as soon as the record changes or the
+ * Style C: guided setup. Left rail = setup steps with their state, right = the active step's form, fully editable
+ * (nothing is locked, C4), with a live map preview of the record and flood layer under it, flags stacked bottom-left
+ * of the map. A broken step says why on its own card (C2). The map redraws as soon as the record changes or the
  * terrain build saves its layer (C1), with no reload.
+ *
+ * Field test 2026-12-01: the cards showed no fields above the fold and the only button, "Next: Flood", skipped the
+ * Record step. The form now sits beside the cards; a card's click opens its form and focuses the first missing field;
+ * Back / Next walk Record → Breach → Flood → Review, and Next is held by the same missing-input rule as every step
+ * (`blocked`, checklist.ts nextBlockers). The card each dam is on is kept per dam (store.ts guidedByDam).
  */
 export function HybridSetup({
   dam,
   result,
   renderStep,
+  blocked = [],
 }: {
   dam: DamRecord;
   result: Analysis;
   renderStep: RenderStep;
+  /** Missing inputs that hold Next (checklist.ts nextBlockers words). */
+  blocked?: string[];
 }) {
   const setStep = useDesk((s) => s.setStep);
-  const [active, setActive] = useState<GuidedKey>("record");
+  const setGuided = useDesk((s) => s.setGuided);
+  const active: GuidedKey = useDesk((s) => s.guidedByDam?.[s.activeId]) ?? "record";
+  const formRef = useRef<HTMLDivElement>(null);
   const [build, setBuild] = useState<BuildStatus>({ busy: null, error: null });
   const online = useOnline();
   const outline = useMemo(() => outlineState(dam, result, online), [dam, result, online]);
@@ -64,6 +78,21 @@ export function HybridSetup({
     () => (outline.state === "ready" ? outline.outline : floodStrip(dam, result).strip),
     [outline, dam, result],
   );
+
+  // Open a card's form: scrolled into view, its first missing field (else its first field) focused.
+  const open = (k: GuidedKey) => {
+    setGuided(k);
+    requestAnimationFrame(() => {
+      const root = formRef.current?.querySelector<HTMLElement>(`[data-guided="${k}"]`) ?? formRef.current;
+      if (!root) return;
+      root.scrollIntoView({ block: "start", behavior: "smooth" });
+      const want = k === "record" ? blocked.map((m) => MISSING_FIELD[m]?.target).find(Boolean) : null;
+      const el =
+        (want ? root.querySelector<HTMLElement>(want) : null) ??
+        root.querySelector<HTMLElement>("input:not([disabled]), select:not([disabled]), button:not([disabled])");
+      el?.focus({ preventScroll: true });
+    });
+  };
 
   const points = useMemo<DashPoint[]>(() => {
     const byId = new Map(result.flood.receptors.map((r) => [r.id, r]));
@@ -122,56 +151,97 @@ export function HybridSetup({
                   step={s}
                   n={i + 1}
                   current={s.key === active}
-                  onClick={() => setActive(s.key)}
+                  onClick={() => open(s.key)}
                 />
               </li>
             ))}
           </ol>
           <p className="tip">
-            Tip: nothing is locked — every auto-filled value stays editable, and the runner dialog
-            lets you override before the model starts.
+            Tip: nothing is locked. Every filled-in value stays editable; click a step to open its fields.
           </p>
         </aside>
-        <div className="hyb-map" data-testid="guided-map">
-          <ClientOnly fallback={<p className="p-4 text-sm text-muted">Loading the map…</p>}>
-            <Suspense fallback={<p className="p-4 text-sm text-muted">Loading the map…</p>}>
-              <DashboardMap
-                depth={depth}
-                points={points}
-                arrival={[]}
-                hillshade={false}
-                overlays={[]}
-                fit={fit}
-              />
-            </Suspense>
-          </ClientOnly>
-          <FlagStack flags={flags} />
+        <div className="hyb-form" ref={formRef} data-testid={`guided-form-${active}`}>
+          {current.state === "broken" && current.error ? (
+            <p className="hyb-inline-error" role="alert">
+              ⚑ {current.error}
+            </p>
+          ) : null}
+          {active === "review" ? (
+            <ReviewPane
+              steps={steps}
+              result={result}
+              onOpen={() => setStep("dashboard")}
+              onReport={() => setStep("report")}
+            />
+          ) : null}
+          {/* All three stay mounted so a terrain build keeps reporting while another step is open. */}
+          {(["record", "breach", "terrain"] as const).map((k) => (
+            <div key={k} hidden={k !== active} data-guided={k}>
+              {renderStep(k, setBuild)}
+            </div>
+          ))}
+          <GuidedNav active={active} blocked={blocked} onCard={open} onStep={setStep} />
         </div>
       </div>
-
-      <div className="hyb-form" data-testid={`guided-form-${active}`}>
-        {current.state === "broken" && current.error ? (
-          <p className="hyb-inline-error" role="alert">
-            ⚑ {current.error}
-          </p>
-        ) : null}
-        {active === "review" ? (
-          <ReviewPane
-            steps={steps}
-            result={result}
-            onOpen={() => setStep("dashboard")}
-            onReport={() => setStep("report")}
-          />
-        ) : null}
-        {/* All three stay mounted so a terrain build keeps reporting while another step is open. */}
-        {(["record", "breach", "terrain"] as const).map((k) => (
-          <div key={k} hidden={k !== active}>
-            {renderStep(k, setBuild)}
-          </div>
-        ))}
+      <div className="hyb-map hyb-map-below" data-testid="guided-map">
+        <ClientOnly fallback={<p className="p-4 text-sm text-muted">Loading the map…</p>}>
+          <Suspense fallback={<p className="p-4 text-sm text-muted">Loading the map…</p>}>
+            <DashboardMap
+              depth={depth}
+              points={points}
+              arrival={[]}
+              hillshade={false}
+              overlays={[]}
+              fit={fit}
+            />
+          </Suspense>
+        </ClientOnly>
+        <FlagStack flags={flags} />
       </div>
       <p className="disclaimer">{DISCLAIMER}</p>
     </section>
+  );
+}
+
+/** Back / Next inside the guided setup: Record → Breach → Flood → Review, then the Results step. */
+function GuidedNav({
+  active,
+  blocked,
+  onCard,
+  onStep,
+}: {
+  active: GuidedKey;
+  blocked: string[];
+  onCard: (k: GuidedKey) => void;
+  onStep: (s: StepId) => void;
+}) {
+  const prev = guidedPrev(active);
+  const next = guidedNext(active);
+  const btn = "inline-flex h-11 items-center gap-1 rounded-sm border px-4 text-sm";
+  return (
+    <nav className="mt-4 flex items-center justify-between gap-3" aria-label="Guided setup navigation" data-testid="guided-nav">
+      {prev ? (
+        <button type="button" onClick={() => onCard(prev.key)} className={`${btn} border-line bg-card text-ink`}>
+          <ChevronLeft className="size-4" aria-hidden="true" />
+          Back: {prev.label}
+        </button>
+      ) : (
+        <span />
+      )}
+      <span className="flex flex-col items-end gap-1">
+        <button
+          type="button"
+          disabled={blocked.length > 0}
+          onClick={() => ("key" in next ? onCard(next.key) : onStep(next.step))}
+          className={`${btn} border-water bg-water text-card disabled:cursor-not-allowed disabled:opacity-50`}
+          data-testid="guided-next"
+        >
+          Next: {next.label}
+          <ChevronRight className="size-4" aria-hidden="true" />
+        </button>
+        {blocked.length > 0 ? <span className="text-xs text-amber">Enter first: {blocked.join(", ")}</span> : null}
+      </span>
+    </nav>
   );
 }
 

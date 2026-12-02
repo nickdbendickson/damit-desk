@@ -10,6 +10,8 @@ import json
 import os
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -29,12 +31,14 @@ from damit_desktop.algorithms import (  # noqa: E402
 )
 from damit_desktop.handoff import resolved_failure_mode, write_dam_folder  # noqa: E402
 from fakeproc import pin_home, write_exe  # noqa: E402
+# The flood model's engine gate (engines.py) finds a fake LISFLOOD-FP and ANUGA, never this computer's own.
+from fakeproc import setup_fake_engines as setUpModule, teardown_fake_engines as tearDownModule  # noqa: E402,F401
 
 # The parameter lists of the published DamIT algorithms: damit_screener / damit_runner 0.2.0 (rundam launches the
 # model with the DamSafety Runner's parameters) and damit_hazard's damit:classify. FAKE_STYLE=nd gives rundam an
 # ND-style port's METHOD / TIER enums only.
 FAKE_QGIS = r"""#!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, time
 from pathlib import Path
 args = sys.argv[1:]
 Path(os.environ["CALLS"]).open("a").write(" ".join(args) + "\n")
@@ -69,6 +73,8 @@ ENUMS = {"MODE": ["preset", "custom"],
          "PRESET@classify": ["Custom (methods ticked below)", "FEMA P-333 baseline", "Nebraska (unverified)", "North Dakota"],
          "STATE@download": ["(none - use the extent)", "ND - North Dakota", "MN - Minnesota"]}
 if args[:1] == ["help"]:
+    if args[1] in os.environ.get("QGIS_SLOW", "").split(","):
+        time.sleep(30)   # a busy PC: qgis_process still loading plugins
     crash = [x for x in os.environ.get("QGIS_CRASH", "").split(",") if x]
     if args[1] in crash:
         sys.stderr.write("Segmentation fault\n")
@@ -264,6 +270,8 @@ class Base(unittest.TestCase):
                 "NDSUITE_DATA": "",
                 "DAMIT_DEM": "",
                 "QGIS_MISSING": "",
+                "QGIS_SLOW": "",
+                "DAMIT_HELP_TIMEOUT_S": "",
                 "FAKE_STYLE": "",
                 "FAKE_PACKAGE": "",
                 "FAKE_CLASSIFY": "",
@@ -430,6 +438,65 @@ class HandoffRunTests(Base):
         self.assertNotIn("run ", self.calls_text())
         self.assertTrue(any("not installed" in line and "DAMIT_ALG_RUNCHAIN" in line + " ".join(self.lines) for line in self.lines))
         self.assertTrue(any("ND suite ids are not used as a fallback" in line for line in self.lines))
+
+    def test_cancel_while_qgis_loads_plugins_is_a_cancel_not_a_missing_plugin(self):
+        # qgis_process help can take minutes on a busy PC (HELP_TIMEOUT_S is 600 s). Cancel stops it at once, and the
+        # job ends as cancelled: no "install the plugin" advice, and nothing about the algorithm is remembered.
+        cancel = threading.Event()
+        timer = threading.Timer(0.5, cancel.set)
+        start = time.monotonic()
+        with mock.patch.dict(os.environ, {"QGIS_SLOW": "damit_screen:preflight"}):
+            timer.start()
+            try:
+                result = qr.run_screening(DAM, ANALYSIS, str(self.root / "work"), self.log, cancel=cancel)
+            finally:
+                timer.cancel()
+        self.assertLess(time.monotonic() - start, 15)
+        self.assertTrue(result.get("cancelled"), (result, self.lines))
+        self.assertNotIn("missingAlgorithm", result)
+        self.assertIn("Cancelled. The screening was not started.", self.lines)
+        text = " ".join(self.lines)
+        self.assertNotIn("Install", text)
+        self.assertNotIn("not installed", text)
+        self.assertNotIn("run ", self.calls_text())
+        exe = qr.find_qgis_process()
+        self.assertNotIn((exe, "damit_screen:preflight"), qr._ENUM_HELP)
+        self.assertFalse(qr.help_timed_out(exe, "damit_screen:preflight"))
+
+    def test_cancel_while_qgis_loads_plugins_stops_the_data_download(self):
+        # Download layers looks up the dam's state in STATE first; that help, too, stops on Cancel, and a slow QGIS
+        # is not reported as a state missing from the list.
+        cancel = threading.Event()
+        timer = threading.Timer(0.5, cancel.set)
+        start = time.monotonic()
+        with mock.patch.dict(os.environ, {"QGIS_SLOW": "damit_data:download"}):
+            timer.start()
+            try:
+                result = qr.run_data({**DAM, "nid": "ND00199"}, ANALYSIS, str(self.root / "work"), self.log, cancel=cancel)
+            finally:
+                timer.cancel()
+        self.assertLess(time.monotonic() - start, 15)
+        self.assertTrue(result.get("cancelled"), (result, self.lines))
+        self.assertIn("Cancelled. The data download was not started.", self.lines)
+        text = " ".join(self.lines)
+        self.assertNotIn("STATE list", text)
+        self.assertNotIn("Install", text)
+        self.assertNotIn("run ", self.calls_text())
+
+    def test_the_preflight_waits_as_long_as_help(self):
+        # The preflight loads every plugin too, so it gets the same limit as qgis_process help (DAMIT_HELP_TIMEOUT_S).
+        seen = []
+        real = qr._run_logged
+
+        def spy(cmd, log, timeout=None, **kw):
+            seen.append((cmd, timeout))
+            return real(cmd, log, timeout=timeout, **kw)
+
+        with mock.patch.dict(os.environ, {"DAMIT_HELP_TIMEOUT_S": "777"}), mock.patch.object(qr, "_run_logged", spy):
+            result = qr.run_screening(DAM, ANALYSIS, str(self.root / "work"), self.log)
+        self.assertTrue(result["ok"], self.lines)
+        pre = [t for cmd, t in seen if any(a.endswith(":preflight") for a in cmd)]
+        self.assertEqual(pre, [777.0])
 
     def test_a_crashed_qgis_process_is_not_reported_as_not_installed(self):
         with mock.patch.dict(os.environ, {"QGIS_CRASH": "damit_screen:preflight"}):
@@ -667,7 +734,7 @@ class ClassificationTests(Base):
         with tempfile.TemporaryDirectory() as d:
             folder, _ = write_dam_folder(Path(d), dam, ANALYSIS)
             record = json.loads((folder / "dam.json").read_text(encoding="utf-8"))
-        self.assertEqual(record["format"], "damit/dam_record")
+        self.assertEqual(record["format"], "nd_dam_suite/dam_record")
         self.assertEqual(record["classification"]["mode"], "preset")
         self.assertEqual(record["classification"]["preset"], "NE")
         self.assertEqual(record["classification"]["tool"], "damit_crest")
@@ -1067,6 +1134,20 @@ class ToolTests(Base):
         self.assertFalse(result["ok"])
         self.assertTrue(any("No dam point" in line for line in self.lines))
         self.assertNotIn("pointpf", self.calls_text())
+
+
+class ModelLaunchedTests(unittest.TestCase):
+    def test_the_damsafety_runner_names_its_rasters_instead_of_model_launched(self):
+        # e2e 2026-12-01: ndbreach:rundam ran five LISFLOOD-FP passes (152 min) and prints DEPTH / VELOCITY / WSE /
+        # ARRIVAL, no MODEL_LAUNCHED; the desk logged "did not launch a model".
+        with tempfile.TemporaryDirectory() as tmp:
+            depth = Path(tmp) / "Depth (Max).tif"
+            depth.write_bytes(b"tif")
+            self.assertTrue(qr.model_launched(qr._outputs(f"DEPTH:\t{depth}\nFOLDER:\t{tmp}\n")))
+            self.assertFalse(qr.model_launched(qr._outputs(f"DEPTH:\t{Path(tmp) / 'missing.tif'}\n")))
+        self.assertFalse(qr.model_launched({"MODEL_LAUNCHED": "false", "DEPTH": __file__}))
+        self.assertTrue(qr.model_launched({"MODEL_LAUNCHED": "true"}))
+        self.assertFalse(qr.model_launched({}))
 
 
 if __name__ == "__main__":

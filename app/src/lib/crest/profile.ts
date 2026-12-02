@@ -3,10 +3,12 @@
  * Water Resources' own dam values, joined on NID ID).
  *
  * One desk serves both (Nick, 2026-11-22: damit-desk is the one desk codebase, with ND and US profiles; the ND-only
- * dwr_crest desk and damit_crest retire into it). The profile only changes what the Record step offers to fill a
- * record from: in "nd", the dam picker is nd-dams.ts / NdDamPicker (NID + DWR height, NAVD 88 elevations after the
- * user confirms, DWR areas, DWR dugouts for reference, DWR-only dams). It never changes the engine, the jurisdiction
- * presets (jurisdiction.ts already starts an ND record on the North Dakota preset in either profile) or a saved record.
+ * dwr_crest desk and damit_crest retire into it). The profile chooses the QGIS plugins the run panel hands off to
+ * ("nd": the ND DamSafety plugins; "us": the DamIT plugins; desktop/damit_desktop/profile.py) and with them the dam
+ * folder format and the algorithm ids, and what the Record step offers to fill a record from: in "nd", the dam picker
+ * is nd-dams.ts / NdDamPicker (NID + DWR height, NAVD 88 elevations after the user confirms, DWR areas, DWR dugouts for
+ * reference, DWR-only dams). It never changes the jurisdiction presets (jurisdiction.ts already starts an ND record on
+ * the North Dakota preset in either profile) or a saved record.
  *
  * Where it comes from, first match wins:
  *   1. the page address: `?profile=nd` (or `#...&profile=nd`), so a launcher or bookmark can open the ND desk;
