@@ -2575,6 +2575,34 @@ ND_EXTRA_RASTERS = (("VELOCITY", "velocityRaster"), ("DXV", "dvRaster"), ("BASE_
                     ("ARRIVAL", "arrivalRaster"))
 
 
+_ND_SUMMARY_CLASS = re.compile(r"^ND HAZARD CLASSIFICATION[^:]*:\s*([A-Za-z]+)", re.M)
+_TM11_SUMMARY_CLASS = re.compile(r"^ACER TM 11 CLASSIFICATION[^:]*:\s*([A-Za-z]+)", re.M)
+
+
+def nd_summary_classes(out_dir: Path, since: float | None = None) -> dict[str, str] | None:
+    """ndhazard:classify's results read from the files it writes (outputs/Hazard_Classification_Summary.txt), in the
+    names of its outputs: ND_CLASS, TM11_CLASS ("High", "Medium", "Significant", "Low"), SUMMARY, REPORT_PDF,
+    OUTPUT_FOLDER. None when there is no summary, it is older than `since` (another run's), or it names no ND class."""
+    summary = Path(out_dir) / "Hazard_Classification_Summary.txt"
+    try:
+        if since is not None and summary.stat().st_mtime < since:
+            return None
+        body = summary.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    nd = _ND_SUMMARY_CLASS.search(body)
+    if not nd:
+        return None
+    found = {"ND_CLASS": nd.group(1).capitalize(), "SUMMARY": str(summary), "OUTPUT_FOLDER": str(out_dir)}
+    tm11 = _TM11_SUMMARY_CLASS.search(body)
+    if tm11:
+        found["TM11_CLASS"] = tm11.group(1).capitalize()
+    pdf = Path(out_dir) / "Hazard_Classification_Report.pdf"
+    if pdf.is_file():
+        found["REPORT_PDF"] = str(pdf)
+    return found
+
+
 def _run_classify_nd(dam: dict, folder: Path, cfg: HandoffConfig, log, base: dict,
                      cancel: threading.Event | None = None) -> dict:
     """North Dakota profile: DamSafety Hazard's ndhazard:classify on the dam folder and the flood model's rasters.
@@ -2634,11 +2662,20 @@ def _run_classify_nd(dam: dict, folder: Path, cfg: HandoffConfig, log, base: dic
     log(f"Classification: {' '.join(cmd[1:3])} (DamSafety Hazard). It finds the downstream structures itself (NSI, "
         "ND 911 address points, roads, rail); the desk's receptor list and jurisdiction choice are not sent.")
     log("The result is a suggested class; the engineer of record and the regulating agency make the determination.")
+    started = time.time()
     code, text = _run_logged(cmd, log, timeout=None, cancel=cancel, env=classify_env())
     if code == STOPPED_CANCEL:
         return {**base, "ok": False, "stopped": True, "cancelled": True}
     out = {**base, "ok": code == 0, "stopped": code != 0}
     results = _outputs(text)
+    if code == 0 and not results.get("ND_CLASS"):
+        # e2e test 2026-12-01 (Windows PC): qgis_process's output stopped in the middle of the summary, twice, with no
+        # Results block (exit code 0), though the run wrote its summary; the class is read from that summary.
+        found = nd_summary_classes(folder / "outputs", since=started - 5)
+        if found:
+            log("qgis_process's output ended before its Results (ND_CLASS); the class is read from "
+                f"{found['SUMMARY']}, which this run wrote.")
+            results = {**found, **{k: v for k, v in results.items() if v}}
     cls = results.get("ND_CLASS")
     if code == 0 and cls:
         ordinal = class_ordinal(cls)
