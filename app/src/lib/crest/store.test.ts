@@ -282,3 +282,24 @@ describe("outlineSync: the layers kept in IndexedDB follow the desk", () => {
     assert.deepEqual(log, []);
   });
 });
+
+describe("updateDam (a job's results go to the dam it started for)", () => {
+  it("patches that dam even when another dam is open, and ignores an unknown id", async () => {
+    const { useDesk } = await import("./store.ts");
+    const [a, b] = SAMPLE_DAMS;
+    assert.ok(a && b, "two samples");
+    useDesk.setState({ dams: SAMPLE_DAMS, activeId: b.id, step: "report" });
+    try {
+      useDesk.getState().updateDam(a.id, { name: "screened while B was open" });
+      const st = useDesk.getState();
+      assert.equal(st.activeId, b.id);
+      assert.equal(st.dams.find((d) => d.id === a.id)?.name, "screened while B was open");
+      assert.equal(st.dams.find((d) => d.id === b.id)?.name, b.name);
+      const before = st.dams;
+      useDesk.getState().updateDam("no-such-dam", { name: "x" });
+      assert.equal(useDesk.getState().dams, before);
+    } finally {
+      useDesk.setState({ dams: SAMPLE_DAMS, activeId: SAMPLE_DAMS[0].id, step: "setup" });
+    }
+  });
+});

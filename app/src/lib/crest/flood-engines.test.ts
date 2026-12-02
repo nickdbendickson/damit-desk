@@ -61,7 +61,8 @@ describe("hand-off engine choices", () => {
     const defaults = setup.slice(setup.indexOf("export const DEFAULT_RUN_FIELDS"), setup.indexOf("};", setup.indexOf("export const DEFAULT_RUN_FIELDS")));
     assert.match(defaults, /model: DEFAULT_FLOOD_MODEL,/);
     assert.match(defaults, /screenEngine: DEFAULT_SCREEN_ENGINE,/);
-    assert.match(desk, /screenEngine: path === "\/api\/screen" \? screenEngineValue\(fields\.screenEngine\) : undefined,/);
+    // the screening and its Re-run from a step (field test 2026-12-01)
+    assert.match(desk, /screenEngine: path === "\/api\/screen" \|\| path === "\/api\/rerun_from" \? screenEngineValue\(fields\.screenEngine\) : undefined,/);
     assert.match(desk, /FLOOD_MODELS\.map\(/);
     assert.match(desk, /SCREEN_ENGINES\.map\(/);
   });

@@ -53,9 +53,15 @@ export function ServerFilePicker() {
           {req.mode === "csv"
             ? "Folders and CSV files the DamIT Desk server may show: the work folder, exports, the DamIT data folder and DEM folders."
             : req.mode === "dem"
-            ? "Folders and DEM files (.vrt, .tif, .tiff, .img) the DamIT Desk server may show: the work folder, exports, the DamIT data folder and DEM folders. A VRT keeps reading its tiles where they are. For a DEM elsewhere, add its folder to DAMIT_DEM_ROOTS and restart the desk."
-            : "Folders inside the DamIT Desk work folder (DAMIT_WORK_ROOTS adds others)."}
+            ? "Folders and DEM files (.vrt, .tif, .tiff, .img) the DamIT Desk server may show: the work folder, exports, the DamIT data folder and DEM folders. A VRT keeps reading its tiles where they are."
+            : "Folders inside the DamIT Desk work folder."}
         </p>
+        <details className="mt-1 text-xs text-muted">
+          <summary className="cursor-pointer">Details</summary>
+          {req.mode === "folder"
+            ? "To allow other folders, list them in DAMIT_WORK_ROOTS and restart the desk."
+            : "For a DEM elsewhere, add its folder to DAMIT_DEM_ROOTS and restart the desk."}
+        </details>
         <form
           className="mt-2 flex gap-2"
           onSubmit={(e) => {

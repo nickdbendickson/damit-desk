@@ -223,9 +223,10 @@ function ProfileChoice() {
           ))}
         </select>
         <span className="mt-1 block text-xs text-muted">
-          North Dakota adds the ND Department of Water Resources' dam values (height, NAVD 88 elevations after you confirm, areas,
-          dugouts for reference) to the dam picker. It changes only what a record can be filled from: not the flood engine, the
-          classification presets or a saved record. Applies at once; kept on this computer, not in the shared defaults file.
+          Also chooses the QGIS plugins a run hands off to: North Dakota runs the ND DamSafety plugins, United States the DamIT
+          plugins (their dam folder format follows). North Dakota also adds the ND Department of Water Resources' dam values
+          (height, NAVD 88 elevations after you confirm, areas, dugouts for reference) to the dam picker. It does not change
+          the classification presets or a saved record. Applies at once; kept on this computer, not in the shared defaults file.
         </span>
       </label>
     </div>

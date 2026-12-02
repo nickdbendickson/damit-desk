@@ -50,7 +50,7 @@ export function inspectDeskReceptor(dam: DamRecord, result: Pick<Analysis, "floo
   rows.push({ k: "Type", v: structure && seed ? (HAB_WORD[hazardType(seed)] ?? kind) : kind });
   if (seed?.source) rows.push({ k: "From", v: seed.source === "nd911" ? "ND 911 address point" : seed.source });
   rows.push({ k: "Downstream", v: Number.isFinite(r.distanceKm) ? `${r.distanceKm.toFixed(2)} km` : "—" });
-  if (r.unresolved) rows.push({ k: "Depth", v: r.outsideAoi ? "not computed (outside the drawn area)" : "not computed (past the desk reach)" });
+  if (r.unresolved) rows.push({ k: "Depth", v: r.outsideAoi ? "not computed (outside the downstream area)" : "not computed (past the desk reach)" });
   else {
     rows.push({ k: "Depth", v: ft(r.depthFt) });
     rows.push({ k: "Velocity", v: fps(r.velocityFps) });
@@ -82,7 +82,7 @@ export function inspectDeskReceptor(dam: DamRecord, result: Pick<Analysis, "floo
     role === "sets"
       ? `Sets the desk screen: ${r.ndClass} is the worst class over the resolved receptors${nTop > 1 ? ` (${nTop} receptors are at ${r.ndClass})` : ""}.`
       : role === "holds"
-        ? `Unresolved, so it holds the desk screen at Review${me?.wouldBe ? ` (it would screen ${me.wouldBe} inside the drawn area)` : ""}.`
+        ? `Unresolved, so it holds the desk screen at Review${me?.wouldBe ? ` (it would screen ${me.wouldBe} inside the downstream area)` : ""}.`
         : role === "below"
           ? `Counted at ${r.ndClass}, below the governing ${top}: it does not change the screen.`
           : role === "not counted"

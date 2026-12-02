@@ -163,7 +163,7 @@ describe("readiness: Terrain and the units hint", () => {
     assert.deepEqual(r.fixes.map((f) => f.label), ["Download DEM…", "Change…"]);
   });
 
-  it("green with a tagged DEM, amber when the chosen units disagree or the drawn area reaches past it", () => {
+  it("green with a tagged DEM, amber when the chosen units disagree or the downstream area reaches past it", () => {
     const tagged = CHECK({ units: "meters", value_m: 325.05 });
     assert.equal(terrainRow({ terrain: { kind: "local", path: "x.tif" }, check: tagged, units: "auto" }).tone, "green");
     const wrong = terrainRow({ terrain: { kind: "local", path: "x.tif" }, check: tagged, units: "feet" });

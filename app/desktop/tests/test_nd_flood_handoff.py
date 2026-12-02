@@ -147,21 +147,26 @@ class DamJsonTests(NdFloodBase):
         self.assertEqual((record["fields"]["lon"], record["fields"]["lat"]), (-97.4, 46.99))
         self.assertEqual(record["fields"]["top_of_dam_datum"], "NAVD88 ft")
 
-    def test_us_profile_keeps_the_damit_format(self):
+    def test_us_profile_writes_the_nd_format_too(self):
+        # The installed DamIT Runner 0.14.0 (damit_runner/compat/dam_record.py) loads only nd_dam_suite/dam_record.
         with profile_scope("us"):
             folder, _notes = write_dam_folder(self.root / "work", ABSARAKA, ANALYSIS)
-        self.assertEqual(json.loads((folder / "dam.json").read_text(encoding="utf-8"))["format"], FORMAT)
+        self.assertEqual(json.loads((folder / "dam.json").read_text(encoding="utf-8"))["format"], ND_FORMAT)
 
-    def test_an_earlier_desk_record_is_relabelled_in_the_nd_profile(self):
-        with profile_scope("us"):
-            folder, _notes = write_dam_folder(self.root / "work", ABSARAKA, ANALYSIS)
-        before = json.loads((folder / "dam.json").read_text(encoding="utf-8"))
-        with profile_scope("nd"):
-            _folder, notes = write_dam_folder(self.root / "work", ABSARAKA, ANALYSIS)
-        after = json.loads((folder / "dam.json").read_text(encoding="utf-8"))
-        self.assertEqual(after["format"], ND_FORMAT)
-        self.assertEqual(after["fields"], before["fields"])
-        self.assertTrue(any("relabelled" in n for n in notes), notes)
+    def test_an_earlier_damit_record_is_relabelled_in_either_profile(self):
+        for prof in ("nd", "us"):
+            with self.subTest(prof):
+                with profile_scope("us"):
+                    folder, _notes = write_dam_folder(self.root / prof, ABSARAKA, ANALYSIS)
+                old = json.loads((folder / "dam.json").read_text(encoding="utf-8"))
+                old["format"] = FORMAT   # what the desk wrote in the US profile before 2026-12-01
+                (folder / "dam.json").write_text(json.dumps(old), encoding="utf-8")
+                with profile_scope(prof):
+                    _folder, notes = write_dam_folder(self.root / prof, ABSARAKA, ANALYSIS)
+                after = json.loads((folder / "dam.json").read_text(encoding="utf-8"))
+                self.assertEqual(after["format"], ND_FORMAT)
+                self.assertEqual(after["fields"], old["fields"])
+                self.assertTrue(any("relabelled" in n for n in notes), notes)
 
     def test_an_nd_record_stays_nd_in_the_us_profile(self):
         with profile_scope("nd"):

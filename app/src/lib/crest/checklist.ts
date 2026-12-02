@@ -182,7 +182,7 @@ export function stepChecklist(
   // A PARTIAL / not-determined / failed QGIS screening holds the Screen step: say so, and point at the hand-off panel.
   const hold = screeningHold(dam);
   if (hold)
-    out.screen.push({ key: `screening-${hold.kind}`, step: "report", kind: "warn", text: short(hold.text), detail: `${hold.text}. Raise the time limit (DAMIT_SCREENING_TIMEOUT_S) or import a finished model run, then classify.`, target: '[data-testid="screening-partial"], #handoff-panel' });
+    out.screen.push({ key: `screening-${hold.kind}`, step: "report", kind: "warn", text: short(hold.text), detail: `${hold.text}. Give the screening a longer time limit or import a finished model run, then classify.`, target: '[data-testid="screening-partial"], #handoff-panel' });
   for (const [id, todo] of Object.entries(TODO) as [StepId, { text: string; target: string | null }][]) {
     if (STEP_DONE[id](dam, record)) continue;
     if (id === "screen" && missingForNext(dam).length) continue; // the missing inputs above are the reason

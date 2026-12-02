@@ -93,7 +93,7 @@ export function hasDesktopServer(): boolean {
  */
 export function workFolderHint(work: string | null | undefined): string {
   const w = typeof work === "string" ? work.trim() : "";
-  return w ? `blank = ${w}` : "blank = DAMIT_WORK, else DamITDams in your home folder";
+  return w ? `blank = ${w}` : "blank = the desk's work folder (DamITDams in your home folder unless set otherwise)";
 }
 
 /** The server's one-line notices (/api/handoff `notices`, e.g. the first-start copy from DamIT Crest): text only. */

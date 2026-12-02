@@ -27,6 +27,7 @@ import {
   chainAfter,
   damRow,
   enginesRow,
+  failureFixes,
   fixButton,
   migrationNote,
   modelOptionProblem,
@@ -135,7 +136,7 @@ import { useDwrJoined } from "@/lib/crest/use-nd-data";
 import { useProfile, type DeskProfile } from "@/lib/crest/profile";
 import { useClassifyAlg } from "./use-classify-alg";
 import { ResultsStep } from "./ResultsStep";
-import { useAnalysisOfRecord, useResultsSync, useStripOfRecord } from "./results-flow";
+import { importRun, useAnalysisOfRecord, useResultsSync, useStripOfRecord } from "./results-flow";
 import { PaperReport } from "./PaperReport";
 import { Dashboard } from "./Dashboard";
 import { HybridSetup } from "./HybridSetup";
@@ -143,7 +144,7 @@ import { ViewExport } from "./ViewExport";
 import { ClientOnly } from "./ClientOnly";
 import { TerrainSource } from "./TerrainSource";
 import { ServerFilePicker } from "./ServerFilePicker";
-import { getServer, hasDeskServer, pickOnServer, postServer } from "@/lib/crest/server-picker";
+import { canPickPath, getServer, hasDeskServer, pickOnServer, pickPath, type PickMode, postServer } from "@/lib/crest/server-picker";
 import { isDesktop } from "@/lib/crest/save";
 import { currentDemSource, ensureDemSource } from "@/lib/crest/dem-source";
 import type { DrawShape, PointRole } from "./MapDraw";
@@ -163,6 +164,8 @@ import { JOB_LABEL, checkProblem, jobFinished, jobNoServer, jobStarted, requestJ
 import { type JobEstimate, type JobProgress, estimateText, parseJobEstimate, parseJobProgress, progressText, quietText, stepLeftText } from "@/lib/crest/job-progress";
 import {
   firstOpenWorkflowStep,
+  pipelineProgress,
+  stepDoneRule,
   railState,
   screeningHold,
   screeningOutcome,
@@ -184,6 +187,8 @@ import { useRulingBackfill } from "./use-classify-receptors";
 import { ClassBanner } from "./ClassBanner";
 import { useRationaleExport } from "./use-rationale-export";
 import { parseDriving } from "@/lib/crest/class-drivers";
+import { explainFailure, type Failure } from "@/lib/crest/job-errors";
+import { KIND_PATH, parseJobs, reattachJob, staleRasterPaths } from "@/lib/crest/run-jobs";
 
 // Leaflet touches `window` when it loads, so the map is a client-only chunk.
 const MapDraw = lazy(() => import("./MapDraw").then((m) => ({ default: m.MapDraw })));
@@ -334,6 +339,8 @@ export function Desk() {
   const add = useDesk((s) => s.add);
   const restore = useDesk((s) => s.restore);
   const [ready, setReady] = useState(false);
+  // A job still running on the desk server after a reload is taken up again (status bar, run panel, Cancel).
+  useEffect(() => void reattachRunningJob(), []);
   const [view, setView] = useState<"desk" | "batch">("desk");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -662,7 +669,7 @@ export function Desk() {
             }
           >
             <div className={"min-w-0 flex flex-col gap-3 xl:order-1 " + (wide ? "xl:hidden" : "")}>
-              <SituationStrip dam={dam} result={result} />
+              <SituationStrip dam={dam} result={result} analysis={recordAnalysis} />
               <ProgressRing dam={dam} analysis={recordAnalysis} />
               <button
                 type="button"
@@ -1024,10 +1031,11 @@ function RecordStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof
           {dam.statedDatum === "NGVD29" ? (
             <NumField
               label="NGVD29 → NAVD88 offset" fix="datumOffsetFt"
-              suffix="ft, 0 = VERTCON"
-              value={dam.datumOffsetFt ?? 0}
+              suffix="ft, blank = VERTCON"
+              // Blank means the VERTCON shift (stored as 0, which older records use for the same thing).
+              value={dam.datumOffsetFt ? dam.datumOffsetFt : Number.NaN}
               step={0.01}
-              onChange={(datumOffsetFt) => update({ datumOffsetFt })}
+              onChange={(v) => update({ datumOffsetFt: Number.isFinite(v) ? v : 0 })}
             />
           ) : (
             <span className="hidden sm:block" />
@@ -1111,7 +1119,7 @@ function BreachStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof
         <h2 className="text-xl">Breach</h2>
         <div className="mt-4 grid gap-3 sm:grid-cols-3">
           <SelectField
-            label="Method"
+            label="Breach method"
             fix="method"
             value={dam.method}
             options={[
@@ -1122,7 +1130,7 @@ function BreachStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof
             onChange={(method) => update({ method: method as BreachMethod })}
           />
           <SelectField
-            label="Failure"
+            label="Failure mode"
             value={dam.failureMode}
             options={[
               ["piping", "Piping (default)"],
@@ -1235,9 +1243,9 @@ function FloodStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof 
             {result.flood.reachSource === "user"
               ? " (set by you)"
               : result.flood.reachSource === "aoi"
-                ? " (to where the valley leaves the drawn area)"
+                ? " (to where the valley leaves the downstream area)"
                 : " (to the 0.1 ft wet limit)"}
-            ; receptors past it{result.flood.aoi?.applied ? " or outside the drawn area" : ""} are unresolved.
+            ; receptors past it{result.flood.aoi?.applied ? " or outside the downstream area" : ""} are unresolved.
           </p>
           <p className="text-xs text-muted">Velocity: {result.flood.velocityBasis}</p>
           <p className="mt-1 text-xs text-muted">
@@ -1258,28 +1266,28 @@ function FloodStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof 
           />
           <NumField
             label="Reach"
-            suffix="km, 0 = auto"
-            value={dam.reachKm ?? 0}
+            suffix="km, blank = auto"
+            // Blank means auto (stored as 0, as older records have it).
+            value={dam.reachKm ? dam.reachKm : Number.NaN}
             step={0.5}
-            onChange={(reachKm) => update({ reachKm })}
+            onChange={(v) => update({ reachKm: Number.isFinite(v) ? v : 0 })}
           />
           <ViewExport target={view} kind="flood" dam={dam} result={result} />
         </div>
       </div>
       <div className="rounded-md border border-line bg-card p-4">
-        <h3 className="text-lg">Dam line, points, and area of interest</h3>
-        <p className="mt-1 text-sm text-muted">
-          Draw the dam line and the area of interest, and place the breach and reservoir points: click a button above the
-          map and then the spot, or let DamIT Desk pick the breach point from the terrain (where the ground at the downstream
-          toe is lowest along the dam line, the old channel crossing; with no dam line drawn, one is laid across the
-          downhill slope at the record's point). Markers drawn with the map's own marker tool still count in order
-          (first = reservoir, second = breach). They are saved on this dam record. A drawn area limits the schematic flood: the valley runs
-          downstream from the breach (across the dam at the breach, away from the reservoir; a curved dam uses the
-          segment nearest the breach, not the line from end to end), the reach stops where it
-          leaves the drawn area, the wet area is clipped to it, and receptors outside it are unresolved (a house that
-          would rank higher is still named). The strip is straight down that valley. It does not follow later bends
-          in the stream. With no dam line or reservoir point, a drawn area around the breach is cut at its nearest edge, and one that does not contain the breach is not applied.
-        </p>
+        <h3 className="text-lg">Dam line, points, and downstream area</h3>
+        <Help className="mt-1 text-sm text-muted" line="Draw the dam line and the downstream area, and place the breach and reservoir points (a button, then the spot on the map).">
+          Or let DamIT Desk pick the breach point from the terrain (where the ground at the downstream toe is lowest along
+          the dam line, the old channel crossing; with no dam line drawn, one is laid across the downhill slope at the
+          record&apos;s point). Markers drawn with the map&apos;s own marker tool still count in order (first = reservoir,
+          second = breach). They are saved on this dam record. A downstream area limits the schematic flood: the valley runs
+          downstream from the breach (across the dam at the breach, away from the reservoir; a curved dam uses the segment
+          nearest the breach), the reach stops where it leaves the downstream area, the wet area is clipped to it, and
+          receptors outside it are unresolved (a house that would rank higher is still named). The strip is straight down
+          that valley. With no dam line or reservoir point, a downstream area around the breach is cut at its nearest edge,
+          and one that does not contain the breach is not applied.
+        </Help>
         <div className="mt-3 flex flex-wrap items-center gap-2" data-testid="breach-point-tools">
           <button type="button" className={`${pointBtn} border-water bg-water text-card`} disabled={auto.busy} onClick={() => void pickAuto()}>
             {auto.busy ? "Reading the terrain…" : "Pick breach point automatically"}
@@ -1339,7 +1347,7 @@ function FloodStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof 
         ) : null}
         {dlOpen ? <DemDownloadDialog dam={dam} onClose={() => setDlOpen(false)} /> : null}
         {auto.error ? <p className="mt-2 text-sm text-red-700">{auto.error}</p> : null}
-        <div className="mt-3">
+        <div className="mt-3 scroll-mt-4" data-fix="map">
           {mounted ? (
             <Suspense fallback={<p className="text-sm text-muted">Loading the map…</p>}>
               <MapDraw
@@ -1959,15 +1967,13 @@ function Nd911Panel({
               </table>
             </div>
           ) : null}
-          <p className="mt-2 text-xs text-muted">
-            Inside means within the {t.against}&apos;s depth bands; the band is the one the point falls in.{" "}
+          <Help className="mt-2 text-xs text-muted" line={`Inside means within the ${t.against}'s depth bands. Looked up ${new Date(t.fetchedAt).toLocaleString()} and saved with this dam.`}>
             {isNsi
               ? "An NSI structure is a modelled record (USACE), not a survey: its occupancy, foundation height and day / night population are estimates to review."
               : "An address point marks an address, not a surveyed structure or floor height."} Added points become home seeds on the channel
             bed (pad 0 ft, the desk&apos;s deepest case) at their distance downstream, listed under &quot;Needs an
-            engineer&apos;s call&quot; until you classify them. Looked up{" "}
-            {new Date(t.fetchedAt).toLocaleString()} and saved with this dam.
-          </p>
+            engineer&apos;s call&quot; until you classify them.
+          </Help>
           {isNsi ? (
             <p className="mt-1 text-xs text-muted">
               Fields kept: the NSI id, occupancy type and damage category, building type, stories, year built, foundation
@@ -2016,13 +2022,19 @@ function ScreeningState({ dam }: { dam: DamRecord }) {
       <p className="mt-1 font-medium">{hold ? hold.text : `QGIS screening finished: preliminary ${r.label}`}</p>
       {figures ? <p className="text-muted">Screening flood so far: {figures}{hold?.kind === "partial" ? " (a lower bound: the flood had not finished spreading)" : ""}.</p> : null}
       {hold ? (
-        <p className="mt-1 text-muted">
-          Stays open until a screening finishes with a class. Next: raise DAMIT_SCREENING_TIMEOUT_S,{" "}
-          {r.reason === "time limit"
-            ? "choose Boann as the screening flood engine (Export & Hand-off, Run the DamIT plugins in QGIS), "
-            : ""}
-          or import the model run on Results.
-        </p>
+        <>
+          <p className="mt-1 text-muted">
+            Stays open until a screening finishes with a class. Next: give the screening a longer time limit,{" "}
+            {r.reason === "time limit"
+              ? "choose Boann as the screening flood engine (Export & Hand-off, Run the DamIT plugins in QGIS), "
+              : ""}
+            or import the model run on Results.
+          </p>
+          <details className="mt-1 text-xs text-muted">
+            <summary className="cursor-pointer">Details</summary>
+            The time limit is the desk&apos;s DAMIT_SCREENING_TIMEOUT_S setting (seconds), read when the desk starts.
+          </details>
+        </>
       ) : null}
     </div>
   );
@@ -2111,7 +2123,8 @@ function ReportStep({ dam, result: deskResult }: { dam: DamRecord; result: Retur
         <div>
           <p className="text-xs tracking-widest text-muted uppercase">Read from this desk</p>
           <h2 className="text-2xl">
-            {dam.name} <span className="text-muted">({dam.nid})</span>
+            {dam.name}
+            {dam.nid?.trim() ? <span className="text-muted"> ({dam.nid})</span> : null}
           </h2>
           <p className="text-sm text-muted">
             {dam.county ? `${dam.county} · ` : ""}
@@ -2213,14 +2226,227 @@ const handoff = {
     /** A flood model stopped on a missing engine: the problem and the job that fixes it (qgis_run run_model). */
     engineProblem: string;
     fix: string;
+    /** The job's request path, the dam it ran for (desk id and name), its dam folder and work folder. */
+    path: string;
+    damId: string;
+    damName: string;
+    folder: string;
+    work: string;
+    /** What went wrong in plain words and its fix (job-errors.ts), for a job that did not finish well. */
+    failure: Failure | null;
+    /** A Re-run from step N: where the earlier outputs went. */
+    previous: string;
   } | null,
   /** The Run chain (write folder → screening → flood model → classify) for one dam, while and after it runs. */
   chain: null as { damId: string; steps: ChainStep[]; running: boolean } | null,
 };
 let handoffTimer = 0;
 
+/** Whichever run panel is on screen: it re-renders and re-checks engines / the work folder when a job ends. No-ops
+ * while no panel is mounted (the job keeps polling; its results go to its dam). */
+const panelHooks = {
+  bump: () => {},
+  enginesChanged: () => {},
+  workChanged: () => {},
+  needsPackage: (_job: EngineJob) => {},
+};
+
+/** A classify job's choice and receptor keys, which tie its class to the choice and receptors it ran with. */
+type RanCtx = { damId: string; choiceKey: string; receptorKey: string; choiceText: string };
+
+/** The keys for a dam as it is now (a job reattached after a reload has none from its start). */
+function ranNow(damId: string): RanCtx | null {
+  const d = useDesk.getState().dams.find((x) => x.id === damId);
+  if (!d) return null;
+  try {
+    const receptors = classifyReceptors(d, analyze(d));
+    return { damId, choiceKey: choiceKey(damChoice(d)), receptorKey: receptorKey(receptors), choiceText: choiceText(damChoice(d)) };
+  } catch {
+    return null;
+  }
+}
+
+type PollCtx = {
+  path: JobPath;
+  /** The desk's id of the dam the job started for: its results are saved there, whichever dam is open. */
+  damId: string;
+  damName: string;
+  screen: boolean;
+  review: ReturnType<typeof takePendingReview>;
+  ran: RanCtx | null;
+  classify: boolean;
+  resolve: (end: JobEnd) => void;
+};
+
+function hazardFrom(c: Record<string, unknown>, ran: RanCtx): NonNullable<DamRecord["hazardResult"]> {
+  const str = (v: unknown) => (typeof v === "string" && v ? v : null);
+  return {
+    suggestedClass: String(c.suggestedClass),
+    ordinal: c.ordinal == null ? null : String(c.ordinal),
+    genericLabel: str(c.genericLabel),
+    report: str(c.report),
+    gpkg: str(c.gpkg),
+    ranPreset: str(c.ranPreset),
+    ranPresetLabel: str(c.ranPresetLabel),
+    ranMode: str(c.ranMode),
+    driving: parseDriving(c.driving),
+    hits: parseHits(c.hits),
+    hitsTotal: typeof c.hitsTotal === "number" ? c.hitsTotal : undefined,
+    warnings: typeof c.warnings === "number" ? c.warnings : 0,
+    layers: (c.layers as Record<string, number>) ?? {},
+    impacted: (c.impacted as Record<string, number>) ?? {},
+    wetStructures: typeof c.wetStructures === "number" ? c.wetStructures : null,
+    skipped: typeof c.skipped === "number" ? c.skipped : 0,
+    complete: typeof c.complete === "boolean" ? c.complete : null,
+    notChecked: (c.notChecked as Record<string, string>) ?? {},
+    layerSources: (c.layerSources as Record<string, string>) ?? {},
+    railTrainsLookup: str(c.railTrainsLookup),
+    ruling: parseRuling(c.ruling),
+    source: str(c.source),
+    depthRaster: str(c.depthRaster),
+    tm11Class: str(c.tm11Class),
+    classifiedAt: new Date().toISOString(),
+    choiceKey: ran.choiceKey,
+    receptorKey: ran.receptorKey,
+    choiceText: ran.choiceText,
+  };
+}
+
+/**
+ * Poll one job until it ends (module level, so it outlives the run panel: switching dams or steps does not stop it).
+ * Its results are saved to the dam it started for (the server's job record carries that id), whichever dam is open.
+ */
+function pollJob(jobId: string, ctx: PollCtx): void {
+  const { path } = ctx;
+  if (handoffTimer) window.clearInterval(handoffTimer);
+  handoffTimer = window.setInterval(async () => {
+    try {
+      const found = await (await fetch(`/api/job?id=${jobId}`, { headers: crestApiHeaders() })).json();
+      if (handoff.job !== jobId) return;
+      const forDam = typeof found.damId === "string" && found.damId ? found.damId : ctx.damId;
+      const save = useDesk.getState().updateDam;
+      handoff.log = String(found.log || "");
+      handoff.progress = parseJobProgress(found.progress);
+      handoff.estimate = parseJobEstimate(found.estimate);
+      if (found.done && found.partial && typeof found.warning === "string") handoff.warning = found.warning;
+      if (found.done && ctx.screen) save(forDam, { screeningResult: screeningOutcome(found) });
+      // A save that wrote nothing leaves no outcome, so the review screen says the save did not finish.
+      if (found.done && ctx.review && !found.review) useReviewOutcome.getState().set(null);
+      if (found.done && ctx.review && found.review) {
+        const outcome = parseOutcome(found.review);
+        if (outcome && (outcome.written || outcome.cleared)) clearReviewDrafts(ctx.review.gpkg);
+        if (outcome) useReviewOutcome.getState().set({ ...outcome, damId: forDam });
+      }
+      if (found.done && ctx.classify && found.ok && found.classification?.suggestedClass) {
+        const ran = ctx.ran ?? ranNow(forDam);
+        if (ran) save(ran.damId, { hazardResult: hazardFrom(found.classification as Record<string, unknown>, ran) });
+      }
+      if (found.done) {
+        window.clearInterval(handoffTimer);
+        handoffTimer = 0;
+        handoff.busy = false;
+        handoff.job = "";
+        const ok = Boolean(found.ok);
+        const cancelled = Boolean(found.cancelled);
+        const extra = [found.engineProblem, found.warning].filter((x) => typeof x === "string").join("\n");
+        handoff.done = {
+          label: handoff.label || (JOB_LABEL[path] ?? path),
+          ok,
+          cancelled,
+          partial: Boolean(found.partial),
+          secs: Math.round((Date.now() - handoff.startedAt) / 1000),
+          warnings: Array.isArray(found.warnings) ? found.warnings.map(String) : [],
+          engineProblem: typeof found.engineProblem === "string" ? found.engineProblem : "",
+          fix: typeof found.fix === "string" ? found.fix : "",
+          path,
+          damId: forDam,
+          damName: typeof found.damName === "string" && found.damName ? found.damName : ctx.damName,
+          folder: typeof found.folder === "string" ? found.folder : "",
+          work: typeof found.work === "string" ? found.work : "",
+          failure: ok || cancelled ? null : explainFailure(handoff.log, extra),
+          previous: typeof found.previous === "string" ? found.previous : "",
+        };
+        jobFinished(path, found);
+        // Engines changed (an Install / Locate, or Check QGIS hand-off tested them again): ask again.
+        if (path === "/api/check" || path.startsWith("/api/engines/")) panelHooks.enginesChanged();
+        if (found.needs === "package" && path.startsWith("/api/engines/install_")) panelHooks.needsPackage(path.slice("/api/engines/".length) as EngineJob);
+        if (path === "/api/folder" || path === "/api/screen" || path === "/api/rerun_from") panelHooks.workChanged();
+        panelHooks.bump();
+        ctx.resolve({ ok, cancelled, partial: Boolean(found.partial), found });
+      }
+    } catch {
+      window.clearInterval(handoffTimer);
+      handoffTimer = 0;
+      handoff.busy = false;
+      handoff.job = "";
+      handoff.log = `${handoff.log}\n\nThe desk lost contact with the running job, so its log stops here. The model may still be running in QGIS — check the terminal window. Start the job again if it has stopped.`;
+      handoff.done = {
+        label: handoff.label || (JOB_LABEL[path] ?? path),
+        ok: false,
+        cancelled: false,
+        partial: false,
+        secs: Math.round((Date.now() - handoff.startedAt) / 1000),
+        warnings: [],
+        engineProblem: "",
+        fix: "",
+        path,
+        damId: ctx.damId,
+        damName: ctx.damName,
+        folder: "",
+        work: "",
+        failure: null,
+        previous: "",
+      };
+      jobFinished(path, null);
+      panelHooks.bump();
+      ctx.resolve({ ok: false, cancelled: false, partial: false, found: null });
+    }
+  }, 1000);
+}
+
+let reattachAsked = false;
+
+/**
+ * After a reload: a job still running on the desk server (GET /api/jobs) is taken up again (progress, log, Cancel)
+ * instead of being forgotten. The Run chain's later steps do not start by themselves after a reload.
+ */
+async function reattachRunningJob(): Promise<void> {
+  if (reattachAsked || handoff.busy || !hasDesktopServer()) return;
+  reattachAsked = true;
+  try {
+    const r = await fetch("/api/jobs", { headers: crestApiHeaders() });
+    if (!r.ok) return;
+    const j = reattachJob(parseJobs(await r.json()));
+    if (!j || handoff.busy) return;
+    const path = KIND_PATH[j.kind] as JobPath;
+    const snap = await (await fetch(`/api/job?id=${j.id}`, { headers: crestApiHeaders() })).json();
+    if (snap?.done || handoff.busy) return;
+    handoff.busy = true;
+    handoff.job = j.id;
+    handoff.label = JOB_LABEL[path] ?? j.kind;
+    handoff.startedAt = j.startedAt ? j.startedAt * 1000 : Date.now();
+    handoff.log = `${String(snap?.log || "")}\n(The desk was reloaded; it took up this ${handoff.label} for ${j.damName || "a dam"} again.)\n`;
+    handoff.done = null;
+    jobStarted(path);
+    pollJob(j.id, {
+      path,
+      damId: j.damId,
+      damName: j.damName,
+      screen: path === "/api/screen" || path === "/api/rerun_from",
+      review: null,
+      ran: null,
+      classify: path === "/api/classify" || path === "/api/review",
+      resolve: () => {},
+    });
+    panelHooks.bump();
+  } catch {
+    /* no server answer: nothing to take up */
+  }
+}
+
 type JobPath =
   | "/api/screen"
+  | "/api/rerun_from"
   | "/api/model"
   | "/api/folder"
   | "/api/layers"
@@ -2244,12 +2470,17 @@ type HandoffInfo = {
   work?: string;
   /** One-line notices from the desk server (the first-start copy of the old DamIT Crest settings folder). */
   notices?: string[];
+  /** The suite's QGIS launcher for this profile is there: Open in QGIS is offered. */
+  qgisLauncher?: boolean;
 };
 /** The server's answer per desk profile: the ND profile hands off to the DWR DamSafety plugins (profile.py). */
 const handoffInfos: Partial<Record<DeskProfile, HandoffInfo>> = {};
 
 /** Shown until the desktop server answers (or in a page with no server): the compiled-in DamIT defaults. */
 const DEFAULT_ALGS: Record<DeskProfile, Record<string, string>> = { us: { ...DEFAULT_ALGORITHMS }, nd: { ...ND_ALGORITHMS } };
+
+/** The dam the run panel last showed (typed raster paths are checked when it changes). */
+const lastPanelDam = { id: "" };
 
 const PROFILE_TAG: Record<DeskProfile, string> = { nd: "ND · DWR DamSafety plugins", us: "US · DamIT plugins" };
 
@@ -2287,6 +2518,8 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
   const workCheck = useWorkCheck(work, workTick);
   const windows = useWindows();
   const [dlOpen, setDlOpen] = useState(false);
+  /** One line under the result banner: Open folder / Open in QGIS / Import this run outcomes. */
+  const [runNote, setRunNote] = useState<string | null>(null);
   // Install / Locate: the path box (Locate…), the ANUGA confirm with its size, the suite package folder a job asked for.
   const [engineUi, setEngineUi] = useState<{ locate: EngineJob | null; path: string; confirmAnuga: boolean; needsPackage: EngineJob | null; pkg: string }>({
     locate: null,
@@ -2301,6 +2534,35 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
     }, 500);
     return () => window.clearInterval(id);
   }, []);
+  // The job poller (module level, it outlives this panel) tells the panel on screen when a job ends.
+  useEffect(() => {
+    panelHooks.bump = () => bump((n) => n + 1);
+    panelHooks.enginesChanged = () => setEnginesTick((n) => n + 1);
+    panelHooks.workChanged = () => setWorkTick((n) => n + 1);
+    panelHooks.needsPackage = (job) => setEngineUi((u) => ({ ...u, needsPackage: job }));
+    void reattachRunningJob();
+    return () => {
+      panelHooks.bump = () => {};
+      panelHooks.enginesChanged = () => {};
+      panelHooks.workChanged = () => {};
+      panelHooks.needsPackage = () => {};
+    };
+  }, []);
+  // Typed paths do not leak across dams (field test 2026-12-01): when the active dam changed since the panel last
+  // showed one, this dam's raster paths that are not inside its own dam folder (<work>/dams/<id>) are cleared.
+  useEffect(() => {
+    if (lastPanelDam.id === dam.id) return;
+    const changed = lastPanelDam.id !== "";
+    lastPanelDam.id = dam.id;
+    if (!changed) return;
+    const clear = staleRasterPaths(runFields(dam.id), [dam.id, dam.nid ?? ""]);
+    const n = Object.keys(clear).length;
+    if (!n) return;
+    setRunFields(dam.id, clear);
+    handoff.autoFor = dam.id;
+    handoff.autoNote = `Cleared ${n} raster path${n === 1 ? "" : "s"} that ${n === 1 ? "is" : "are"} not in this dam's folder, so another dam's run is not sent to Classify.`;
+    bump((n2) => n2 + 1);
+  }, [dam.id, dam.nid]);
   useEffect(() => {
     if (handoffInfos[profile] || !hasDesktopServer()) return;
     let live = true;
@@ -2340,7 +2602,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
       void _dem;
       if (Object.keys(fill).length) setRunFields(dam.id, fill);
       const missing = plan.unresolved.length
-        ? ` Not found on this computer: ${plan.unresolved.join(", ")} (put the run folder under the work folder or DAMIT_DEM_ROOTS, or use Choose…).`
+        ? ` Not found on this computer: ${plan.unresolved.join(", ")} (put the run folder under the work folder or a DEM folder the desk reads, or use Choose…).`
         : "";
       if (plan.note || missing) handoff.autoNote = (plan.note ?? "") + missing;
       bump((n) => n + 1);
@@ -2403,11 +2665,11 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
           handoff.done = null;
           jobStarted(path);
           bump((n) => n + 1);
-          // Classify: the downstream receptors (and drawn area) go to damit:classify, so the chosen preset or custom
+          // Classify: the downstream receptors (and downstream area) go to damit:classify, so the chosen preset or custom
           // methods judge them. The keys tie the result to this choice and these receptors.
           const receptors = classifying ? classifyReceptors(dam, result) : undefined;
           // The screening's outcome is kept with the dam it ran for (rail, status bar and Screen step).
-          const screenFor = path === "/api/screen" ? dam.id : null;
+          const screenFor = path === "/api/screen" || path === "/api/rerun_from" ? dam.id : null;
           const ran = receptors
             ? { damId: dam.id, choiceKey: choiceKey(damChoice(dam)), receptorKey: receptorKey(receptors), choiceText: choiceText(damChoice(dam)) }
             : null;
@@ -2421,6 +2683,8 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
               body: JSON.stringify({
                 // The desk profile: "nd" hands off to the DWR DamSafety plugins (desktop/damit_desktop/profile.py).
                 profile,
+                // The desk's id of this dam: the job record carries it, so the results come back to this dam.
+                damId: dam.id,
                 // Piping when no failure mode was chosen; the server fills piping as well (handoff.resolved_failure_mode).
                 dam: handoffDam(dam),
                 // With what this record used of the shared defaults, for the dam.json the hand-off writes.
@@ -2439,7 +2703,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
                 receptors,
                 review: review ?? undefined,
                 model: fields.model,
-                screenEngine: path === "/api/screen" ? screenEngineValue(fields.screenEngine) : undefined,
+                screenEngine: path === "/api/screen" || path === "/api/rerun_from" ? screenEngineValue(fields.screenEngine) : undefined,
                 boannSolver: path === "/api/model" && fields.model === "boann" ? boannSolverValue(fields.boannSolver) : undefined,
                 run: path === "/api/model" ? { maxRuns: runSetting(fields.maxRuns), durationMaxHr: runSetting(fields.durationMaxHr) } : undefined,
                 source: fields.source,
@@ -2457,108 +2721,41 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
             return finish({ ok: false, cancelled: false, partial: false, found: null });
           }
           try {
-            if (!response.ok) throw new Error(`The DamIT Desk server rejected the job (HTTP ${response.status}).`);
+            if (!response.ok) {
+              let msg = `The DamIT Desk server rejected the job (HTTP ${response.status}).`;
+              try {
+                const body = (await response.json()) as { error?: unknown };
+                if (typeof body.error === "string" && body.error) msg = body.error;
+              } catch {
+                /* not JSON: the status line says enough */
+              }
+              throw new Error(msg);
+            }
             const job = (await response.json()) as { id?: string };
             if (!job.id) throw new Error("The DamIT Desk server did not return a job id.");
             handoff.job = job.id;
-            handoffTimer = window.setInterval(async () => {
-              try {
-                const found = await (await fetch(`/api/job?id=${job.id}`, { headers: crestApiHeaders() })).json();
-                handoff.log = String(found.log || "");
-                handoff.progress = parseJobProgress(found.progress);
-                handoff.estimate = parseJobEstimate(found.estimate);
-                if (found.done && found.partial && typeof found.warning === "string") handoff.warning = found.warning;
-                if (found.done && screenFor && useDesk.getState().activeId === screenFor) update({ screeningResult: screeningOutcome(found) });
-                // A save that wrote nothing leaves no outcome, so the review screen says the save did not finish.
-                if (found.done && review && !found.review) useReviewOutcome.getState().set(null);
-                if (found.done && review && found.review) {
-                  const outcome = parseOutcome(found.review);
-                  if (outcome && (outcome.written || outcome.cleared)) clearReviewDrafts(review.gpkg);
-                  if (outcome) useReviewOutcome.getState().set({ ...outcome, damId: dam.id });
-                }
-                if (found.done && ran && found.ok && found.classification?.suggestedClass && useDesk.getState().activeId === ran.damId) {
-                  const c = found.classification as Record<string, unknown>;
-                  const str = (v: unknown) => (typeof v === "string" && v ? v : null);
-                  update({
-                    hazardResult: {
-                      suggestedClass: String(c.suggestedClass),
-                      ordinal: c.ordinal == null ? null : String(c.ordinal),
-                      genericLabel: str(c.genericLabel),
-                      report: str(c.report),
-                      gpkg: str(c.gpkg),
-                      ranPreset: str(c.ranPreset),
-                      ranPresetLabel: str(c.ranPresetLabel),
-                      ranMode: str(c.ranMode),
-                      driving: parseDriving(c.driving),
-                      hits: parseHits(c.hits),
-                      hitsTotal: typeof c.hitsTotal === "number" ? c.hitsTotal : undefined,
-                      warnings: typeof c.warnings === "number" ? c.warnings : 0,
-                      layers: (c.layers as Record<string, number>) ?? {},
-                      impacted: (c.impacted as Record<string, number>) ?? {},
-                      wetStructures: typeof c.wetStructures === "number" ? c.wetStructures : null,
-                      skipped: typeof c.skipped === "number" ? c.skipped : 0,
-                      complete: typeof c.complete === "boolean" ? c.complete : null,
-                      notChecked: (c.notChecked as Record<string, string>) ?? {},
-                      layerSources: (c.layerSources as Record<string, string>) ?? {},
-                      railTrainsLookup: str(c.railTrainsLookup),
-                      ruling: parseRuling(c.ruling),
-                      source: str(c.source),
-                      depthRaster: str(c.depthRaster),
-                      tm11Class: str(c.tm11Class),
-                      classifiedAt: new Date().toISOString(),
-                      choiceKey: ran.choiceKey,
-                      receptorKey: ran.receptorKey,
-                      choiceText: ran.choiceText,
-                    },
-                  });
-                }
-                if (found.done) {
-                  window.clearInterval(handoffTimer);
-                  handoffTimer = 0;
-                  handoff.busy = false;
-                  handoff.job = "";
-                  handoff.done = {
-                    label: handoff.label || (JOB_LABEL[path] ?? path),
-                    ok: Boolean(found.ok),
-                    cancelled: Boolean(found.cancelled),
-                    partial: Boolean(found.partial),
-                    secs: Math.round((Date.now() - handoff.startedAt) / 1000),
-                    warnings: Array.isArray(found.warnings) ? found.warnings.map(String) : [],
-                    engineProblem: typeof found.engineProblem === "string" ? found.engineProblem : "",
-                    fix: typeof found.fix === "string" ? found.fix : "",
-                  };
-                  jobFinished(path, found);
-                  // Engines changed (an Install / Locate, or Check QGIS hand-off tested them again): ask again.
-                  if (path === "/api/check" || path.startsWith("/api/engines/")) setEnginesTick((n) => n + 1);
-                  if (found.needs === "package" && path.startsWith("/api/engines/install_"))
-                    setEngineUi((u) => ({ ...u, needsPackage: path.slice("/api/engines/".length) as EngineJob }));
-                  if (path === "/api/folder" || path === "/api/screen") setWorkTick((n) => n + 1);
-                  bump((n) => n + 1);
-                  finish({ ok: Boolean(found.ok), cancelled: Boolean(found.cancelled), partial: Boolean(found.partial), found });
-                }
-              } catch {
-                window.clearInterval(handoffTimer);
-                handoffTimer = 0;
-                handoff.busy = false;
-                handoff.job = "";
-                handoff.log = `${handoff.log}\n\nThe desk lost contact with the running job, so its log stops here. The model may still be running in QGIS — check the terminal window. Start the job again if it has stopped.`;
-                handoff.done = { label: handoff.label || (JOB_LABEL[path] ?? path), ok: false, cancelled: false, partial: false, secs: Math.round((Date.now() - handoff.startedAt) / 1000), warnings: [], engineProblem: "", fix: "" };
-                jobFinished(path, null);
-                bump((n) => n + 1);
-                finish({ ok: false, cancelled: false, partial: false, found: null });
-              }
-            }, 1000);
+            pollJob(job.id, {
+              path,
+              damId: dam.id,
+              damName: dam.name,
+              screen: Boolean(screenFor),
+              review,
+              ran,
+              classify: classifying,
+              resolve: finish,
+            });
           } catch (e) {
             // A response came back, so a server is there — surface its real error, not the generic "no server" text.
+            // 409: another run is going (one QGIS / CLI job at a time); the server's sentence says for which dam.
             handoff.busy = false;
-            handoff.log = `The DamIT Desk server returned an error: ${(e as Error).message}`;
+            handoff.log = response.status === 409 ? (e as Error).message : `The DamIT Desk server returned an error: ${(e as Error).message}`;
             jobFinished(path, { ok: false });
             bump((n) => n + 1);
             finish({ ok: false, cancelled: false, partial: false, found: null });
           }
         })();
       }),
-    [dam, result, files, update, profile],
+    [dam, result, files, profile],
   );
   // The command palette's "Check QGIS hand-off" and "Write the dam folder" start here, with this panel's fields.
   useEffect(() => setJobStarter((p) => (handoff.busy ? undefined : void start(p as JobPath))), [start]);
@@ -2650,9 +2847,43 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
         return set({ purpose: a.purpose });
       case "work":
         return focusFix('[data-testid="handoff-work"]');
+      case "retry":
+        return handoff.done ? void start(handoff.done.path as JobPath) : undefined;
     }
   };
   const doneFix = fixButton(handoff.done?.fix);
+  const done = handoff.done;
+  const failure = done?.failure ?? null;
+  const failFixes = failure && !done?.engineProblem ? failureFixes(failure.fixId) : [];
+  const rerunStep = failure?.rerunStep && done && (done.path === "/api/screen" || done.path === "/api/rerun_from") ? failure.rerunStep : null;
+  const openFolder = (path: string) =>
+    void postServer("/api/open", { path }).catch((e: Error) => setRunNote(`That folder could not be opened: ${e.message}`));
+  const openInQgis = (damFolder: string) =>
+    void postServer<{ layers?: string[] }>("/api/open_qgis", { damFolder, profile })
+      .then((r) => setRunNote(`QGIS is starting with ${r.layers?.length ?? 0} layer${r.layers?.length === 1 ? "" : "s"} from the dam folder.`))
+      .catch((e: Error) => setRunNote(`QGIS could not be started: ${e.message}`));
+  /** Import this run: the run's Depth / Velocity / WSE / Arrival rasters into the Results step, as "Load a
+   * LISFLOOD-FP run…" does with files picked by hand. */
+  const importThisRun = async (folder: string, damId: string) => {
+    const target = useDesk.getState().dams.find((d) => d.id === damId);
+    if (!target) return setRunNote("That dam is no longer on the desk.");
+    setRunNote("Reading the run's rasters…");
+    try {
+      const list = await getServer<{ files: { name: string; path: string }[] }>(`/api/run/files?folder=${encodeURIComponent(folder)}`);
+      if (!list.files.length) return setRunNote(`No Depth (Max).tif, Velocity (Max).tif, WSE (Max).tif or Arrival Time.tif in ${folder}.`);
+      const files: File[] = [];
+      for (const f of list.files) {
+        const r = await fetch(`/api/run/file?path=${encodeURIComponent(f.path)}`, { headers: crestApiHeaders() });
+        if (!r.ok) throw new Error(`${f.name}: HTTP ${r.status}`);
+        files.push(new File([await r.blob()], f.name, { type: "image/tiff" }));
+      }
+      await importRun(target, analyze(target), "lisflood", files, "auto");
+      setRunNote(`Imported ${files.map((f) => f.name).join(", ")} into Results for ${target.name}.`);
+      if (useDesk.getState().activeId === damId) setStep("results");
+    } catch (e) {
+      setRunNote(`The run could not be imported: ${(e as Error).message}`);
+    }
+  };
 
   const field = "mt-1 h-10 w-full rounded-sm border border-line bg-paper px-3 text-sm";
   const btn =
@@ -2683,10 +2914,10 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
           </button>
         ) : null}
       </div>
-      <p className="mt-1 text-sm text-muted">
-        Run writes the dam folder, runs the screening and the flood model, then classifies the dam with {algs.classify}. The
-        result is a suggested class, not an official one. Each row below must not be red.
-      </p>
+      <Help className="mt-1 text-sm text-muted" line="Run writes the dam folder, screens, runs the flood model and classifies. Each row below must not be red.">
+        The class it gives is a suggested class, not an official one: the engineer of record and the regulating agency make
+        the determination.
+      </Help>
       {serverNotices(handoffInfo?.notices).map((n) => (
         <p key={n} className="mt-1 text-xs text-ink [overflow-wrap:anywhere]" role="status" data-testid="storage-notice">
           Settings: {n}
@@ -2715,7 +2946,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
         <div className="mt-2 rounded-sm border border-line p-2 text-sm" data-testid="engine-locate">
           <label className="text-xs text-muted">
             {engineUi.locate === "locate_lisflood" ? "LISFLOOD-FP program (lisflood.exe)" : "ANUGA's Python (python.exe in the ndanuga environment)"}{" "}
-            <ChooseFile what="the program" mode="dem" onPick={(p) => setEngineUi((u) => ({ ...u, path: p }))} />
+            <ChooseFile what="the program" mode="file" onPick={(p) => setEngineUi((u) => ({ ...u, path: p }))} />
             <input className={field} value={engineUi.path} placeholder="full path" onChange={(e) => setEngineUi((u) => ({ ...u, path: e.target.value }))} />
           </label>
           <div className="mt-2 flex gap-2">
@@ -2741,7 +2972,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
         <div className="mt-2 rounded-sm border border-amber p-2 text-sm" data-testid="engine-package">
           <label className="text-xs text-muted">
             The install needs the suite package folder (the folder the suite installer was run from)
-            <ChooseFile what="the suite package folder" mode="dem" onPick={(p) => setEngineUi((u) => ({ ...u, pkg: p }))} />
+            <ChooseFile what="the suite package folder" mode="folder" onPick={(p) => setEngineUi((u) => ({ ...u, pkg: p }))} />
             <input className={field} value={engineUi.pkg} placeholder="e.g. C:\ds\p" onChange={(e) => setEngineUi((u) => ({ ...u, pkg: e.target.value }))} />
           </label>
           <div className="mt-2 flex gap-2">
@@ -2985,7 +3216,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
           <label className="text-xs text-muted">
             Layers
             <select className="mt-1 h-10 rounded-sm border border-line bg-paper px-2 text-sm" value={f.source} onChange={(e) => set({ source: e.target.value })}>
-              <option value="data">DamIT data folder (DAMIT_DATA)</option>
+              <option value="data">DamIT data folder</option>
               <option value="download">Download DEM and streams for this area</option>
             </select>
           </label>
@@ -3009,9 +3240,16 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
             </button>
           ) : null}
         </div>
-        <p className="mt-2 text-xs text-muted" data-testid="handoff-algorithms">
+        {handoffInfo?.problems?.length ? (
+          <p className="mt-2 text-xs text-flag-red" data-testid="handoff-alg-problems">
+            Some plugin settings were not used: {handoffInfo.problems.join("; ")}
+          </p>
+        ) : null}
+        <details className="mt-2 text-xs text-muted" data-testid="handoff-algorithms">
+          <summary className="cursor-pointer">Details</summary>
+          {/* The batch id is never started by the desk, so it is not listed. */}
           Algorithms: {Object.entries(algs)
-            .filter(([, id]) => id)
+            .filter(([role, id]) => id && role !== "batch")
             .map(([role, id]) => `${role} ${id}`)
             .join(" · ")}
           {handoffInfo
@@ -3019,8 +3257,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
             : profile === "nd"
               ? " (North Dakota profile: the DWR DamSafety plugins; set DAMIT_ND_ALG_* or the nd section of damit-handoff.json to point at other ids)"
               : " (DamIT defaults; set DAMIT_ALG_* or damit-handoff.json to point at other ids)"}
-          {handoffInfo?.problems?.length ? ` — ${handoffInfo.problems.join("; ")}` : ""}
-        </p>
+        </details>
         <details className="mt-2 text-xs text-muted" data-testid="handoff-buttons-help">
           <summary className="cursor-pointer">What each step runs…</summary>
           <p className="mt-1">
@@ -3077,7 +3314,8 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
                   ? `${handoff.done.label} finished with a partial result after ${elapsedText(0, handoff.done.secs)}.`
                   : handoff.done.ok
                     ? `${handoff.done.label} finished in ${elapsedText(0, handoff.done.secs)}.`
-                    : `${handoff.done.label} stopped after ${elapsedText(0, handoff.done.secs)}. See the log below.`}
+                    : `${handoff.done.label} stopped after ${elapsedText(0, handoff.done.secs)}.${failure?.cause ? "" : " See the log below."}`}
+              {handoff.done.damId && handoff.done.damId !== dam.id ? ` (for ${handoff.done.damName || "another dam"}; its results were saved there)` : ""}
             </span>
             <button type="button" className="shrink-0 text-muted underline" onClick={() => ((handoff.done = null), bump((n) => n + 1))} aria-label="Dismiss">
               Dismiss
@@ -3091,6 +3329,92 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
                   {doneFix.label}
                 </button>
               ) : null}
+            </p>
+          ) : null}
+          {failure && !handoff.done.engineProblem ? (
+            <div className="mt-1" data-testid="handoff-failure">
+              {failure.cause ? (
+                <p className="flex flex-wrap items-baseline gap-2 font-medium">
+                  <span>{failure.cause}</span>
+                  {failFixes.map((fx) => (
+                    <button
+                      key={fx.label}
+                      type="button"
+                      className="rounded-sm border border-water bg-water px-2 py-0.5 text-xs font-normal text-card disabled:opacity-50"
+                      disabled={handoff.busy}
+                      onClick={() => onFix(fx)}
+                    >
+                      {fx.label}
+                    </button>
+                  ))}
+                </p>
+              ) : null}
+              {failure.firstError ? (
+                <p className="mt-1 font-mono text-xs [overflow-wrap:anywhere]" data-testid="handoff-first-error">
+                  {failure.firstError}
+                </p>
+              ) : null}
+              {failure.detail ? <p className="mt-1 text-xs">{failure.detail}</p> : null}
+              {rerunStep ? (
+                <p className="mt-1 flex flex-wrap items-baseline gap-2 text-xs">
+                  <button
+                    type="button"
+                    className="rounded-sm border border-water bg-paper px-2 py-0.5 text-water disabled:opacity-50"
+                    disabled={handoff.busy}
+                    data-testid="rerun-from"
+                    onClick={() => void start("/api/rerun_from", { step: rerunStep })}
+                  >
+                    Re-run from step {rerunStep}
+                  </button>
+                  <span className="text-muted">Moves step {rerunStep}&apos;s outputs and later ones into the work folder&apos;s _previous folder (nothing is deleted), then runs the screening again.</span>
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+          {handoff.done.previous ? <p className="mt-1 text-xs [overflow-wrap:anywhere]">Earlier outputs kept in {handoff.done.previous}.</p> : null}
+          {handoff.done.folder || handoff.done.work ? (
+            <div className="mt-2 grid gap-1 text-xs" data-testid="handoff-folders">
+              {handoff.done.folder ? (
+                <p className="flex flex-wrap items-baseline gap-2">
+                  <span className="text-muted">Dam folder</span>
+                  <code className="[overflow-wrap:anywhere]">{handoff.done.folder}</code>
+                  {server ? (
+                    <button type="button" className="rounded-sm border border-line bg-paper px-1.5" onClick={() => openFolder(handoff.done!.folder)}>
+                      Open folder
+                    </button>
+                  ) : null}
+                </p>
+              ) : null}
+              {handoff.done.work ? (
+                <p className="flex flex-wrap items-baseline gap-2">
+                  <span className="text-muted">Work folder</span>
+                  <code className="[overflow-wrap:anywhere]">{handoff.done.work}</code>
+                  {server ? (
+                    <button type="button" className="rounded-sm border border-line bg-paper px-1.5" onClick={() => openFolder(handoff.done!.work)}>
+                      Open folder
+                    </button>
+                  ) : null}
+                </p>
+              ) : null}
+              {server && handoff.done.folder && (handoff.done.path === "/api/model" || handoff.done.path === "/api/classify") ? (
+                <p className="flex flex-wrap gap-2">
+                  {handoff.done.path === "/api/model" && handoff.done.ok ? (
+                    <button type="button" className={btn2} data-testid="import-this-run" onClick={() => void importThisRun(handoff.done!.folder, handoff.done!.damId)}>
+                      Import this run
+                    </button>
+                  ) : null}
+                  {handoffInfo?.qgisLauncher ? (
+                    <button type="button" className={btn2} data-testid="open-in-qgis" onClick={() => openInQgis(handoff.done!.folder)}>
+                      Open in QGIS
+                    </button>
+                  ) : null}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+          {runNote ? (
+            <p className="mt-1 text-xs" role="status" data-testid="handoff-run-note">
+              {runNote}
             </p>
           ) : null}
           {handoff.done.warnings.length ? (
@@ -3113,14 +3437,32 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
   );
 }
 
-/** "Choose…" beside a path field, in a browser page served by the desk (the native window types or pastes paths). */
-function ChooseFile({ what, onPick, mode = "dem" }: { what: string; onPick: (path: string) => void; mode?: "dem" | "csv" }) {
-  if (isDesktop() || !hasDeskServer()) return null;
+/** One line of help, the rest under "More…" (field test 2026-12-01: the long help paragraphs were not read). */
+function Help({ line, children, className = "" }: { line: ReactNode; children: ReactNode; className?: string }) {
+  return (
+    <div className={className}>
+      <p>{line}</p>
+      <details className="mt-0.5">
+        <summary className="cursor-pointer text-water">More…</summary>
+        <div className="mt-1">{children}</div>
+      </details>
+    </div>
+  );
+}
+
+/** "Choose…" beside a path field: the system Open dialog in the desktop window (Api.pick_path), the desk server's
+ * chooser in a browser page. "file" is any file (a program), "folder" a folder. */
+function ChooseFile({ what, onPick, mode = "dem" }: { what: string; onPick: (path: string) => void; mode?: "dem" | "csv" | "folder" | "file" }) {
+  if (!canPickPath(isDesktop())) return null;
+  const pick = () =>
+    isDesktop()
+      ? pickPath({ mode: mode as PickMode, title: `Choose ${what}` })
+      : pickOnServer({ mode: mode === "file" ? "dem" : mode, title: `Choose ${what}` });
   return (
     <button
       type="button"
       className="ml-1 rounded-sm border border-line bg-paper px-1.5 text-xs text-ink"
-      onClick={() => void pickOnServer({ mode, title: `Choose ${what}` }).then((p) => p && onPick(p))}
+      onClick={() => void pick().then((p) => p && onPick(p))}
     >
       Choose…
     </button>
@@ -3255,11 +3597,11 @@ function AoiNote({ flood }: { flood: ReturnType<typeof analyze>["flood"] }) {
         <>
           <p className="mt-1 text-muted">
             {flood.aoi.areaBasis === "clipped"
-              ? `Wet area of the schematic strip inside the drawn area: ${num(flood.acres, 0)} ac`
-              : `Wet area of the schematic strip within the drawn area's reach (direction unknown, so cut by distance, not clipped to the outline): ${num(flood.acres, 0)} ac`}
+              ? `Wet area of the schematic strip inside the downstream area: ${num(flood.acres, 0)} ac`
+              : `Wet area of the schematic strip within the downstream area's reach (direction unknown, so cut by distance, not clipped to the outline): ${num(flood.acres, 0)} ac`}
             ; reach {num(flood.lengthM / 1000, 1)} km
             {flood.aoi.maxDepthInsideFt < flood.maxDepthFt - 0.005
-              ? `; max depth ${num(flood.maxDepthFt, 1)} ft at the breach, ${num(flood.aoi.maxDepthInsideFt, 1)} ft inside the drawn area`
+              ? `; max depth ${num(flood.maxDepthFt, 1)} ft at the breach, ${num(flood.aoi.maxDepthInsideFt, 1)} ft inside the downstream area`
               : ""}
             .
           </p>
@@ -3419,7 +3761,8 @@ function GettingStarted({ server, onCheck }: { server: boolean; onCheck: () => v
   );
 }
 
-function SituationStrip({ dam, result }: { dam: DamRecord; result: ReturnType<typeof analyze> }) {
+function SituationStrip({ dam, result, analysis }: { dam: DamRecord; result: ReturnType<typeof analyze>; analysis: Parameters<typeof pipelineProgress>[1] }) {
+  const progress = pipelineProgress(dam, analysis);
   const peak = result.breach.series.length ? Math.max(...result.breach.series.map((p) => p.qCfs)) : null;
   // Fresh install test 2026-11-21: the strip sat in the 210 px left rail of the three-pane layout but switched to four
   // columns on the window width (xl:), so "Swa… / PIPELINE 8 steps" ran into each other. The columns now follow the
@@ -3444,8 +3787,10 @@ function SituationStrip({ dam, result }: { dam: DamRecord; result: ReturnType<ty
           <p className="truncate font-mono">{peak != null ? `${num(peak, 0)} cfs` : "—"}</p>
         </div>
         <div className={cell}>
-          <p className={label}>Pipeline</p>
-          <p className="truncate font-medium">8 steps</p>
+          <p className={label}>Progress</p>
+          <p className="truncate font-medium" data-testid="situation-progress">
+            {progress.done} of {progress.total} done
+          </p>
         </div>
       </div>
     </div>
@@ -3455,6 +3800,7 @@ function SituationStrip({ dam, result }: { dam: DamRecord; result: ReturnType<ty
 /** The inspector panel: validation and provenance for the current step, reusing the same flag
  * machinery the screen and report rely on (warnings.ts), so nothing here is new truth. */
 function InspectorPanel({ dam, result, step }: { dam: DamRecord; result: ReturnType<typeof analyze>; step: StepId }) {
+  const classifyAlg = useClassifyAlg();
   const warnings = [...datumFlags(result), ...floodFlags(result)];
   const stops = warnings.filter((w) => w.severity === "stop");
   const others = warnings.filter((w) => w.severity !== "stop");
@@ -3486,7 +3832,13 @@ function InspectorPanel({ dam, result, step }: { dam: DamRecord; result: ReturnT
       )}
       <div className="rounded-md border border-line bg-sand px-3 py-2 text-sm">
         <p className="text-xs font-semibold uppercase tracking-wide text-muted">Step {STEPS.find((s) => s.id === step)?.label}</p>
-        <p className="mt-1 text-muted">Required first: {nextBlockers(dam).join(", ") || "nothing — the record is complete."}</p>
+        {/* "Required first" lists the Record step's missing inputs, so it shows on that step only; the others say
+            when they count as done (pipeline.ts stepDoneRule). */}
+        {step === "record" ? (
+          <p className="mt-1 text-muted" data-testid="inspector-required">Required first: {nextBlockers(dam).join(", ") || "nothing — the record is complete."}</p>
+        ) : (
+          <p className="mt-1 text-muted" data-testid="inspector-done-rule">Done when: {stepDoneRule(step, classifyAlg)}</p>
+        )}
       </div>
       <div className="rounded-md border border-line bg-card px-3 py-2 text-sm">
         <p className="text-xs font-semibold uppercase tracking-wide text-muted">Provenance</p>

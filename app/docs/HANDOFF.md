@@ -57,7 +57,9 @@ did (Nick, 2026-11-22: damit-desk is the one desk). The US profile above is unch
 - **Overrides.** `DAMIT_ND_ALG_<ROLE>` and `DAMIT_ND_CLI`, or an `"nd"` section in `damit-handoff.json` with the same
   `algorithms` / `cli` / `cliNames` keys. A DamIT id is refused there (the two suites live in separate QGIS profiles).
 - **dam.json.** Written as `nd_dam_suite/dam_record` (the DWR plugins load no other format; same layout as
-  `damit/dam_record`). A `damit/dam_record` the desk wrote earlier is relabelled, its contents unchanged. Its
+  `damit/dam_record`), in the US profile too since 2026-12-01: the installed DamIT Runner 0.14.0
+  (`damit_runner/compat/dam_record.py`) also accepts only `nd_dam_suite/dam_record`. A `damit/dam_record` the desk
+  wrote earlier is relabelled in either profile, its contents unchanged. Its
   location (`lon` / `lat`, which the Runner takes as the dam point when none is given) is the drawn breach point,
   else the middle of the drawn dam line, else the dam's own location, the reservoir point last. A top of dam with no
   stated datum gets no `top_of_dam_datum` (field test 2026-12-01). `test_field_test_handoff.py` checks the file
@@ -180,6 +182,56 @@ it (sent as `demUnits`; the desk's own reads of a DEM in feet are scaled to metr
 - **`GET /api/work/check?path=`**: the work folder a job would use, whether the desk can write there, and warnings.
 - `run_model`'s `warnings` now reach the job record; the panel shows them, and `engineProblem` with the `fix` button.
 
+## Jobs, results and errors (field test 2026-12-01, second pass)
+
+- **Jobs survive dam switches and reloads.** Every job record carries `kind`, `damId` (the desk's id of the dam it
+  started for; the page sends `damId`), `damName` and `profile`. The page polls a job at module level
+  (`desk.tsx pollJob`), so switching dams or steps never stops it, and saves its results (`screeningResult`,
+  `hazardResult`, the review outcome) to that dam with `useDesk.updateDam(id, …)`, whichever dam is open.
+  **`GET /api/jobs`** (token-protected) lists the running and recent jobs without their logs: `{jobs: [{id, kind,
+  label, damId, damName, profile, startedAt, state: running | ok | failed | cancelled | partial, done, step}]}`. After
+  a reload the page takes up the newest running job again (`run-jobs.ts reattachJob`: progress, log, Cancel); the Run
+  chain's later steps do not start by themselves after a reload.
+- **One run at a time.** The server refuses a second QGIS / CLI job while one runs: HTTP 409 `{"error": "A run is
+  already going for <dam> (<kind>); wait for it or cancel it", "busy": true}`, shown in the log. Engine Install /
+  Locate and Download DEM jobs may run beside a run, but not two of the same kind (`__main__.job_conflict_locked`).
+- **Typed paths do not leak across dams.** The run panel's fields were already kept per dam (`run-store.ts`); when the
+  active dam changes, its raster paths (depth, velocity, dv, wse, nonbreach, arrival) that are not inside its own dam
+  folder (`<work>/dams/<id>/`, `run-jobs.ts staleRasterPaths`) are cleared, with a one-line note.
+- **Finished banner.** It names the dam folder and the work folder (`folder` / `work` of the job record), each with
+  **Open folder** (**`POST /api/open {path}`**: `os.startfile` on Windows, `open` on macOS, `xdg-open` on Linux; only
+  paths under the allowed work roots, `run_files.open_path`), **Import this run** after a flood model (the dam folder's
+  `Depth (Max).tif`, `Velocity (Max).tif`, `WSE (Max).tif`, `Arrival Time.tif`, found up to three folders deep, go
+  into the Results step's LISFLOOD-FP card as "Load a LISFLOOD-FP run…" would load them: `GET /api/run/files?folder=`,
+  `GET /api/run/file?path=` serves only those names under the work roots) and **Open in QGIS**.
+- **Open in QGIS** (**`POST /api/open_qgis {damFolder, profile}`**, `run_files.open_qgis`): only through the suite's
+  launcher for the profile, `open-damsafety-qgis` (ND) or `open-damit-qgis` (US), `.cmd` on Windows, `.sh` elsewhere,
+  in `DAMSUITE_PREFIX` / `DAMSAFETY_PREFIX` / `DAMSUITE_SANDBOX`, else `~/dam-suite`, `~/dwr-dam-suite`. The launcher
+  names its own QGIS profile and profiles folder, so the computer's default QGIS profile is never used. It is started
+  detached with `--code <dam folder>/_desk/open_in_qgis.py`, a PyQGIS startup script the desk writes that loads the run
+  rasters, `Model Terrain (LISFLOOD).tif`, `outputs/Classification/*.gpkg`, `dam_line.geojson` and
+  `dam_point.geojson` when present. `/api/handoff` answers `qgisLauncher`; the button is hidden without one.
+- **Errors that say what to do** (`src/lib/crest/job-errors.ts explainFailure`: log text → `{cause, fixId,
+  firstError, detail, rerunStep}`). The banner shows the plain cause, its fix button (`run-setup.ts failureFixes`) and
+  the log's first ERROR line: LISFLOOD-FP / ANUGA not found → Install; "DEM elevation units" → the Units control;
+  "Give the dam point" → Pick on map; 3DEP HTTP 5xx / Bad Gateway / a 3DEP time-out → "USGS 3DEP is not answering
+  (502); Retry, or Download DEM… / choose a local DEM"; an empty stage-storage folder or "water mask does not overlap
+  valid DEM cells" → "No terrain at the dam (step 2/3 failed): check the DEM (Terrain row)"; "is not an NID ID" →
+  Pick from the NID; the chain stopping at step 7 → step 7's `sim_status` / `sim_notes` from the log; "nodename nor
+  servname" / "getaddrinfo failed" → "No internet connection to the data service".
+- **Re-run from step N** (job **`POST /api/rerun_from {step, …}`**, kind `rerun_from`, `rerun.py`): offered when a
+  screening step failed and left outputs. The outputs of step N and every later chain step (DamSafety Core
+  `damsuite/layout.py STEP_OUTPUTS`, the table behind DamSafety Screening's `LAYOUT` / `DONE_MARK`; GeoPackage side
+  files and the `_logs/step_<n>.running` marks included, the `Dams` folder never) move to
+  `<work>/_previous/<yyyymmdd-hhmmss>/` (nothing is deleted), then the screening runs again. Each chain run writes its
+  own `chain_log_<yyyymmdd-hhmmss>.txt` (was `chain_log.txt`), so a re-run cannot overwrite the earlier log; the job
+  record has `chainLog`, `previous` and `rerunFrom`.
+- **Choose… in the desktop window** uses the system Open dialog (`Api.pick_path(mode, title, start)`: `dem`, `csv`,
+  `file`, `folder`; pywebview `create_file_dialog`); a browser page keeps the desk server's chooser.
+- **Words.** Environment variables and algorithm ids moved under "Details"; the batch id is not listed. Glossary:
+  Terrain (DEM), dam folder (`<work>/dams/<id>`) vs work folder, downstream area, failure mode, breach method; blank
+  means auto / unknown (0 is still read as such in old records).
+
 ## What each button sends
 
 Every `qgis_process` call sends **only the parameters the installed algorithm's `qgis_process help <id>` lists**, so
@@ -190,7 +242,7 @@ such a port also works. Enums are sent as the option index read from `help` (QGI
 | Button | Calls | Arguments sent to the published algorithms |
 |---|---|---|
 | Get layers | nothing in QGIS | Downloads USGS 3DEP (the tiled fetch above) + NHD for the area, or points `damit_settings.json` at the DamIT data folder |
-| Write the dam folder | nothing in QGIS | `<work>/dams/<id>/dam.json` (`damit/dam_record`), geometries, hydrographs, LISFLOOD package, flood strip |
+| Write the dam folder | nothing in QGIS | `<work>/dams/<id>/dam.json` (`nd_dam_suite/dam_record`), geometries, hydrographs, LISFLOOD package, flood strip |
 | Write folder and run screening | `preflight`, then `runchain` **only if READY** | `--WORK --DAMS=<dam folder>/dam_point.geojson --MODE --PRESET` (preset) or `--SCENARIOS --METHODS` (custom) `[--TERRAIN] [--APPLY_ADVISORIES] --SETTINGS`; preflight adds `--REPORT`, runchain `--PREFLIGHT=true --FAIL_ON_ERROR=true` |
 | Run the flood model | `rundam` (one dam) or the runner CLI | `--HANDOFF=<work>/handoff/<id>/damit_handoff.json` when the screening wrote it, else `--DAM_ID --X --Y --CRS=EPSG:4326 --HEIGHT_FT --STORAGE_ACFT --MODE --PRESET/--SCENARIOS/--METHODS [--TERRAIN] [--HYDROGRAPH]`; always `--OUTPUT_FOLDER=<work>/runs --DRY_RUN=true`, never `ENGINE`; CLI: `run runner_config.json` |
 | Classify | `classify` | `--PRESET=<index>` (0 = custom, else the option whose text is the preset's catalog label) `[--METHODS --SCENARIOS --MODIFIERS] [--APPLY_ADVISORY] --DEPTH [--VELOCITY] [--DV] [--WSE] [--NONBREACH] [--ARRIVAL]` + the receptor layers `[--STRUCTURES] [--ROADS] [--RAIL] [--FACILITIES] [--LIFELINES] [--ENVIRONMENT]=<dam folder>/classify_inputs/<layer>.geojson` (at least one) `[--DOMAIN=<dam folder>/classify_inputs/domain.geojson] --DAM_JSON=<dam folder>/damit_dam.json --DAM_NAME --OUTPUT=<dam folder>/classify` |

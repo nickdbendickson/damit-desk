@@ -346,7 +346,7 @@ export function openDeskFile(textIn: string): OpenedFile {
       "The record stored in this dam.json could not be read, so its inputs were used instead.",
     );
   }
-  // The dam folder's dam.json (damit/dam_record, desktop hand-off) keeps its values under "fields".
+  // The dam folder's dam.json (nd_dam_suite/dam_record, or the older damit/dam_record) keeps its values under "fields".
   const d = recordFromDamJson(isObj(j.fields) ? { ...j, ...j.fields } : j, notes);
   if (d)
     return {

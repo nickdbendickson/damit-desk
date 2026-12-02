@@ -36,6 +36,8 @@ from damit_desktop import localdem
 from damit_desktop import nid
 from damit_desktop import profile as desk_profile
 from damit_desktop import qgis_run
+from damit_desktop import rerun
+from damit_desktop import run_files
 from damit_desktop.layers import screen_engine_choice
 from damit_desktop import structure_review
 from damit_desktop.qgis_run import (
@@ -262,8 +264,14 @@ def start_job(
     review: dict | None = None,
     screen_engine: str = "boann",
     options: dict | None = None,
+    dam_id: str | None = None,
 ) -> dict:
     """Write the dam folder, fetch layers, or call the plugins on a background thread. Returns immediately.
+
+    The job record carries its kind and the desk's id and name of the dam it started for (dam_id, else dam["id"]), so
+    the page saves its results to that dam whichever dam is open when it ends, and GET /api/jobs lists it after a
+    reload. One QGIS / CLI job at a time (job_conflict_locked): a second one returns {"error"} instead of an id; the
+    engine Install / Locate and Download DEM jobs may run beside it, but not two of the same kind.
 
     profile: the page's desk profile; the job runs under it (profile.profile_scope), so "nd" hands off to the DWR
     DamSafety plugins and "us" (the default) to the DamIT plugins.
@@ -278,7 +286,9 @@ def start_job(
     Atlas 14, Find fills) and what it started; timeout (seconds) limits the screening chain (else
     DAMIT_SCREENING_TIMEOUT_S, else none). The plugin buttons have their own limits (qgis_run.plugin_timeout)."""
     job_id = uuid.uuid4().hex[:12]
-    job = {"id": job_id, "done": False, "ok": False, "log": "", "folder": "", "work": "", "cancelled": False}
+    job = {"id": job_id, "done": False, "ok": False, "log": "", "folder": "", "work": "", "cancelled": False,
+           "kind": kind, "damId": str(dam_id or (dam or {}).get("id") or ""), "damName": str((dam or {}).get("name") or ""),
+           "profile": desk_profile.normalize(profile)}
     # The time estimate: what this kind of job took on this computer before (jobtimes.py), never a guess.
     times = job_times_path()
     dam_key = str((dam or {}).get("nid") or (dam or {}).get("id") or "")
@@ -290,6 +300,9 @@ def start_job(
     job["startedAt"] = started
     cancel = threading.Event()
     with _jobs_lock:
+        busy = job_conflict_locked(kind)
+        if busy:
+            return {"error": busy, "busy": True}
         _jobs[job_id] = job
         _cancels[job_id] = cancel
         _evict_finished_locked()
@@ -332,6 +345,13 @@ def start_job(
                 result = run_pmp(dam or {}, analysis or {}, work, log, files, cancel=cancel)
             elif kind == "finder":
                 result = run_finder(dam or {}, analysis or {}, work, log, files, cancel=cancel)
+            elif kind == "rerun_from":
+                # Re-run from step N (rerun.py): the outputs of step N onwards go to <work>/_previous/<time>/, then
+                # the screening runs again.
+                result = rerun.run_rerun_from(
+                    qgis_run.work_dir(work), (options or {}).get("step"), log,
+                    lambda: run_screening(dam or {}, analysis or {}, work, log, files, timeout=timeout, cancel=cancel,
+                                          receptors=receptors, screen_engine=screen_engine))
             else:
                 result = run_screening(dam or {}, analysis or {}, work, log, files, timeout=timeout, cancel=cancel,
                                        receptors=receptors, screen_engine=screen_engine)
@@ -356,6 +376,9 @@ def start_job(
                         job[flag] = True
                 if result.get("warning"):
                     job["warning"] = str(result["warning"])
+                for key in ("chainLog", "previous", "rerunFrom"):
+                    if result.get(key):
+                        job[key] = str(result[key])
                 # Engines (Nick, 2026-12-01): what Check QGIS hand-off found, the engine an Install / Locate job
                 # kept, and the job that fixes a missing one (engines.FIX_*: install_lisflood, locate_anuga...).
                 for key in ("engines", "engine"):
@@ -390,6 +413,61 @@ def start_job(
 
     threading.Thread(target=work_job, daemon=True).start()
     return {"id": job_id}
+
+
+#: Plain words for a job kind (the "already going" message, GET /api/jobs).
+KIND_WORDS = {
+    "screen": "screening", "rerun_from": "screening re-run", "model": "flood model", "folder": "write folder",
+    "layers": "get layers", "classify": "classify", "review": "structure review", "data": "download layers",
+    "pmp": "Atlas 14", "finder": "find fills", "check": "Check QGIS hand-off", "download_dem": "Download DEM",
+    "locate_lisflood": "Locate LISFLOOD-FP", "install_lisflood": "Install LISFLOOD-FP",
+    "locate_anuga": "Locate ANUGA", "install_anuga": "Install ANUGA",
+}
+
+
+def side_job(kind: str) -> bool:
+    """Engine Install / Locate and Download DEM run no QGIS / CLI dam job: they may run beside one."""
+    return kind in ENGINE_JOBS or kind == "download_dem"
+
+
+def job_conflict_locked(kind: str) -> str | None:
+    """Why a new job of `kind` may not start now, or None. Call under _jobs_lock."""
+    for other in _jobs.values():
+        if other.get("done"):
+            continue
+        okind = str(other.get("kind") or "")
+        if side_job(kind) and okind != kind:
+            continue
+        if not side_job(kind) and side_job(okind):
+            continue
+        who = other.get("damName") or other.get("damId") or "another dam"
+        return f"A run is already going for {who} ({KIND_WORDS.get(okind, okind)}); wait for it or cancel it"
+    return None
+
+
+def job_state(job: dict) -> str:
+    if not job.get("done"):
+        return "running"
+    if job.get("cancelled"):
+        return "cancelled"
+    if job.get("partial"):
+        return "partial"
+    return "ok" if job.get("ok") else "failed"
+
+
+def jobs_list() -> list[dict]:
+    """GET /api/jobs: the running and recent jobs, newest first, without their logs."""
+    with _jobs_lock:
+        jobs = [dict(j) for j in _jobs.values()]
+    out = []
+    for j in sorted(jobs, key=lambda j: j.get("startedAt") or 0, reverse=True):
+        prog = j.get("progress") if isinstance(j.get("progress"), dict) else {}
+        kind = str(j.get("kind") or "")
+        out.append({"id": j["id"], "kind": kind, "label": KIND_WORDS.get(kind, kind),
+                    "damId": j.get("damId", ""), "damName": j.get("damName", ""), "profile": j.get("profile", ""),
+                    "startedAt": j.get("startedAt"), "state": job_state(j), "done": bool(j.get("done")),
+                    "step": str(prog.get("title") or prog.get("stepId") or "")})
+    return out
 
 
 #: Install / Locate jobs for the flood engines (engines.py): POST path -> job kind.
@@ -611,6 +689,9 @@ class _Handler(SimpleHTTPRequestHandler):
             with desk_profile.profile_scope((parse_qs(parsed.query).get("profile") or [""])[0]):
                 info = handoff_config().as_json()
             info["work"] = str(qgis_run.default_work_dir())
+            # Open in QGIS is offered only when the suite's QGIS launcher for this profile is there.
+            info["qgisLauncher"] = run_files.find_qgis_launcher(
+                (parse_qs(parsed.query).get("profile") or [""])[0] or None) is not None
             info["notices"] = list(STORAGE_NOTICES)
             self._send(200, json.dumps(info).encode(), "application/json")
             return
@@ -657,6 +738,17 @@ class _Handler(SimpleHTTPRequestHandler):
             with desk_profile.profile_scope((parse_qs(parsed.query).get("profile") or [""])[0]):
                 self._reply(lambda: qgis_run.engine_status())
             return
+        if parsed.path == "/api/jobs":
+            # The running and recent jobs (id, kind, dam, started, state, step): the page reattaches after a reload.
+            self._send(200, json.dumps({"jobs": jobs_list()}).encode(), "application/json")
+            return
+        if parsed.path == "/api/run/files":
+            # Import this run: the run's Depth / Velocity / WSE / Arrival rasters in a dam folder (run_files.py).
+            self._reply(lambda: run_files.run_rasters((parse_qs(parsed.query).get("folder") or [""])[0]))
+            return
+        if parsed.path == "/api/run/file":
+            self._send_run_file((parse_qs(parsed.query).get("path") or [""])[0])
+            return
         if parsed.path == "/api/job":
             job_id = (parse_qs(parsed.query).get("id") or [""])[0]
             found = job_snapshot(job_id)
@@ -694,6 +786,7 @@ class _Handler(SimpleHTTPRequestHandler):
             "/api/review": "review",
             **{path: job for job, path in ENGINE_JOBS.items()},
             "/api/dem/download": "download_dem",
+            "/api/rerun_from": "rerun_from",
         }
         kind = kinds.get(parsed.path)
         if not self._api_allowed():
@@ -702,6 +795,17 @@ class _Handler(SimpleHTTPRequestHandler):
             job_id = (parse_qs(parsed.query).get("id") or [""])[0]
             found = cancel_job(job_id)
             self._send(404 if found.get("error") else 200, json.dumps(found).encode(), "application/json")
+            return
+        if parsed.path in ("/api/open", "/api/open_qgis"):
+            if not self._api_allowed(need_json=True):
+                return
+            body = self._json_body(limit=100_000)
+            if body is None:
+                return
+            if parsed.path == "/api/open":
+                self._reply(lambda: run_files.open_path(body.get("path")))
+            else:
+                self._reply(lambda: run_files.open_qgis(body.get("damFolder"), str(body.get("profile") or "") or None))
             return
         if parsed.path in BROWSER_POST:
             if not self._api_allowed(need_json=True):
@@ -786,7 +890,7 @@ class _Handler(SimpleHTTPRequestHandler):
             return
         # Classify: the downstream receptor layers the desk built (classify-receptors.ts); receptors.py validates them.
         # Screen: the same payload when the desk sends one (else the record's mapped seeds), structures only.
-        receptors = (payload.get("receptors") if kind in ("classify", "screen", "review")
+        receptors = (payload.get("receptors") if kind in ("classify", "screen", "review", "rerun_from")
                      and isinstance(payload.get("receptors"), dict) else None)
         # The page's desk profile (Settings, or ?profile=nd): "nd" hands off to the DWR DamSafety plugins (profile.py).
         profile = desk_profile.normalize(payload.get("profile"))
@@ -796,14 +900,23 @@ class _Handler(SimpleHTTPRequestHandler):
         screen_engine = screen_engine_choice(payload.get("screenEngine"))
         options = {k: str(payload[k]) for k in ("path", "package") if isinstance(payload.get(k), str)} \
             if kind in ENGINE_JOBS else None
+        if kind == "rerun_from":
+            options = {"step": str(payload.get("step") or "")}
+            try:
+                rerun.normalize_step(options["step"])
+            except rerun.RerunError as exc:
+                self._send(400, json.dumps({"error": str(exc)}).encode(), "application/json")
+                return
         if kind == "download_dem":
             # The Download DEM dialog: area ("auto" | "buffer"), bufferMi, bearing, cell (10, 5, 3, 1), use.
             raw = payload.get("download") if isinstance(payload.get("download"), dict) else {}
             options = {k: raw[k] for k in ("area", "bufferMi", "bearing", "cell", "use", "marginM")
                        if isinstance(raw.get(k), (str, int, float, bool))}
-        body = json.dumps(start_job(kind, dam, analysis, work, model, files, source, timeout, receptors, profile,
-                                    review, screen_engine=screen_engine, options=options))
-        self._send(200, body.encode(), "application/json")
+        # The desk's id of the dam this job is for (results go to it whichever dam is open when it ends).
+        dam_id = payload.get("damId") if isinstance(payload.get("damId"), str) else None
+        started = start_job(kind, dam, analysis, work, model, files, source, timeout, receptors, profile,
+                            review, screen_engine=screen_engine, options=options, dam_id=dam_id)
+        self._send(409 if started.get("error") else 200, json.dumps(started).encode(), "application/json")
 
     def _json_body(self, limit: int) -> dict | None:
         """The request's JSON object, or None after sending the 400 / 413."""
@@ -832,7 +945,7 @@ class _Handler(SimpleHTTPRequestHandler):
     def _reply(self, fn) -> None:
         try:
             out = fn()
-        except browser_io.BrowserIOError as exc:
+        except (browser_io.BrowserIOError, run_files.RunFilesError) as exc:
             self._send(400, json.dumps({"error": str(exc)}).encode(), "application/json")
             return
         except (OSError, ValueError) as exc:
@@ -872,6 +985,19 @@ class _Handler(SimpleHTTPRequestHandler):
                 return {"saved": str(browser_io.save_export(SETTINGS_FILE, str(body.get("name") or ""), data))}
 
             self._reply(save)
+
+    def _send_run_file(self, path: str) -> None:
+        """GET /api/run/file: one of a run's rasters, raw, for Import this run (run_files.run_file)."""
+        try:
+            real = run_files.run_file(path)
+            data = real.read_bytes()
+        except run_files.RunFilesError as exc:
+            self._send(400, json.dumps({"error": str(exc)}).encode(), "application/json")
+            return
+        except OSError as exc:
+            self._send(500, json.dumps({"error": str(exc)}).encode(), "application/json")
+            return
+        self._send(200, data, "image/tiff")
 
     def _send_dem(self, query: dict) -> None:
         """Terrain from the local DEM chosen in the app (localdem.py); 409 when none is chosen."""
@@ -1119,6 +1245,33 @@ class Api:
         if self._settings_file:
             localdem.write_dem_path(self._settings_file, path)
         return {"path": path, "gdalwarp": localdem.find_gdalwarp()}
+
+    def pick_path(self, mode: str = "dem", title: str = "", start: str = "") -> dict:
+        """The run panel's Choose... in the native window: the system Open dialog for a DEM or raster ("dem"), a CSV
+        ("csv"), any file ("file") or a folder ("folder"). Returns {"path"} or {"cancelled": True}; nothing is kept."""
+        import webview
+
+        window = self._window or (webview.windows[0] if webview.windows else None)
+        if window is None:
+            return {"error": "no window"}
+        begin = self._start_dir()
+        if isinstance(start, str) and start.strip():
+            here = Path(start.strip())
+            begin = str(here) if here.is_dir() else str(here.parent) if here.parent.is_dir() else begin
+        types = {"dem": ("Rasters (*.vrt;*.tif;*.tiff;*.img;*.asc)", "All files (*.*)"), "csv": ("CSV (*.csv)", "All files (*.*)")}
+        if mode == "folder":
+            file_dialog = getattr(webview, "FileDialog", None)
+            kind = file_dialog.FOLDER if file_dialog is not None else webview.FOLDER_DIALOG
+            picked = window.create_file_dialog(kind, directory=begin)
+        else:
+            try:
+                picked = window.create_file_dialog(_open_dialog_type(webview), directory=begin,
+                                                   file_types=types.get(mode, ("All files (*.*)",)))
+            except Exception:  # some backends reject the file_types filter
+                picked = window.create_file_dialog(_open_dialog_type(webview), directory=begin)
+        if not picked:
+            return {"cancelled": True}
+        return {"path": str(picked if isinstance(picked, str) else picked[0])}
 
     def clear_dem(self) -> dict:
         """Back to USGS 3DEP."""

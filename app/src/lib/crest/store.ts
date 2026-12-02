@@ -19,6 +19,8 @@ type DeskState = {
   setGuided: (key: GuidedKey) => void;
   select: (id: string) => void;
   update: (patch: Partial<DamRecord>) => void;
+  /** Patch one dam by id, whichever dam is open (a job's results go to the dam it started for). No-op for an unknown id. */
+  updateDam: (id: string, patch: Partial<DamRecord>) => void;
   add: () => void;
   /** Add a ready-made record (e.g. "New record from NID") and select it. */
   addDam: (dam: DamRecord) => void;
@@ -175,6 +177,11 @@ export const useDesk = create<DeskState>()(
         set({
           dams: dams.map((d) => (d.id === activeId ? applyPatch(d, patch) : d)),
         });
+      },
+      updateDam: (id, patch) => {
+        const { dams } = get();
+        if (!dams.some((d) => d.id === id)) return;
+        set({ dams: dams.map((d) => (d.id === id ? applyPatch(d, patch) : d)) });
       },
       add: () => {
         // A new record starts from the shared defaults (Settings): starting pool, failure mode, equation, Manning's n.

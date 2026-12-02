@@ -557,10 +557,10 @@ export function analyze(dam: DamRecord): Analysis {
   const depthAt = (xM: number) => maxDepthFt * Math.exp((-decay.k * xM) / baseM);
   const floodWarnings: Warning[] = [];
 
-  // Drawn area of interest (Nick 2026-10-29; round 3 fixes). The schematic valley is laid along the
+  // Downstream area (Nick 2026-10-29; round 3 fixes). The schematic valley is laid along the
   // downstream direction from the record's geometry (aoi.ts downstreamDirection). The reach stops
   // where it leaves the AOI (nearest downstream exit); the wet area is the schematic strip clipped
-  // to the AOI polygon; receptors outside are unresolved (outside drawn area) but, inside the
+  // to the AOI polygon; receptors outside are unresolved (outside downstream area) but, inside the
   // un-clipped reach, still ranked as "would be" so a known High is never hidden. No AOI drawn:
   // everything below runs as before.
   let lengthM = naturalLengthM;
@@ -588,7 +588,7 @@ export function analyze(dam: DamRecord): Analysis {
   if (hasAoi(dam.geometry?.aoi)) {
     const loc = damLocation(dam);
     const shape = loc ? readAoi(dam.geometry?.aoi, loc) : null;
-    if (!loc) notApplied("Drawn area not applied: no breach location. Draw the breach point or enter the dam latitude and longitude.");
+    if (!loc) notApplied("Downstream area not applied: no breach location. Draw the breach point or enter the dam latitude and longitude.");
     else if (shape && !shape.ok) notApplied(shape.reason);
     // The downstream direction is computed once, here, and reused below.
     const dir = loc && shape?.ok ? downstreamDirection(dam.geometry, loc) : null;
@@ -611,7 +611,7 @@ export function analyze(dam: DamRecord): Analysis {
         floodWarnings.push(
           warning(
             "W-V1",
-            `The breach location is outside the drawn area; the valley enters it ${fmtKm(aoi.nearM)} downstream. Only the valley from there on is counted. The flood's max depth (${fmtFt(maxDepthFt)} ft) is at the breach, outside the drawn area; inside it the schematic depth peaks at ${fmtFt(maxDepthInsideFt)} ft.`,
+            `The breach location is outside the downstream area; the valley enters it ${fmtKm(aoi.nearM)} downstream. Only the valley from there on is counted. The flood's max depth (${fmtFt(maxDepthFt)} ft) is at the breach, outside the downstream area; inside it the schematic depth peaks at ${fmtFt(maxDepthInsideFt)} ft.`,
             "warn",
           ),
         );
@@ -622,12 +622,13 @@ export function analyze(dam: DamRecord): Analysis {
         // Nearest-boundary fallback: the direction is unknown, so the distance is not "downstream".
         const where =
           aoi.reachBasis === "nearest-boundary"
-            ? `at the drawn area's nearest edge (${fmtKm(aoi.farM)} from the breach, direction unknown`
-            : `where the valley leaves the drawn area (${fmtKm(aoi.farM)} downstream`;
+            ? `at the outlined area's nearest edge (${fmtKm(aoi.farM)} from the breach, direction unknown`
+            : `where the valley leaves the downstream area (${fmtKm(aoi.farM)} downstream`;
+        const small = aoi.reachBasis === "nearest-boundary" ? "The outlined area may be too small." : "The downstream area may be too small.";
         floodWarnings.push(
           warning(
             "W-R1",
-            `The schematic flood is still ${fmtFt(edgeDepthFt)} ft deep ${where}; wet limit ${(wetReachM / 1000).toFixed(1)} km). The drawn area may be too small.`,
+            `The schematic flood is still ${fmtFt(edgeDepthFt)} ft deep ${where}; wet limit ${(wetReachM / 1000).toFixed(1)} km). ${small}`,
           ),
         );
       }
@@ -691,10 +692,10 @@ export function analyze(dam: DamRecord): Analysis {
     if (!aoi.axis) acres = Math.min(acres, aoi.areaAc);
     const parts = aoi.parts > 1 ? `, ${aoi.parts} parts` : "";
     o.label = !aoi.coversDownstream
-      ? `Drawn area: does not reach the valley downstream of the breach (${fmtAc(aoi.areaAc)} ac${parts})`
+      ? `Downstream area: does not reach the valley downstream of the breach (${fmtAc(aoi.areaAc)} ac${parts})`
       : o.limitsReach
-        ? `Limited by drawn area: ${fmtKm(aoi.farM)} / ${fmtAc(aoi.areaAc)} ac${parts}`
-        : `Drawn area: ${fmtKm(aoi.farM)} / ${fmtAc(aoi.areaAc)} ac${parts} (the ${reachSource === "user" ? "reach you set" : "0.1 ft wet limit"} ends first, at ${(lengthM / 1000).toFixed(1)} km)`;
+        ? `Limited by downstream area: ${fmtKm(aoi.farM)} / ${fmtAc(aoi.areaAc)} ac${parts}`
+        : `Downstream area: ${fmtKm(aoi.farM)} / ${fmtAc(aoi.areaAc)} ac${parts} (the ${reachSource === "user" ? "reach you set" : "0.1 ft wet limit"} ends first, at ${(lengthM / 1000).toFixed(1)} km)`;
   }
   warnings.push(...floodWarnings);
 
@@ -751,16 +752,16 @@ export function analyze(dam: DamRecord): Analysis {
         const w = rankAt(r, xM);
         wouldBe = { ndClass: w.rank.class, zone: w.rank.zone, depthFt: w.depthFt, velocityFps: w.velocityFps };
         wbText = w.rank.class
-          ? `; without the drawn area it would be ${w.rank.class} (${w.rank.reason}; ${w.depthFt.toFixed(2)} ft at ${w.velocityFps.toFixed(2)} ft/s)`
-          : `; without the drawn area it would not count (${w.rank.reason})`;
+          ? `; without the downstream area it would be ${w.rank.class} (${w.rank.reason}; ${w.depthFt.toFixed(2)} ft at ${w.velocityFps.toFixed(2)} ft/s)`
+          : `; without the downstream area it would not count (${w.rank.reason})`;
       }
       const where = !outsideAoi
         ? ""
         : !aoi!.coversDownstream
-          ? "the drawn area does not reach the valley downstream of the breach"
+          ? "the downstream area does not reach the valley downstream of the breach"
           : xM > aoi!.farM
-            ? `${(xM / 1000).toFixed(1)} km is past where the valley leaves the drawn area, ${fmtKm(aoi!.farM)} downstream`
-            : `${(xM / 1000).toFixed(1)} km is before the valley enters the drawn area, ${fmtKm(aoi!.nearM)} downstream`;
+            ? `${(xM / 1000).toFixed(1)} km is past where the valley leaves the downstream area, ${fmtKm(aoi!.farM)} downstream`
+            : `${(xM / 1000).toFixed(1)} km is before the valley enters the downstream area, ${fmtKm(aoi!.nearM)} downstream`;
       return {
         ...base,
         depthFt: 0,
@@ -773,7 +774,7 @@ export function analyze(dam: DamRecord): Analysis {
         zone: null,
         ndClass: null,
         rankReason: outsideAoi
-          ? `unresolved (outside drawn area): ${where}; not screened${wbText}`
+          ? `unresolved (outside downstream area): ${where}; not screened${wbText}`
           : xM > lengthM
             ? `unresolved: ${(xM / 1000).toFixed(1)} km is past the ${(lengthM / 1000).toFixed(1)} km desk reach; not screened`
             : `unresolved: ${(xM / 1000).toFixed(1)} km is past the desk curve's 0.1 ft wet limit (${(resolvedM / 1000).toFixed(1)} km), inside the ${(lengthM / 1000).toFixed(1)} km user reach; the desk cannot call it dry`,
@@ -976,7 +977,7 @@ export function screenReceptors(
   }
   if (outside > 0) {
     reasons.push(
-      `${outside} receptor${outside === 1 ? " is" : "s are"} outside the drawn area and unresolved. Enlarge the drawn area before relying on this class.`,
+      `${outside} receptor${outside === 1 ? " is" : "s are"} outside the downstream area and unresolved. Enlarge the downstream area before relying on this class.`,
     );
   }
   reasons.push("Velocities are desk estimates (continuity on the schematic section), so TM 11 zones near a curve are approximate.");
@@ -992,7 +993,7 @@ export function screenReceptors(
   }
   // Nick (2026-10-29): a home or road past the modeled reach forces Review. It is never Low and never dropped.
   // A resolved High stays High (it cannot go higher) but the label says what is unresolved.
-  // Same rule for a receptor outside the drawn area (Nick 2026-10-29): unresolved, forces Review.
+  // Same rule for a receptor outside the downstream area (Nick 2026-10-29): unresolved, forces Review.
   const counting = receptors.filter((r, i) => {
     if (!r.unresolved) return false;
     const habitable = seeds[i]?.habitable ?? (r.kind === "house" || r.kind === "mobile");
@@ -1005,11 +1006,11 @@ export function screenReceptors(
       outsideCounting === 0
         ? `${unresolvedCounting} unresolved`
         : outsideCounting === unresolvedCounting
-          ? `${unresolvedCounting} unresolved (outside drawn area)`
-          : `${unresolvedCounting} unresolved (${outsideCounting} outside drawn area)`;
-    const where = outsideCounting === 0 ? "past the reach" : outsideCounting === unresolvedCounting ? "outside the drawn area" : "past the reach or outside the drawn area";
+          ? `${unresolvedCounting} unresolved (outside downstream area)`
+          : `${unresolvedCounting} unresolved (${outsideCounting} outside downstream area)`;
+    const where = outsideCounting === 0 ? "past the reach" : outsideCounting === unresolvedCounting ? "outside the downstream area" : "past the reach or outside the downstream area";
     const what = unresolvedCounting === 1 ? "home or road" : "homes or roads";
-    // Never hide a known High (Nick 2026-10-29, round 3): a receptor outside the drawn area but inside the
+    // Never hide a known High (Nick 2026-10-29, round 3): a receptor outside the downstream area but inside the
     // un-clipped reach is still ranked; if it would screen above the resolved receptors, the label says so.
     const would = counting.filter((r) => r.outsideAoi && r.wouldBe?.ndClass);
     const wbClass = would.reduce<"High" | "Medium" | "Low" | null>(
@@ -1024,9 +1025,9 @@ export function screenReceptors(
       const names = top.length <= 2 ? top.map((r) => r.name).join(" and ") : `${top[0].name} and ${top.length - 1} more`;
       const rest = unresolvedCounting - top.length;
       level = "Review";
-      label = `Review (would be ${wbClass}${flagged}: ${names} outside drawn area${rest > 0 ? `; ${rest} more unresolved` : ""})`;
+      label = `Review (would be ${wbClass}${flagged}: ${names} outside downstream area${rest > 0 ? `; ${rest} more unresolved` : ""})`;
       reasons.unshift(
-        `Held at Review: ${top.length === 1 ? `${top[0].name} is` : `${top.length} receptors are`} outside the drawn area but inside the desk reach and would screen ${wbClass}${flagged} without it. Resolved receptors alone screen ${resolvedAs}. Enlarge the drawn area or model the valley before relying on a lower class.`,
+        `Held at Review: ${top.length === 1 ? `${top[0].name} is` : `${top.length} receptors are`} outside the downstream area but inside the desk reach and would screen ${wbClass}${flagged} without it. Resolved receptors alone screen ${resolvedAs}. Enlarge the downstream area or model the valley before relying on a lower class.`,
       );
     } else if ((level as ScreenLevel) === "High") {
       const tag = outsideCounting === 0 ? `${n} past the reach` : n.replace(" (", ", ").replace(")", "");
@@ -1036,7 +1037,7 @@ export function screenReceptors(
       level = "Review";
       label = `Review (${resolvedAs} on resolved receptors; ${n})`;
       reasons.unshift(
-        `Held at Review: resolved receptors screen ${resolvedAs}, but ${unresolvedCounting} unresolved ${what} ${where === "past the reach" ? "past the modeled reach" : where} could raise it. ${outsideCounting > 0 ? "Enlarge the drawn area, extend the reach," : "Extend the reach"} or model the valley.`,
+        `Held at Review: resolved receptors screen ${resolvedAs}, but ${unresolvedCounting} unresolved ${what} ${where === "past the reach" ? "past the modeled reach" : where} could raise it. ${outsideCounting > 0 ? "Enlarge the downstream area, extend the reach," : "Extend the reach"} or model the valley.`,
       );
     }
   }

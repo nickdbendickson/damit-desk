@@ -11,7 +11,7 @@ const line = (coords: [number, number][]): GeoJSONFeature => ({
   properties: {},
 });
 
-// The samples carry a dam line and a reservoir point so a drawn area has a downstream direction
+// The samples carry a dam line and a reservoir point so a downstream area has a downstream direction
 // (without them a corridor AOI fell back to "nearest edge in any direction": 100 m / 2.06 ac).
 //
 // ND00199: from the DWR-2801 DSS-WISE input shapes (117417_Input_Shapes, UTM 14N, read-only).

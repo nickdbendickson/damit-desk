@@ -734,7 +734,7 @@ class ClassificationTests(Base):
         with tempfile.TemporaryDirectory() as d:
             folder, _ = write_dam_folder(Path(d), dam, ANALYSIS)
             record = json.loads((folder / "dam.json").read_text(encoding="utf-8"))
-        self.assertEqual(record["format"], "damit/dam_record")
+        self.assertEqual(record["format"], "nd_dam_suite/dam_record")
         self.assertEqual(record["classification"]["mode"], "preset")
         self.assertEqual(record["classification"]["preset"], "NE")
         self.assertEqual(record["classification"]["tool"], "damit_crest")

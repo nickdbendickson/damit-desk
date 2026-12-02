@@ -42,10 +42,10 @@ export function TerrainSource({ compact = false, onDownload, status }: { compact
   return (
     <div className={`rounded-md border border-line p-3 text-sm ${compact ? "" : "mt-3"}`} data-testid="terrain-source">
       <p>
-        <span className="text-muted">Terrain: </span>
+        <span className="text-muted">Terrain (DEM): </span>
         {s.kind === "local" ? (
           <>
-            <span className="font-medium">local DEM</span> <span className="break-all">{s.path}</span>
+            <span className="font-medium">local file</span> <span className="break-all">{s.path}</span>
           </>
         ) : (
           <span className="font-medium">USGS 3DEP (online)</span>

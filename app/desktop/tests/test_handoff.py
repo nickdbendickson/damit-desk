@@ -257,7 +257,8 @@ class FolderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             folder, notes = write_dam_folder(Path(d), DAM, ANALYSIS)
             record = json.loads((folder / "dam.json").read_text(encoding="utf-8"))
-            self.assertEqual(record["format"], "damit/dam_record")
+            # DamIT Runner 0.14.0 (compat/dam_record.py) loads only nd_dam_suite/dam_record, so the US profile writes it too.
+            self.assertEqual(record["format"], "nd_dam_suite/dam_record")
             self.assertEqual(record["format_version"], 1)
             self.assertEqual(record["fields"]["height_ft"], 27.5)
             self.assertEqual(record["fields"]["lon"], -100.05)

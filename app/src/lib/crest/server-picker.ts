@@ -6,7 +6,8 @@
  */
 import { crestApiHeaders, desktopToken } from "./desktop-server.ts";
 
-export type PickMode = "dem" | "folder" | "csv";
+/** "file" (any file) is the native dialog's only; the server's chooser lists DEMs / rasters for it. */
+export type PickMode = "dem" | "folder" | "csv" | "file";
 export type PickRequest = { mode: PickMode; title: string; start?: string | null };
 type Opener = (req: PickRequest) => Promise<string | null>;
 
@@ -62,4 +63,30 @@ export function rootLabels(roots: string[]): string[] {
   return parts.map((p, i) =>
     last.filter((l) => l === last[i]).length > 1 && p.length > 1 ? `${p[p.length - 2]}/${last[i]}` : last[i]!,
   );
+}
+
+type NativeReply = { path?: string; cancelled?: boolean; error?: string };
+type NativePicker = { pick_path?: (mode: string, title: string, start: string) => Promise<NativeReply> };
+
+/** The desktop window's Open dialog (pywebview: __main__.Api.pick_path), when the bridge has it. */
+function nativePicker(): NativePicker["pick_path"] | undefined {
+  if (typeof window === "undefined") return undefined;
+  const api = (window as unknown as { pywebview?: { api?: NativePicker } }).pywebview?.api;
+  return api && typeof api.pick_path === "function" ? api.pick_path.bind(api) : undefined;
+}
+
+/** True when a Choose… can be offered: the native dialog in the desktop window, else the desk server's chooser in a
+ * browser page (not in a desktop window whose bridge has no pick_path: an older build). */
+export function canPickPath(desktop: boolean): boolean {
+  return nativePicker() !== undefined || (!desktop && hasDeskServer());
+}
+
+/** Choose a file or folder: the system Open dialog in the desktop window, else the desk server's chooser. */
+export async function pickPath(req: PickRequest): Promise<string | null> {
+  const native = nativePicker();
+  if (native) {
+    const r = await native(req.mode, req.title, req.start ?? "");
+    return r && typeof r.path === "string" && r.path ? r.path : null;
+  }
+  return pickOnServer(req);
 }

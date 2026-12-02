@@ -37,6 +37,7 @@ export const JOB_LABEL: Record<string, string> = {
   "/api/engines/install_anuga": "Install ANUGA",
   "/api/engines/locate_anuga": "Locate ANUGA",
   "/api/dem/download": "Download DEM",
+  "/api/rerun_from": "Re-run the screening from a step",
 };
 
 export function jobStarted(path: string): void {

@@ -1426,6 +1426,17 @@ def screening_receptors(folder: Path, dam: dict, dam_id: str, receptors=None) ->
     return path, len(feats)
 
 
+def chain_log_path(root: Path, now: float | None = None) -> Path:
+    """<work>/chain_log_<yyyymmdd-hhmmss>.txt for this run (a second run in the same second gets -2, -3...)."""
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now if now is not None else time.time()))
+    path = Path(root) / f"chain_log_{stamp}.txt"
+    n = 1
+    while path.exists():
+        n += 1
+        path = Path(root) / f"chain_log_{stamp}-{n}.txt"
+    return path
+
+
 def run_screening(
     dam: dict,
     analysis: dict,
@@ -1546,8 +1557,10 @@ def run_screening(
             log("The screening flood engine is Boann, chosen in the desk. If the preflight's flood engine check failed, "
                 "Boann cannot run on this computer; choose the built-in screening engine to screen without it.")
         return {"ok": False, "stopped": True, "folder": str(folder), "work": str(root)}
-    chain_log = root / "chain_log.txt"
+    # Each run its own log (field test 2026-12-01): a re-run must not overwrite the log of the run before it.
+    chain_log = chain_log_path(root)
     log(f"Preflight passed. Starting {chain_alg} for {only or dam_id}.")
+    log(f"This run's chain log: {chain_log}")
     if limit:
         log(f"The chain stops after {limit:g} s (DAMIT_SCREENING_TIMEOUT_S or the request's timeout).")
     chain_values = {
@@ -1579,9 +1592,9 @@ def run_screening(
     elif other:
         log(f"The screening outputs also name this dam {', '.join(other)}, which is not its NID ID {dam_id}. "
             "DamIT Desk reads results by the NID ID only; check the screener's dam inventory is the NID.")
-    out = {"folder": str(folder), "work": str(root), "chainIds": names}
+    out = {"folder": str(folder), "work": str(root), "chainIds": names, "chainLog": str(chain_log)}
     if code == STOPPED_CANCEL:
-        log("The screening chain was stopped. Its outputs so far stay in the work folder; chain_log.txt has the steps that ran.")
+        log(f"The screening chain was stopped. Its outputs so far stay in the work folder; {chain_log.name} has the steps that ran.")
         return {**out, "ok": False, "stopped": True, "cancelled": True, "timedOut": False}
     # A flood stopped by its time limit is a PARTIAL result. DamIT Screener 0.3.7 (damit #146) finishes the chain OK
     # and marks it partial (partial=true, partial_reason=time_limit); 0.3.5-0.3.6 failed the chain with "did not run".
@@ -1591,7 +1604,7 @@ def run_screening(
         return _partial_result(out, partial, dam_id, log, chain_failed=code != 0, screen_engine=engine)
     if code == STOPPED_TIMEOUT:
         log("The screening chain was stopped at its time limit before it wrote a preliminary result. Its outputs so "
-            "far stay in the work folder; chain_log.txt has the steps that ran. Raise DAMIT_SCREENING_TIMEOUT_S, or "
+            "far stay in the work folder; " + chain_log.name + " has the steps that ran. Raise DAMIT_SCREENING_TIMEOUT_S, or "
             "give the screening a local DEM so its larger clips do not download USGS 3DEP.")
         if engine != "boann":
             log(BOANN_SCREEN_HINT)

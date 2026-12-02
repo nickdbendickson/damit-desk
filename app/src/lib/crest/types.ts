@@ -379,9 +379,9 @@ export type Analysis = {
     acres: number;
     /** Desk reach length (m). */
     lengthM: number;
-    /** What ended the reach: the 0.1 ft wet limit, the user's reach, or the drawn area (AOI). */
+    /** What ended the reach: the 0.1 ft wet limit, the user's reach, or the downstream area (AOI). */
     reachSource: "user" | "wet" | "aoi";
-    /** Drawn area limit, or null when no AOI is drawn (behaviour then is unchanged). */
+    /** Downstream area limit, or null when no AOI is drawn (behaviour then is unchanged). */
     aoi: {
       /** False when an AOI is drawn but cannot be used (no breach location, not a polygon, bad ring). */
       applied: boolean;
@@ -406,7 +406,7 @@ export type Analysis = {
       /** Schematic depth at the downstream exit (ft); 0.1 ft or more with limitsReach means wet at the edge. */
       edgeDepthFt: number;
       wetAtEdge: boolean;
-      /** "Limited by drawn area: X km / Y ac", or why the AOI was not applied. */
+      /** "Limited by downstream area: X km / Y ac", or why the AOI was not applied. */
       label: string;
     } | null;
     /** Flood-step review flags (also listed in Things to check), as text. */
@@ -427,11 +427,11 @@ export type Analysis = {
       velocityFps: number;
       arrivalHr: number | null;
       flooded: boolean;
-      /** Past the desk reach or outside the drawn area: no depth computed, not screened. */
+      /** Past the desk reach or outside the downstream area: no depth computed, not screened. */
       unresolved: boolean;
-      /** Unresolved because it lies outside the drawn area (AOI). */
+      /** Unresolved because it lies outside the downstream area (AOI). */
       outsideAoi: boolean;
-      /** Outside the drawn area but inside the un-clipped desk reach: how it would rank without the AOI. */
+      /** Outside the downstream area but inside the un-clipped desk reach: how it would rank without the AOI. */
       wouldBe: { ndClass: "High" | "Medium" | "Low" | null; zone: "low" | "judgment" | "high" | null; depthFt: number; velocityFps: number } | null;
       /** ACER TM 11 zone (structures only). */
       zone: "low" | "judgment" | "high" | null;

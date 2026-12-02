@@ -145,10 +145,10 @@ describe("extendRequest: the terrain grows on the same lattice", () => {
     assert.ok(whole((req.bbox[3] - prev.bbox[3]) / cellLat), "north by whole cells");
     assert.ok(Math.abs((req.bbox[3] - req.bbox[1]) / req.height - cellLat) < 1e-10);
   });
-  it("a strip the drawn area does not allow leaves the box as it was (no growth)", () => {
+  it("a strip the downstream area does not allow leaves the box as it was (no growth)", () => {
     const e0 = (prev.bbox[2] - LOC.lon) * kx;
     const n0 = ((prev.bbox[1] + prev.bbox[3]) / 2 - LOC.lat) * M_PER_DEG_LAT;
-    // A drawn area no bigger than the box already fetched.
+    // A downstream area no bigger than the box already fetched.
     const parts = [
       {
         outer: [

@@ -193,7 +193,7 @@ export function hazardStatus(dam: DamRecord, result: Pick<Analysis, "flood">): H
   if (r.choiceKey !== choiceKey(damChoice(dam)))
     return { state: "stale", result: r, why: `it was classified for ${r.choiceText}, not the current choice (${choiceText(damChoice(dam))})` };
   if (r.receptorKey !== receptorKey(classifyReceptors(dam, result)))
-    return { state: "stale", result: r, why: "the downstream receptors or the drawn area changed since it was classified" };
+    return { state: "stale", result: r, why: "the downstream receptors or the downstream area changed since it was classified" };
   if (r.complete == null)
     return {
       state: "stale",

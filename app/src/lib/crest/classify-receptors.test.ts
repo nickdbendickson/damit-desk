@@ -94,7 +94,7 @@ describe("classifyReceptors", () => {
     assert.equal(byId.get("abs-house")!.properties.placed, "911 address point");
   });
 
-  it("skips and explains receptors it cannot place, and sends the drawn area as DOMAIN", () => {
+  it("skips and explains receptors it cannot place, and sends the downstream area as DOMAIN", () => {
     const d = dam();
     d.geometry = {
       aoi: { type: "Feature", properties: {}, geometry: { type: "Polygon", coordinates: [[[-97.4, 46.9], [-97.3, 46.9], [-97.3, 47], [-97.4, 46.9]]] } },

@@ -10,6 +10,7 @@
  */
 import { nidIdProblem, runBlockers } from "./checklist.ts";
 import { DEFAULT_BOANN_SOLVER, DEFAULT_FLOOD_MODEL, DEFAULT_SCREEN_ENGINE, FLOOD_MODELS, floodRunSummary } from "./flood-engines.ts";
+import type { FailureFixId } from "./job-errors.ts";
 import type { BreachMethod, DamRecord, StepId } from "./types.ts";
 
 export type Tone = "green" | "amber" | "red";
@@ -35,7 +36,8 @@ export type FixAction =
   | { kind: "change-terrain" }
   | { kind: "model"; model: string }
   | { kind: "purpose"; purpose: Purpose }
-  | { kind: "work" };
+  | { kind: "work" }
+  | { kind: "retry" };
 export type Fix = { label: string; action: FixAction };
 export type RowLine = { tone: Tone | "muted"; text: string };
 export type ReadyRow = {
@@ -394,6 +396,37 @@ export function fixButton(fix: string | null | undefined): { label: string; acti
       return { label: "Use Boann", action: { kind: "model", model: "boann" } };
     default:
       return null;
+  }
+}
+
+/**
+ * The result banner's buttons for a failed job (job-errors.ts explainFailure's fixId; field test 2026-12-01). "retry"
+ * starts the same job again.
+ */
+export function failureFixes(fixId: FailureFixId): Fix[] {
+  switch (fixId) {
+    case "install_lisflood":
+      return [{ label: "Install LISFLOOD-FP", action: { kind: "engine", job: "install_lisflood" } }];
+    case "install_anuga":
+      return [{ label: "Install ANUGA", action: { kind: "engine", job: "install_anuga" } }];
+    case "units":
+      return [{ label: "Elevation units…", action: { kind: "focus", step: "flood", target: '[data-testid="terrain-dem-units"]' } }];
+    case "pick_on_map":
+      return [{ label: "Pick on map", action: { kind: "focus", step: "flood", target: '[data-fix="map"]' } }];
+    case "retry_dem":
+      return [
+        { label: "Retry", action: { kind: "retry" } },
+        { label: "Download DEM…", action: { kind: "download-dem" } },
+        { label: "Choose a local DEM", action: { kind: "change-terrain" } },
+      ];
+    case "terrain":
+      return [{ label: "Check the terrain", action: { kind: "change-terrain" } }];
+    case "pick_nid":
+      return [{ label: "Pick from the NID", action: { kind: "focus", step: "record", target: '[data-fix="nid"]' } }];
+    case "internet":
+      return [{ label: "Retry", action: { kind: "retry" } }];
+    default:
+      return [];
   }
 }
 
