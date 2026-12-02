@@ -10,6 +10,8 @@ import type { DepthLoad } from "./use-review-depth";
 import type { Bounds } from "./ResultsMap";
 import type { FloodStrip } from "@/lib/crest/floodstrip";
 import { DEPTH_LEGEND } from "@/lib/crest/review-depth";
+import { aerialId } from "@/lib/crest/basemap";
+import type { DeskProfile } from "@/lib/crest/profile";
 
 const DashboardMap = lazy(() => import("./DashboardMap").then((m) => ({ default: m.DashboardMap })));
 
@@ -21,6 +23,7 @@ export function ReviewMap({
   depthOn,
   setDepthOn,
   depth,
+  profile,
   testid = "structure-review-map",
 }: {
   points: DashPoint[];
@@ -30,6 +33,8 @@ export function ReviewMap({
   depthOn: boolean;
   setDepthOn: (on: boolean) => void;
   depth: DepthLoad;
+  /** The review's desk profile: picks the sharp aerial the map opens on (ND GIS Hub for "nd", Esri for "us"). */
+  profile: DeskProfile;
   testid?: string;
 }) {
   return (
@@ -45,7 +50,8 @@ export function ReviewMap({
             overlays={depth.overlays}
             outline={outline}
             fit={fit}
-            base="esri-imagery"
+            base={aerialId(profile)}
+            profile={profile}
             focusZoom={18}
           />
         </Suspense>

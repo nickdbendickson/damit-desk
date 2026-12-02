@@ -622,7 +622,7 @@ function Review({ dam, list, judgment }: { dam: DamRecord; list: ReviewList; jud
               {!rows.length ? <p className="p-2 text-xs text-muted">No structure with that reason.</p> : null}
             </div>
           </div>
-          <ReviewMap points={points} shapes={shapes} fit={fit} outline={dam.outline?.outline ?? null} depthOn={depthOn} setDepthOn={setDepthOn} depth={depth} />
+          <ReviewMap points={points} shapes={shapes} fit={fit} outline={dam.outline?.outline ?? null} depthOn={depthOn} setDepthOn={setDepthOn} depth={depth} profile={profile} />
           <div className="min-w-0 @4xl:[grid-area:form]">{row && draft ? decisionForm(row, draft) : null}</div>
         </div>
       </div>
