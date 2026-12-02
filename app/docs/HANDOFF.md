@@ -21,8 +21,9 @@ overridable (below) in case review renames them.
 One-dam runner CLI: `damit_cli.py` (or `damit_runner_cli.py`), searched in DamIT plugin folders (`damit_runner`,
 `damit_*`, `damit`, each in `scripts/` or at the plugin root) under the QGIS profiles on macOS
 (`~/Library/Application Support/QGIS/QGIS3/profiles/*/python/plugins`), Linux (`~/.local/share/QGIS/QGIS3/...`) and
-Windows (`%APPDATA%\QGIS\QGIS3\...`); when the `qgis_process` launcher sets `QGIS_CUSTOM_CONFIG_PATH`, only its
-`profiles` folder. ND analog: `ndbreach_cli.py` (North Dakota profile, below).
+Windows (`%APPDATA%\QGIS\QGIS3\...`) by `find_damit_cli`; the flood model button searches only the `profiles`
+folder of the `QGIS_CUSTOM_CONFIG_PATH` the `qgis_process` launcher sets, never those OS profile folders (field test
+2026-12-01), and runs `rundam` when it is not there. ND analog: `ndbreach_cli.py` (North Dakota profile, below).
 
 The compiled-in defaults live in `desktop/damit_desktop/algorithms.py` (`DEFAULT_ALGORITHMS`) and, for what the page
 shows before the desktop server answers, `src/lib/crest/handoff.ts`. Tests pin both.
@@ -56,16 +57,35 @@ did (Nick, 2026-11-22: damit-desk is the one desk). The US profile above is unch
 - **Overrides.** `DAMIT_ND_ALG_<ROLE>` and `DAMIT_ND_CLI`, or an `"nd"` section in `damit-handoff.json` with the same
   `algorithms` / `cli` / `cliNames` keys. A DamIT id is refused there (the two suites live in separate QGIS profiles).
 - **dam.json.** Written as `nd_dam_suite/dam_record` (the DWR plugins load no other format; same layout as
-  `damit/dam_record`). A `damit/dam_record` the desk wrote earlier is relabelled, its contents unchanged.
-- **Flood model (`ndbreach:rundam`).** Besides the dam values it gets `DAM_POINT=<lon>,<lat> [EPSG:4326]` (the drawn
-  breach point, else the dam's location; never the reservoir point), `ELEV_DATUM` for `TOP_FT` (the datum of the
-  desk's tied crest: NAVD88, or NGVD29 / local when the tie did not shift it) and `DEM_Z` when the DEM's elevation
-  units are chosen under the DEM field (a VRT mosaic has no unit tag, and "Read from the DEM" then stops the Runner).
-  Each is sent by option text, only when the installed Runner lists it.
-- **Runner CLI (`ndbreach_cli.py`).** Searched only under `<QGIS_CUSTOM_CONFIG_PATH>/profiles` when the `qgis_process`
-  launcher sets one (a suite or sandbox install), so it is the same Runner `qgis_process` loads; else the usual QGIS
-  profile folders. Run with the desk's own Python when the desk runs in a QGIS conda env (the suite's `ndqgis`). Its
-  config gets `dem.z_units` and `model.elev_datum`, and no dam line (its one-dam run takes none).
+  `damit/dam_record`), in the US profile too since 2026-12-01: the installed DamIT Runner 0.14.0
+  (`damit_runner/compat/dam_record.py`) also accepts only `nd_dam_suite/dam_record`. A `damit/dam_record` the desk
+  wrote earlier is relabelled in either profile, its contents unchanged. Its
+  location (`lon` / `lat`, which the Runner takes as the dam point when none is given) is the drawn breach point,
+  else the middle of the drawn dam line, else the dam's own location, the reservoir point last. A top of dam with no
+  stated datum gets no `top_of_dam_datum` (field test 2026-12-01). `test_field_test_handoff.py` checks the file
+  against DamSafety Core's `dam_record.load` rules (ported). On a re-run the desk's own fields (name, NID ID,
+  height, storage, area, top of dam, streambed, their datums, location) take the desk's current value; a plugin's
+  value replaced that way is kept in `conflicts` (`applied: true`) and each change is one log line
+  (`height_ft 27.5 → 28.0 (desk)`). Other fields and the plugins' status entries are left as they are (code audit
+  2026-12-01). The same applies in the US profile.
+- **Flood model (`ndbreach:rundam`).** Besides the dam values it gets `DAM_NAME`, `DAM_LINES` (the drawn line),
+  `DAM_POINT=<lon>,<lat> [EPSG:4326]` (the drawn breach point, else the middle of the dam line, else the dam's
+  location; never the reservoir point; Point X / Point Y as `x,y [EPSG:<DEM>]` when they are filled in and the runner
+  CLI is not used), `ELEV_DATUM` for `TOP_FT` (the datum of the desk's tied crest: NAVD88, or NGVD29 / local when the
+  tie did not shift it) and `DEM_Z` when the DEM's elevation units are chosen under the DEM field (a VRT mosaic has no
+  unit tag, and "Read from the DEM" then stops the Runner). Each is sent by option text, only when the installed
+  Runner lists it. A top of dam whose datum the record does not state sends no `ELEV_DATUM`; the job log and the
+  result's `warnings` say the Runner will take it as NGVD29 and add the VERTCON shift (field test 2026-12-01).
+- **Runner CLI (`ndbreach_cli.py`).** Searched only under `<QGIS_CUSTOM_CONFIG_PATH>/profiles` of the `qgis_process`
+  launcher (a suite or sandbox install), so it is the same Runner `qgis_process` loads; never in the computer's own
+  QGIS profile folders (field test 2026-12-01: the Mac ran an older Runner from there). Without it the button runs
+  `rundam` and the log says why. Every `qgis_process` and CLI child gets the launcher's `QGIS_CUSTOM_CONFIG_PATH`. Run
+  with the desk's own Python when the desk runs in a QGIS conda env (the suite's `ndqgis`). Its config gets
+  `dem.z_units`, `model.elev_datum`, `dam.surface_area_top_ac`, `model.sim_time_hr` (the run's hours),
+  `model.lisflood_exe` / `model.anuga_python` (the engines the pre-run gate checked) and the dam line as
+  `layers.dam_lines` (with `layers.vector_crs` EPSG:4326; the installed CLI reads it in `batch` only, its one-dam run
+  places the dam by `dam.point`). A Point X / Point Y more than 1,000 DEM units from the desk's crest point (taken
+  into the DEM's CRS with GDAL) is a warning. It has no longest-duration key: a typed one is a warning.
 - **Classify (`ndhazard:classify`).** Also gets `SUBJECT_NID` (so the dam is not listed as a dam in series below
   itself) and, when the depth raster is the flood model's own, its `Velocity (Max).tif` and `Arrival Time.tif`.
 
@@ -106,7 +126,175 @@ check again; a timed-out help is asked again after a minute rather than kept unt
 For the buttons' jobs only one help per algorithm runs at a time: a job that needs the same answer waits for it (or,
 after a timeout, is told there was no answer yet) rather than loading QGIS again. Check QGIS hand-off always asks
 afresh and keeps nothing. Cancel stops a help that is still waiting, and the
-job ends as cancelled, not as a missing plugin.
+job ends as cancelled, not as a missing plugin. The job's result lists `missing` (ids qgis_process said are not there)
+and `timedOut` (ids it gave no answer for: "timed out after N s — qgis_process is slow on this computer; check again
+or raise DAMIT_HELP_TIMEOUT_S"), and ends with the flood engines block (`engines`, below).
+
+**Flood engines (Nick, 2026-12-01: "default to boann").** Boann, which the plugins carry, is the default flood model
+and screening engine. `damit_desktop/engines.py` reports what else this computer has, without qgis_process:
+LISFLOOD-FP (the desk's own setting, `DAMIT_LISFLOOD_EXE`, `LISFLOOD_EXE`, `NDBREACH_LISFLOOD`, the QGIS profile's
+Runner setting, `<DAMSUITE_PREFIX>/bin`, PATH; it must carry the Runner patch's `inittm_depth` and print LISFLOOD for
+`-version`), ANUGA (the desk's setting, `NDBREACH_ANUGA_PYTHON`, `DAMIT_RUN_ANUGA_PYTHON`, the profile's setting,
+`<conda base>/envs/ndanuga`; `import anuga, gmsh` must work, cached per file), Boann (the profile's plugin versions,
+and whether it can run here by the plugins' own rule: a Mac's Metal GPU, else a CPU build in
+`<plugin>/boann/hydro/prebuilt/<platform>/`, else a C++ compiler on PATH; plugins installed from git on a Windows PC
+with no compiler have none, e2e test 2026-12-01, and a Boann flood model then stops before qgis_process with
+`fix: choose_lisflood`, "Use LISFLOOD-FP") and HEC-RAS (Ras.exe versions on Windows; the Runner's HEC-RAS tier needs Linux with Wine for now). `GET /api/engines`
+answers at once (an ANUGA check not cached yet runs in the background: `"checking": true`); Check QGIS hand-off tests a
+failed engine again. Jobs `POST /api/engines/locate_lisflood` and `/locate_anuga` (`{"path"}`) check and keep a path
+in `damit-desk-settings.json`; `/install_lisflood` copies the suite package's build to `<DAMSUITE_PREFIX>/bin` (macOS:
+the suite installer builds it), `/install_anuga` runs the installer's offline `mamba create` of `ndanuga` (about
+355 MB download by the suite downloader, 1.7 GB on disk). The package is the `{"package"}` given, else
+`DAMIT_SUITE_PACKAGE` / `DAMSUITE_PACKAGE`, else the one the install log names. A failed job carries `fix` (the next
+job to offer) or `needs` (`package`, `download`).
+
+## Run setup (field test 2026-12-01)
+
+The run panel leads the **Export & Hand-off** tab (the Report step); the header's **Run…**, the palette and Getting
+started's **Check QGIS hand-off** open it there, name the dam and the profile (ND / US) in its header and offer
+**Back to <step>**. A readiness checklist (`src/lib/crest/run-setup.ts`) has one row each, green / amber / red with its
+Fix: **QGIS & profile** (Check QGIS hand-off; "timed out — check again" is amber, a missing algorithm red),
+**Engines** (`GET /api/engines`, polled while ANUGA is being checked; Install / Locate jobs, ANUGA's size shown with a
+confirm, a path box when a job answers `needs: "package"`), **Dam** (`runBlockers`, Fix jumps to the field),
+**Terrain** (`GET /api/dem/check`), **Model** (Purpose *Final* needs the LISFLOOD-FP or ANUGA tier, a stated datum and
+known DEM units; the height-multiple breach and an unusable HEC-RAS grey the flood model out) and **Output**
+(`GET /api/work/check`; on Windows a path with spaces or over 80 characters is a warning). **Run** is disabled with the
+first red row's reason; it runs Write folder → Screening → Flood model → Classify as four jobs in turn, each with its
+own log, and stops at the first that fails (a partial screening goes on). The single steps (1-4) are under *Run one
+step*; Get layers, Download layers, Atlas 14, Find fills, Download DEM and Check QGIS hand-off under *More tools*.
+Every run-panel field is kept per dam in this browser (`run-store.ts`); the work folder and the DEM units are
+desk-wide. A saved "lisflood" / "builtin" model from before is moved to Boann once, with a note and *Switch back*.
+
+**One terrain choice.** The run panel's DEM field is gone: the flood model gets the Flood step's terrain choice (a
+local DEM, sent as `dem`; with USGS 3DEP the server's own fallbacks apply), with one **Elevation units** control beside
+it (sent as `demUnits`; the desk's own reads of a DEM in feet are scaled to metres). Both apply to all dams.
+
+- **`POST /api/dem/download`** (job `download_dem`, `qgis_run.run_download_dem`; body `download: {area: "auto" |
+  "buffer", bufferMi, bearing, cell: 10 | 5 | 3 | 1, use}`). In the ND profile `nddam:downloaddem` runs when it is
+  installed (`SOURCE` 0 with `CELL`, or 2 with `LIDAR_DOWNLOAD` and `DAM_FOLDER` for the 1 m lidar tiles;
+  `DAMIT_ND_ALG_DOWNLOADDEM` overrides the id); when it is missing, or stops on an HTTP 5xx, the desk's own fetch runs
+  (`dem_fetch.py`: 3DEP ImageServer `exportImage`, EPSG:5070, 1,200 px F32 tiles, up to 30 tries a tile with a growing
+  pause, finished tiles kept for the next try, one GeoTIFF mosaic with band unit `metre`). The DEM goes to
+  `<work>/dem/<id>/`, never `2_terrain`; `use` makes it the desk's terrain. Result: `dem`, `extent` (lon/lat), `cell`,
+  `units`, `via`. Get layers' download uses the same fetch (it was one 1,500 px request capped at 0.2°).
+- **`GET /api/dem/check?path=&lat=&lon=&crest_ft=`** (`dem_fetch.dem_check`): `{ok, value, value_m, units, guess, crs,
+  extent_lonlat, cell, problem}`. A VRT whose source tiles are missing ("a source file is missing: …; plug in the drive
+  or choose another DEM"), an all-nodata clip, a dam outside the DEM and a file in a `2_terrain` folder are problems.
+  Without a unit tag, `guess` compares the value with the crest. Only the chosen DEM or files under the desk's read
+  folders are opened.
+- **`GET /api/work/check?path=`**: the work folder a job would use, whether the desk can write there, and warnings.
+- `run_model`'s `warnings` now reach the job record; the panel shows them, and `engineProblem` with the `fix` button.
+
+## Jobs, results and errors (field test 2026-12-01, second pass)
+
+- **Jobs survive dam switches and reloads.** Every job record carries `kind`, `damId` (the desk's id of the dam it
+  started for; the page sends `damId`), `damName` and `profile`. The page polls a job at module level
+  (`desk.tsx pollJob`), so switching dams or steps never stops it, and saves its results (`screeningResult`,
+  `hazardResult`, the review outcome) to that dam with `useDesk.updateDam(id, …)`, whichever dam is open.
+  **`GET /api/jobs`** (token-protected) lists the running and recent jobs without their logs: `{jobs: [{id, kind,
+  label, damId, damName, profile, startedAt, state: running | ok | failed | cancelled | partial, done, step}]}`. After
+  a reload the page takes up the newest running job again (`run-jobs.ts reattachJob`: progress, log, Cancel); the Run
+  chain's later steps do not start by themselves after a reload.
+- **One run at a time.** The server refuses a second QGIS / CLI job while one runs: HTTP 409 `{"error": "A run is
+  already going for <dam> (<kind>); wait for it or cancel it", "busy": true}`, shown in the log. Engine Install /
+  Locate and Download DEM jobs may run beside a run, but not two of the same kind (`__main__.job_conflict_locked`).
+- **Typed paths do not leak across dams.** The run panel's fields were already kept per dam (`run-store.ts`). When the
+  active dam changes, its raster paths (depth, velocity, dv, wse, nonbreach, arrival) that are not inside its own dam
+  folder (`<work>/dams/<id>/`) are no longer cleared silently (2026-12-01 follow-up): they are flagged
+  (`run-jobs.ts foreignRasters`, `run-store.ts foreign`), the panel asks inline "Depth raster is from another dam
+  (<folder>): Keep / Clear", and the Run checklist shows an amber **Rasters** row with the same Keep / Clear. Typing
+  another path is an answer too. If nobody answered, Classify (and Save and reclassify) clears the flagged paths before
+  it starts and says so at the top of the log (the default answer is Clear).
+- **Finished banner.** It names the dam folder and the work folder (`folder` / `work` of the job record), each with
+  **Open folder** (**`POST /api/open {path}`**: `os.startfile` on Windows, `open` on macOS, `xdg-open` on Linux; only
+  paths under the allowed work roots, `run_files.open_path`), **Import this run** after a flood model (the dam folder's
+  `Depth (Max).tif`, `Velocity (Max).tif`, `WSE (Max).tif`, `Arrival Time.tif`, found up to three folders deep, go
+  into the Results step's LISFLOOD-FP card as "Load a LISFLOOD-FP run…" would load them: `GET /api/run/files?folder=`,
+  `GET /api/run/file?path=` serves only those names under the work roots) and **Open in QGIS**.
+- **Open in QGIS** (**`POST /api/open_qgis {damFolder, profile}`**, `run_files.open_qgis`): only through the suite's
+  launcher for the profile, `open-damsafety-qgis` (ND) or `open-damit-qgis` (US), `.cmd` on Windows, `.sh` elsewhere,
+  in `DAMSUITE_PREFIX` / `DAMSAFETY_PREFIX` / `DAMSUITE_SANDBOX`, else `~/dam-suite`, `~/dwr-dam-suite`. The launcher
+  names its own QGIS profile and profiles folder, so the computer's default QGIS profile is never used. It is started
+  detached with `--code <dam folder>/_desk/open_in_qgis.py`, a PyQGIS startup script the desk writes that loads the run
+  rasters, `Model Terrain (LISFLOOD).tif`, `outputs/Classification/*.gpkg`, `dam_line.geojson` and
+  `dam_point.geojson` when present. `/api/handoff` answers `qgisLauncher`; the button is hidden without one.
+- **Errors that say what to do** (`src/lib/crest/job-errors.ts explainFailure`: log text → `{cause, fixId,
+  firstError, detail, rerunStep}`). The banner shows the plain cause, its fix button (`run-setup.ts failureFixes`) and
+  the log's first ERROR line: LISFLOOD-FP / ANUGA not found → Install; "DEM elevation units" → the Units control;
+  "Give the dam point" → Pick on map; 3DEP HTTP 5xx / Bad Gateway / a 3DEP time-out → "USGS 3DEP is not answering
+  (502); Retry, or Download DEM… / choose a local DEM"; an empty stage-storage folder or "water mask does not overlap
+  valid DEM cells" → "No terrain at the dam (step 2/3 failed): check the DEM (Terrain row)"; "is not an NID ID" →
+  Pick from the NID; the chain stopping at step 7 → step 7's `sim_status` / `sim_notes` from the log; "nodename nor
+  servname" / "getaddrinfo failed" → "No internet connection to the data service".
+- **Re-run from step N** (job **`POST /api/rerun_from {step, …}`**, kind `rerun_from`, `rerun.py`): offered when a
+  screening step failed and left outputs. The outputs of step N and every later chain step (DamSafety Core
+  `damsuite/layout.py STEP_OUTPUTS`, the table behind DamSafety Screening's `LAYOUT` / `DONE_MARK`; GeoPackage side
+  files and the `_logs/step_<n>.running` marks included, the `Dams` folder never) move to
+  `<work>/_previous/<yyyymmdd-hhmmss>/` (nothing is deleted), then the screening runs again. Each chain run writes its
+  own `chain_log_<yyyymmdd-hhmmss>.txt` (was `chain_log.txt`), so a re-run cannot overwrite the earlier log; the job
+  record has `chainLog`, `previous` and `rerunFrom`.
+- **Choose… in the desktop window** uses the system Open dialog (`Api.pick_path(mode, title, start)`: `dem`, `csv`,
+  `file`, `folder`; pywebview `create_file_dialog`); a browser page keeps the desk server's chooser.
+- **Words.** Environment variables and algorithm ids moved under "Details"; the batch id is not listed. Glossary:
+  Terrain (DEM), dam folder (`<work>/dams/<id>`) vs work folder, downstream area, failure mode, breach method; blank
+  means auto / unknown (0 is still read as such in old records).
+
+## Review: structures and judgment items (2026-12-01)
+
+After an ND classify (`ndhazard:classify`) the **Review: structures and judgment items** card on the Export &
+Hand-off tab opens the review screen. Placement: the card stays on the Export & Hand-off tab, under the run panel,
+because Save and reclassify is a run-panel job (its log, progress and Cancel are there); instead of moving it to the
+Review tab, opening it hides the desk's side panels (`structure-review.ts useReviewFocus`, the same wide layout as
+"Hide side panels", without changing that saved choice) so the list, the map and the decision get the whole width.
+
+- **Structures** (`GET /api/review/structures`, `structure_review.review_list`): the wet structures of
+  `outputs/Classification/Habitable_Structures.gpkg`, unverified ones in the high-danger or judgment zone first, then
+  habitable only by Hazard's existing rule (not a 911 point, not reviewed: the "rule differs" ones), then the other
+  unverified / flagged ones, then the reviewed ones; with depth, velocity, ACER zone, source (NSI / 911 / footprint),
+  the 911 record's date (ND GIS Hub `DateUpdate` joined by `ND_Site_NGUID` from the run's
+  `outputs/_downloads/NDGISHUB_address_points_*.geojson`), Hazard's reasons and the saved decision. The map opens on
+  the aerial ("Aerial (high-res)"; USGS Imagery and the topo maps are in the layers control), zooms to the selected
+  structure and draws its footprint (`shape`), with the flood depth overlay (`GET /api/review/depth`) when ticked.
+- **Decisions and keys:** Habitable - house on foundation (H), Habitable - mobile home (M), Not habitable (N), Unsure
+  (U), People work there, not a dwelling (D), persons (P), note (E), up/down or J/K, Enter = next not decided, Z undo,
+  X remove the saved decision, Ctrl+S save. Unsure is saved as Hazard's category `Unverified` (it stays out of the
+  class under either rule). Reviewer: the name in Settings, "Your name (reviewer)" (or typed on the screen; one value
+  in this browser), else the computer's login name.
+- **Judgment items** (`GET /api/review/judgment?gpkg=&nid=`, `judgment_review.judgment_list`), from Hazard's own
+  layers: rail stretches (`Rail_Inundated.gpkg`: confirm trains/day and overtopping (C), set trains/day (T), not
+  overtopped (N)), dams in series (`Dams_In_Series.gpkg`, Flooded = Yes: confirm (C) / dismiss (D); a listed dam whose
+  `NID_ID` is this dam's own is dismissed automatically with a note, saved with the next save), bridges / culverts /
+  crossings (`Bridges_Culverts_Crossings.gpkg`, Flooded = Yes: overtopped (O) / washed out (W) / not overtopped (N))
+  and lone 911 points (wet structures Hazard notes "911 point with no building": built (B) / not built (N)).
+- **Where the decisions go (one store the desk and QGIS share):**
+  - structures and lone 911 points: `<dam>/outputs/Structure_Review_Decisions.csv`, written through DamSafety
+    Hazard's own `review.ReviewStore` under `qgis_process` (as before), plus the extra columns `Saved_By = DamIT Desk`
+    and `Saved_At` (date and time; ReviewStore keeps extra columns). Built = Dwelling / House on foundation; not built
+    = Not habitable. Classify applies the file on every run (`structures._apply_review`), and with
+    `habitable_rule = reviewed` Hazard's `dvchart.structs_for_rule` counts a reviewed-habitable structure.
+  - rail and bridges: `<dam>/outputs/Facility_Review_Decisions.csv`, Hazard's road / facility review file
+    (`facility_review.py`), written by the desk in Hazard's format (`facility_review.FIELDS`, UTF-8 with BOM, rows the
+    user added and their extra columns kept, never overwritten when it cannot be read; one row per item: a saved row of
+    the same kind within 50 ft of the stretch / 30 ft of the point is replaced). Rail: `Confirmed`, `Set trains per
+    day` (Value; the same count as Hazard's is saved as Confirmed) or `Excluded` (note "not overtopped"). Crossings:
+    `Overtopped: yes` (washed out: the same, with "washed out" in the note: Hazard has no washed-out decision) or
+    `Overtopped: no`. Lon / Lat are a point on the item (half-way along a stretch), so `FacilityReviewStore.match`
+    finds it on the next run; classify applies these before classifying.
+  - dams in series: **Hazard keeps no decision for them**, so the desk writes `<dam>/reviews/judgment_reviews.json`
+    (`{"format": "damit-desk-judgment-reviews", "version": 1, "items": [{kind: "dam", key: "dam:<NID>", nid, name,
+    decision: confirmed | dismissed, note, reviewer, date, time, auto, at: [lon, lat]}]}`) and the same rows as
+    `judgment_reviews.csv`. **This is the shared store for a later plugin change**: DamSafety Hazard does not read it
+    yet, so a dismissed dam in series still appears in its summary.
+- **Save and reclassify** (job `/api/review`, `structure_review.run_review`; `review = {gpkg, reviewer, decisions,
+  judgment, habitableRule}`): the figures before, the structure decisions through Hazard, the judgment decisions, then
+  Classify again. "Count only 911 points and reviewed structures (habitable_rule = reviewed)" sends
+  `HABITABLE_RULE=1` to `ndhazard:classify` (its enum: 0 existing rule (default, not sent), 1 "Only ND 911 address
+  points and engineer-reviewed structures"); the dam keeps `habitableRule: "reviewed"` for the next Classify. With the
+  box changed and no decision the button is just **Reclassify**. The result shows before / after with what changed
+  highlighted and in one line: ND class, TM 11 class, lives in jeopardy, the habitability rule applied (the summary's
+  "rule applied:" line), wet / habitable flooded / unverified / reviewed structures, habitable in the high-danger and
+  judgment zones, persons, overtopped roads (all, ND High), inundated rail (all, ND High), flooded bridges and dams in
+  series (`structure_review.run_summary`, `other_counts`).
 
 ## What each button sends
 
@@ -117,8 +305,8 @@ such a port also works. Enums are sent as the option index read from `help` (QGI
 
 | Button | Calls | Arguments sent to the published algorithms |
 |---|---|---|
-| Get layers | nothing in QGIS | Downloads USGS 3DEP + NHD for the area, or points `damit_settings.json` at the DamIT data folder |
-| Write the dam folder | nothing in QGIS | `<work>/dams/<id>/dam.json` (`damit/dam_record`), geometries, hydrographs, LISFLOOD package, flood strip |
+| Get layers | nothing in QGIS | Downloads USGS 3DEP (the tiled fetch above) + NHD for the area, or points `damit_settings.json` at the DamIT data folder |
+| Write the dam folder | nothing in QGIS | `<work>/dams/<id>/dam.json` (`nd_dam_suite/dam_record`), geometries, hydrographs, LISFLOOD package, flood strip |
 | Write folder and run screening | `preflight`, then `runchain` **only if READY** | `--WORK --DAMS=<dam folder>/dam_point.geojson --MODE --PRESET` (preset) or `--SCENARIOS --METHODS` (custom) `[--TERRAIN] [--APPLY_ADVISORIES] --SETTINGS`; preflight adds `--REPORT`, runchain `--PREFLIGHT=true --FAIL_ON_ERROR=true` |
 | Run the flood model | `rundam` (one dam) or the runner CLI | `--HANDOFF=<work>/handoff/<id>/damit_handoff.json` when the screening wrote it, else `--DAM_ID --X --Y --CRS=EPSG:4326 --HEIGHT_FT --STORAGE_ACFT --MODE --PRESET/--SCENARIOS/--METHODS [--TERRAIN] [--HYDROGRAPH]`; always `--OUTPUT_FOLDER=<work>/runs --DRY_RUN=true`, never `ENGINE`; CLI: `run runner_config.json` |
 | Classify | `classify` | `--PRESET=<index>` (0 = custom, else the option whose text is the preset's catalog label) `[--METHODS --SCENARIOS --MODIFIERS] [--APPLY_ADVISORY] --DEPTH [--VELOCITY] [--DV] [--WSE] [--NONBREACH] [--ARRIVAL]` + the receptor layers `[--STRUCTURES] [--ROADS] [--RAIL] [--FACILITIES] [--LIFELINES] [--ENVIRONMENT]=<dam folder>/classify_inputs/<layer>.geojson` (at least one) `[--DOMAIN=<dam folder>/classify_inputs/domain.geojson] --DAM_JSON=<dam folder>/damit_dam.json --DAM_NAME --OUTPUT=<dam folder>/classify` |
@@ -150,8 +338,8 @@ Details:
 - **One dam.** `damit_settings.json` carries `dam_ids` (DamIT Screener's filter) and `only_ids`, so `runchain`
   screens this dam only. It also carries `data_folder` (and `suite_folder`), `terrain` / `local_dem` when a DEM is
   known, and `classification`.
-- **Screening flood engine.** A choice in the hand-off panel; the default is the screener's own built-in engine, and
-  then the settings name no engine (the file is what it was before the choice). Boann, when chosen, writes both
+- **Screening flood engine.** A choice in the hand-off panel; Boann is the default (2026-12-01). The screener's own
+  built-in engine, when chosen (`"screenEngine": "builtin"`), names no engine in the settings. Boann writes both
   screeners' keys: `"engine": 4` (DamSafety Screening 0.21.0+: the index of `gpu` in its `core/runner.py` ENGINES; it
   must be the number) and `"engine2d": "gpu"` (DamIT Screener 0.3.9+). Each screener ignores the other's key. Neither
   falls back to another engine: if Boann cannot run, the DWR preflight refuses the chain, or DamIT Screener's flood
@@ -170,13 +358,17 @@ Details:
   Screener 0.2.0's 2D screening flood samples them and the hand-off package carries a preliminary class.
 - **Flood model.** Like the original Crest's `ndbreach:rundam` call: `DRY_RUN=false`, `DAMS_FOLDER=<work>/dams`,
   `DEM`, `METHOD` (the failure mode's DamSafety label), `TIER` (LISFLOOD-FP only, or then ANUGA), `LISFLOOD_EXE=builtin`
-  only for the built-in engine (else the dam's `lisflood.exe`, `DAMIT_LISFLOOD_EXE` or `LISFLOOD_EXE` when set; empty =
-  the Runner's own search, then the built-in engine with a warning), `HEIGHT_FT`, `STORAGE_ACFT`, `TOP_FT`, `AREA_AC`,
+  only for the built-in engine (else the dam's `lisflood.exe`, the desk's Locate / Install setting,
+  `DAMIT_LISFLOOD_EXE` or `LISFLOOD_EXE` when set; empty = the Runner's own search: the DamSafety Runner stops with an
+  error when it finds none, the DamIT Runner falls back to its built-in engine with a warning). Before a LISFLOOD-FP
+  or ANUGA run the desk checks the engine (`engines.py`): in the ND profile a missing LISFLOOD-FP, and in both a
+  missing ANUGA for the ANUGA tier, stop the run before qgis_process with `fix` (`install_lisflood`, ...); a checked
+  ANUGA interpreter goes as `ANUGA_PYTHON` (when rundam lists it) and `NDBREACH_ANUGA_PYTHON`. `HEIGHT_FT`, `STORAGE_ACFT`, `TOP_FT`, `AREA_AC`,
   and the DamSafety Runner's run settings with its defaults: `CELL` 10, `MAX_RUNS` 6, `DURATION_HR` 0 (automatic),
   `DURATION_MAX_HR` 96 (the dam's `lisflood.cellSizeM` / `maxRuns` / `durationHr` / `durationMaxHr`, else
   `DAMIT_RUN_CELL` / `DAMIT_RUN_MAX_RUNS` / `DAMIT_RUN_DURATION_HR` / `DAMIT_RUN_DURATION_MAX_HR`, override them),
-  plus the hand-off package. A missing DEM stops before the runner; HEC-RAS 2D is not asked for. **Boann** (a flood
-  model choice; LISFLOOD-FP stays the default) is asked for only when chosen: `FLOOD_ENGINE` = the index of "Boann,
+  plus the hand-off package. A missing DEM stops before the runner; HEC-RAS 2D is not asked for. **Boann** (the flood
+  model default since 2026-12-01) is asked for when chosen or when the request names no model: `FLOOD_ENGINE` = the index of "Boann,
   fast (LISFLOOD-FP's ACC scheme; Mac GPU or any CPU)" read from `qgis_process help` (DamSafety Runner 3.44.0+), else,
   for DamIT Runner's rundam, which has no `FLOOD_ENGINE`, `LISFLOOD_EXE=gpu` (DamIT Runner 0.7.15+). A rundam that
   cannot be asked for Boann that way (no `FLOOD_ENGINE` with that option, or for DamIT no `LISFLOOD_EXE` either) is
@@ -189,10 +381,11 @@ Details:
   on a Mac GPU, else LISFLOOD-FP when installed). The option text goes to `FLOOD_ENGINE`, the word to DamIT's
   `LISFLOOD_EXE` or the CLI's `model.lisflood_exe`; a Runner that does not list the option is not started. The
   research solvers (MUSCL, DG2, sub-grid FV) stay in QGIS. **Run settings** (`run.maxRuns`, `run.durationMaxHr`
-  from the panel's Advanced fold) fill the dam's `lisflood` box when positive; a line under the selects summarises
+  from the run panel's Model section) fill the dam's `lisflood` box when positive; a line under the selects summarises
   engine, solver, cell size, runs and hours before Run. On the runner CLI route (Point X and Point Y) the DWR CLI
-  gets `model.cell_size_m` and `model.max_iterations` when they differ from its defaults (10 m, 6); it has no
-  longest-duration key, so a typed one is named in the log as not sent, and the summary says the CLI sets it. The
+  gets `model.cell_size_m`, `model.max_iterations` and `model.sim_time_hr` when they differ from its defaults (10 m,
+  6, automatic); it has no longest-duration key, so a typed one is a warning (log and `warnings`), and the summary
+  says the CLI sets it. The
   DamIT runner CLI gets none of them, and the log says so. DamIT Runner 0.2.0
   writes the run under `<work>/runs` and copies `Depth (Max).tif`, `Velocity (Max).tif`, `hmax_ft.tif` and the flood
   polygons into the dam folder; the app reports `RUN_FOLDER` and those paths.
@@ -319,3 +512,6 @@ is out of date).
    `src/lib/crest/handoff.ts` (and their tests), rebuild the bundle (`npm run build:desktop`) and commit; until then
    users can set `DAMIT_ALG_*` or `damit-handoff.json`. Parameter renames are absorbed by the `help` filter but the
    value then is not sent; check the job log.
+5. **Dams in series decisions** are in the desk's `<dam>/reviews/judgment_reviews.json` only; DamSafety Hazard needs a
+   change to read it (e.g. leave a dismissed `NID_ID` out of `Dams_In_Series` and its 5.3(c) line). Washed-out
+   crossings are saved as `Overtopped: yes` with a note until Hazard has a decision of its own for them.

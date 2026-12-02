@@ -18,7 +18,6 @@ import urllib.request
 from pathlib import Path
 from xml.sax.saxutils import escape, unescape
 
-THREEDEP = "https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer/exportImage"
 NHD = "https://hydro.nationalmap.gov/arcgis/rest/services/nhd/MapServer"
 # Large-scale flowline and waterbody. Public National Map layers (not a dam inventory).
 NHD_LAYERS = ((6, "streams.geojson"), (12, "waterbodies.geojson"))
@@ -26,9 +25,9 @@ RASTER_EXT = {".tif", ".tiff", ".vrt", ".img"}
 CONFIG_KEY = "damit/data_folder"
 SETTINGS_NAME = "damit_settings.json"
 
-# The screening flood engine the desk can ask for (Nick, 2026-11-30: Boann is a choice; the default stays each
-# screener's built-in engine). "builtin" writes no engine key, so the settings file is what it was before the choice.
-SCREEN_ENGINES = ("builtin", "boann")
+# The screening flood engine the desk can ask for (Nick, 2026-11-30: Boann is a choice; Nick, 2026-12-01: "default to
+# boann"). "builtin" writes no engine key, so the settings file is what it was before the choice.
+SCREEN_ENGINES = ("boann", "builtin")
 # DamSafety Screening's "engine" is an index into core/runner.py ENGINES ("lisflood-acc", "lisflood-fv1", "builtin",
 # "builtin-reservoir", "gpu"); 4 is Boann ("gpu", Screening 0.21.0 and later). It must be the number: the preflight
 # does int(settings["engine"]), so the word "gpu" stops the chain with a ValueError.
@@ -38,8 +37,8 @@ US_SCREEN_BOANN = "gpu"
 
 
 def screen_engine_choice(value) -> str:
-    """"boann" only when the request names it, else "builtin" (the screeners' own default)."""
-    return "boann" if str(value or "").strip().lower() == "boann" else "builtin"
+    """"builtin" only when the request names it (the screeners' own engine), else "boann", the desk's default."""
+    return "builtin" if str(value or "").strip().lower() == "builtin" else "boann"
 
 
 def _config_folder(config: Path, key: str) -> str | None:
@@ -183,7 +182,8 @@ def write_settings(
     """damit_settings.json for --SETTINGS. only_ids limits the screening chain to that dam (a screener that filters
     from settings rather than a DAM_ID parameter reads it here). classification carries the desk's jurisdiction
     choice (preset id or custom method ids) so the screener and damit:classify see the same context.
-    screen_engine: "boann" writes the screeners' Boann keys; anything else (the default) writes none."""
+    screen_engine: None (the default: Download layers, which screens nothing) and "builtin" write no engine key;
+    any other value goes through screen_engine_choice, so the screening's default writes the screeners' Boann keys."""
     data: dict = {"format": "damit/settings", "format_version": 1}
     if only_ids:
         data["only_ids"] = str(only_ids).strip()
@@ -206,7 +206,7 @@ def write_settings(
         data["terrain"] = str(Path(dem_file).resolve())
     if isinstance(classification, dict) and classification:
         data["classification"] = classification
-    if screen_engine_choice(screen_engine) == "boann":
+    if screen_engine is not None and screen_engine_choice(screen_engine) == "boann":
         # Install test 2026-11-30: the built-in engine could not finish Absaraka's screening flood (DWR-2801, a
         # 12.9 km clip, 27 h of flood) inside the 2-hour per-dam limit; with "engine": 4 (Boann) it took about
         # 3 minutes. Both screeners' keys are written. Each one ignores the other's: DamSafety Screening 0.66.0
@@ -243,8 +243,9 @@ def _nums(value):
     return []
 
 
-def aoi_bbox(dam: dict) -> tuple[float, float, float, float] | None:
-    """(min lon, min lat, max lon, max lat), capped near 15 km so a download stays local."""
+def aoi_bbox(dam: dict, cap: bool = True) -> tuple[float, float, float, float] | None:
+    """(min lon, min lat, max lon, max lat), capped near 15 km so a download stays local (cap=False: the drawn area as
+    it is, for the DEM, which the tiled fetch takes whole)."""
     geom = (dam or {}).get("geometry") if isinstance(dam, dict) else None
     aoi = (geom or {}).get("aoi") if isinstance(geom, dict) else None
     coords = _nums(((aoi or {}).get("geometry") or {}).get("coordinates"))
@@ -273,10 +274,10 @@ def aoi_bbox(dam: dict) -> tuple[float, float, float, float] | None:
     if maxy - miny < 0.01:
         mid = (miny + maxy) / 2
         miny, maxy = mid - 0.02, mid + 0.02
-    if maxx - minx > 0.2:
+    if cap and maxx - minx > 0.2:
         mid = (minx + maxx) / 2
         minx, maxx = mid - 0.1, mid + 0.1
-    if maxy - miny > 0.2:
+    if cap and maxy - miny > 0.2:
         mid = (miny + maxy) / 2
         miny, maxy = mid - 0.1, mid + 0.1
     return minx, miny, maxx, maxy
@@ -298,29 +299,26 @@ def _save_url(url: str, dest: Path, timeout: float, fetch) -> None:
     dest.write_bytes(data)
 
 
-def download_aoi(work: Path, dam: dict, log, fetch=None) -> dict:
+def download_aoi(work: Path, dam: dict, log, fetch=None, fetch_bytes=None, sleep=None) -> dict:
+    """Get layers (download): a 10 m USGS 3DEP DEM of the drawn area (else around the dam) as <work>/dem.tif, through
+    the desk's tiled fetch (dem_fetch: 1,200 px tiles, 30 tries a tile, finished tiles kept; it replaced one 1,500 px
+    request capped at 0.2 degrees), and the NHD streams and waterbodies. fetch(url, dest) / fetch_bytes(url) stand in
+    for the network in tests."""
+    from damit_desktop import dem_fetch
+
     box = aoi_bbox(dam)
     if not box:
         log("No drawn area and no dam location, so nothing was downloaded.")
         return {"ok": False, "stopped": True}
     minx, miny, maxx, maxy = box
     log(f"Area: longitude {minx:.4f} to {maxx:.4f}, latitude {miny:.4f} to {maxy:.4f}.")
-    width_m = max((maxx - minx) * 111320 * 0.7, 500)
-    pixels = max(64, min(1500, int(width_m / 10)))
-    dem_url = THREEDEP + "?" + urllib.parse.urlencode({
-        "bbox": f"{minx},{miny},{maxx},{maxy}",
-        "bboxSR": "4326",
-        "imageSR": "5070",
-        "size": f"{pixels},{pixels}",
-        "format": "tiff",
-        "pixelType": "F32",
-        "f": "image",
-    })
-    dem = work / "dem.tif"
+    dem: Path | None = work / "dem.tif"
     try:
-        _save_url(dem_url, dem, 180, fetch)
-        log(f"DEM: {dem} (3DEP, about {pixels} cells on a side, EPSG:5070).")
-    except OSError as exc:
+        whole = aoi_bbox(dam, cap=False) or box
+        extent = dem_fetch.extent_5070_of_lonlat(*whole)
+        kw = {"sleep": sleep} if sleep is not None else {}
+        dem_fetch.download_3dep(extent, 10.0, dem, log, fetch_bytes=fetch_bytes, **kw)
+    except (ImportError, OSError, RuntimeError) as exc:
         log(f"DEM was not downloaded: {exc}")
         dem = None
     out_dir = work / "aoi"

@@ -53,8 +53,12 @@ class CheckTests(unittest.TestCase):
             if k.startswith("DAMIT_ALG_") or k == "DAMIT_HANDOFF_CONFIG":
                 os.environ.pop(k)
         self.cfg = qgis_run.load_config(Path(self.tmp.name) / "settings")
+        # The engines block (engines.py) is tested in test_engines.py; here it reports nothing of this computer's.
+        self.engines = mock.patch.object(qgis_run, "_check_engines", return_value={})
+        self.engines.start()
 
     def tearDown(self):
+        self.engines.stop()
         self.env.stop()
         self.tmp.cleanup()
 
@@ -71,6 +75,7 @@ class CheckTests(unittest.TestCase):
         self.assertFalse(r["ok"])
         missing = [x["algorithm"] for x in r["check"] if not x["found"]]
         self.assertEqual(missing, ["damit_run:rundam"])
+        self.assertEqual((r["missing"], r["timedOut"]), (["damit_run:rundam"], []))
         self.assertTrue(any(ln.startswith("MISSING damit_run:rundam") for ln in self.lines), self.lines)
         self.assertTrue(any("not found" in ln for ln in self.lines))
 
@@ -88,6 +93,9 @@ class CheckTests(unittest.TestCase):
         self.assertTrue(all(x["found"] for x in r["check"][1:]), r["check"])
         text = "\n".join(self.lines)
         self.assertIn("NO ANSWER damit_screen:preflight", text)
+        self.assertIn("timed out after 1 s — qgis_process is slow on this computer; check again or raise "
+                      "DAMIT_HELP_TIMEOUT_S", text)
+        self.assertEqual((r["missing"], r["timedOut"]), ([], ["damit_screen:preflight"]))
         self.assertIn("Nothing is reported missing", text)
         self.assertNotIn("MISSING", text)
         self.assertNotIn("install or enable", text.lower())

@@ -1,4 +1,5 @@
-// The hand-off panel's engine choices (flood-engines.ts): Boann is offered, the defaults stay as they were.
+// The hand-off panel's engine choices (flood-engines.ts): Boann first and the default (Nick, 2026-12-01: "default to
+// boann"), LISFLOOD-FP next for final classifications, the built-in screening engine still selectable.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
@@ -18,14 +19,15 @@ import {
 } from "./flood-engines.ts";
 
 describe("hand-off engine choices", () => {
-  it("keeps LISFLOOD-FP the flood model default and appends Boann after the old choices", () => {
-    assert.equal(DEFAULT_FLOOD_MODEL, "lisflood");
+  it("makes Boann the flood model default, first, with LISFLOOD-FP only next", () => {
+    assert.equal(DEFAULT_FLOOD_MODEL, "boann");
     assert.equal(FLOOD_MODELS[0].value, DEFAULT_FLOOD_MODEL);
     assert.deepEqual(
       FLOOD_MODELS.map((o) => o.value),
-      ["lisflood", "anuga", "hecras", "builtin", "boann"],
+      ["boann", "lisflood", "anuga", "hecras", "builtin"],
     );
-    assert.match(FLOOD_MODELS.find((o) => o.value === "boann")!.label, /^Boann/);
+    assert.match(FLOOD_MODELS[0].label, /^Boann \(fast screening engine: LISFLOOD-FP's ACC scheme on the GPU or CPU\)$/);
+    assert.match(FLOOD_MODELS[1].label, /^LISFLOOD-FP only \(the engine for final classifications\)$/);
   });
 
   it("offers the same flood models the desk server knows (qgis_run.py MODELS)", () => {
@@ -35,26 +37,32 @@ describe("hand-off engine choices", () => {
     assert.deepEqual(keys, FLOOD_MODELS.map((o) => o.value));
   });
 
-  it("keeps the screener's built-in engine the screening default, with Boann the one other choice", () => {
-    assert.equal(DEFAULT_SCREEN_ENGINE, "builtin");
+  it("makes Boann the screening default, with the screener's built-in engine still a choice", () => {
+    assert.equal(DEFAULT_SCREEN_ENGINE, "boann");
     assert.deepEqual(
       SCREEN_ENGINES.map((o) => o.value),
-      ["builtin", "boann"],
+      ["boann", "builtin"],
     );
     assert.equal(SCREEN_ENGINES[0].value, DEFAULT_SCREEN_ENGINE);
+    assert.match(SCREEN_ENGINES[0].label, /^Boann/);
   });
 
-  it("sends boann only when Boann is chosen", () => {
-    assert.equal(screenEngineValue("boann"), "boann");
-    for (const v of ["builtin", "", "gpu", "Boann"]) assert.equal(screenEngineValue(v), "builtin");
+  it("sends builtin only when the built-in engine is chosen, else boann (as the server reads it)", () => {
+    assert.equal(screenEngineValue("builtin"), "builtin");
+    for (const v of ["boann", "", "gpu", "Builtin"]) assert.equal(screenEngineValue(v), "boann");
+    const py = readFileSync(new URL("../../../desktop/damit_desktop/layers.py", import.meta.url), "utf8");
+    assert.match(py, /return "builtin" if str\(value or ""\)\.strip\(\)\.lower\(\) == "builtin" else "boann"/);
   });
 
   it("the hand-off panel starts on the defaults and sends the screening engine with the screen job only", () => {
     const desk = readFileSync(new URL("../../components/crest/desk.tsx", import.meta.url), "utf8");
-    const state = desk.slice(desk.indexOf("const handoff = {"), desk.indexOf("let handoffTimer"));
-    assert.match(state, /model: DEFAULT_FLOOD_MODEL,/);
-    assert.match(state, /screenEngine: DEFAULT_SCREEN_ENGINE,/);
-    assert.match(desk, /screenEngine: path === "\/api\/screen" \? screenEngineValue\(handoff\.screenEngine\) : undefined,/);
+    // Run setup (2026-12-01): the fields are per dam (run-setup.ts DEFAULT_RUN_FIELDS, run-store.ts), Boann first.
+    const setup = readFileSync(new URL("./run-setup.ts", import.meta.url), "utf8");
+    const defaults = setup.slice(setup.indexOf("export const DEFAULT_RUN_FIELDS"), setup.indexOf("};", setup.indexOf("export const DEFAULT_RUN_FIELDS")));
+    assert.match(defaults, /model: DEFAULT_FLOOD_MODEL,/);
+    assert.match(defaults, /screenEngine: DEFAULT_SCREEN_ENGINE,/);
+    // the screening and its Re-run from a step (field test 2026-12-01)
+    assert.match(desk, /screenEngine: path === "\/api\/screen" \|\| path === "\/api\/rerun_from" \? screenEngineValue\(fields\.screenEngine\) : undefined,/);
     assert.match(desk, /FLOOD_MODELS\.map\(/);
     assert.match(desk, /SCREEN_ENGINES\.map\(/);
   });
@@ -90,7 +98,11 @@ describe("Boann solver and run settings", () => {
   });
 
   it("summarises what Run the flood model will run, with the Runner's defaults for blanks", () => {
-    assert.equal(floodRunSummary({ model: "lisflood", solver: "fast" }), "LISFLOOD-FP only · 10 m cells · up to 6 runs · 96 h at most");
+    assert.equal(
+      floodRunSummary({ model: "lisflood", solver: "fast" }),
+      "LISFLOOD-FP only (the engine for final classifications) · 10 m cells · up to 6 runs · 96 h at most",
+    );
+    assert.match(floodRunSummary({ model: "unknown", solver: "fast" }), /^Boann, fast \(ACC\) · /);
     assert.equal(
       floodRunSummary({ model: "boann", solver: "shock", cellM: 4, maxRuns: 3, maxHr: 48 }),
       "Boann, shock-capturing (FV1) · 4 m cells · up to 3 runs · 48 h at most",
@@ -113,10 +125,11 @@ describe("Boann solver and run settings", () => {
 
   it("the panel sends the solver only with a Boann model job, and the run settings only with a model job", () => {
     const desk = readFileSync(new URL("../../components/crest/desk.tsx", import.meta.url), "utf8");
-    const state = desk.slice(desk.indexOf("const handoff = {"), desk.indexOf("let handoffTimer"));
-    assert.match(state, /boannSolver: DEFAULT_BOANN_SOLVER,/);
-    assert.match(desk, /boannSolver: path === "\/api\/model" && handoff\.model === "boann" \? boannSolverValue\(handoff\.boannSolver\) : undefined,/);
-    assert.match(desk, /run: path === "\/api\/model" \? \{ maxRuns: runSetting\(handoff\.maxRuns\), durationMaxHr: runSetting\(handoff\.durationMaxHr\) \} : undefined,/);
-    assert.match(desk, /\{handoff\.model === "boann" \? \(/);
+    const setup = readFileSync(new URL("./run-setup.ts", import.meta.url), "utf8");
+    const defaults = setup.slice(setup.indexOf("export const DEFAULT_RUN_FIELDS"), setup.indexOf("};", setup.indexOf("export const DEFAULT_RUN_FIELDS")));
+    assert.match(defaults, /boannSolver: DEFAULT_BOANN_SOLVER,/);
+    assert.match(desk, /boannSolver: path === "\/api\/model" && fields\.model === "boann" \? boannSolverValue\(fields\.boannSolver\) : undefined,/);
+    assert.match(desk, /run: path === "\/api\/model" \? \{ maxRuns: runSetting\(fields\.maxRuns\), durationMaxHr: runSetting\(fields\.durationMaxHr\) \} : undefined,/);
+    assert.match(desk, /\{f\.model === "boann" \? \(/);
   });
 });

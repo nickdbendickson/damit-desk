@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { LayersControl, MapContainer, Marker, TileLayer, useMap, useMapEvents } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
+import { WheelAfterClick } from "./map-wheel";
 import iconRetinaUrl from "leaflet/dist/images/marker-icon-2x.png";
 import iconUrl from "leaflet/dist/images/marker-icon.png";
 import shadowUrl from "leaflet/dist/images/marker-shadow.png";
@@ -46,6 +47,7 @@ export function LocationPicker({ lat, lon, onPick }: { lat?: number; lon?: numbe
             </LayersControl.BaseLayer>
           ))}
         </LayersControl>
+        <WheelAfterClick />
         <Clicks onPick={onPick} />
         <Follow at={at} />
         {at ? <Marker position={at} /> : null}

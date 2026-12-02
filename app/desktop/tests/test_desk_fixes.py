@@ -299,6 +299,35 @@ class LiveLogAndCancelTests(Base):
         self.assertIn("last line", seen_at)
         self.assertIn("first line", text)
 
+    def test_milestones_still_reach_the_log_after_the_live_output_is_paused(self):
+        # e2e 2026-12-01: a six-pass LISFLOOD-FP run passed the live cap in pass 5 and the log stood still for an hour.
+        cmd = self.script(
+            "import time\n"
+            "for i in range(40):\n    print('run 5: LISFLOOD-FP t = %d h' % i, flush=True)\n"
+            "print('LISFLOOD-FP finished in 26.2 min', flush=True)\n"
+            "print('Run 6 with LISFLOOD-FP: 13 x 9 mi', flush=True)\n"
+            "time.sleep(2)\n"
+            "print('the end', flush=True)\n")
+        seen_at: dict[str, float] = {}
+        lines: list[str] = []
+        start = time.monotonic()
+
+        def log(line):
+            lines.append(str(line))
+            seen_at.setdefault(str(line), time.monotonic() - start)
+
+        with mock.patch.object(qr, "_LIVE_CHARS", 200), mock.patch.object(qr, "_PAUSED_BEAT_S", 3600.0):
+            code, _ = qr._run_logged(cmd, log, timeout=30)
+        self.assertEqual(code, 0)
+        self.assertTrue(any("live output paused" in ln for ln in lines))
+        self.assertLess(seen_at["Run 6 with LISFLOOD-FP: 13 x 9 mi"], 1.8, "a new model run shows while it runs")
+        self.assertIn("LISFLOOD-FP finished in 26.2 min", seen_at)
+        # logged once: not again in the rest shown at the end
+        everything = "\n".join(lines)
+        self.assertEqual(everything.count("Run 6 with LISFLOOD-FP"), 1)
+        self.assertIn("run 5: LISFLOOD-FP t = 39 h", everything)
+        self.assertIn("the end", everything)
+
     def test_cancel_stops_a_plugin_job_and_its_children(self):
         child_pid = self.root / "child.pid"
         cmd = self.script(

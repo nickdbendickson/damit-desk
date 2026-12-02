@@ -19,13 +19,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest import mock
 
 DESKTOP = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(DESKTOP))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from damit_desktop import qgis_run as qr  # noqa: E402
 from damit_desktop import structure_review as sr  # noqa: E402
 from damit_desktop import structure_review_us as sru  # noqa: E402
 from test_absaraka_ux import gp_point  # noqa: E402
@@ -215,6 +216,10 @@ class Tests(Base):
         self.assertEqual((got["written"], got["cleared"], got["skipped"]), (1, 0, []))
         run = self.runs()[0]
         self.assertTrue(run.startswith("run ") and ".py -- GPKG=" in run, run)
+        # e2e 2026-12-01: qgis_process reads the script path as Python text, so it goes with forward slashes
+        self.assertNotIn("\\", run.split(" -- ")[0], run)
+        self.assertEqual(qr.script_arg(PureWindowsPath(r"C:\Users\NICHOL~1\AppData\Local\Temp\d\s.py")),
+                         "C:/Users/NICHOL~1/AppData/Local/Temp/d/s.py")
         sent = json.loads(self.copy.read_text())
         self.assertEqual(sent["reviewer"], "N. Engineer")
         self.assertEqual(sent["items"][0]["category"], "Not habitable")

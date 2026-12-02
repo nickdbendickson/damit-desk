@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { analyze } from "./engine.ts";
-import { blocks, flagTarget, MISSING_FIELD, stepChecklist } from "./checklist.ts";
+import { blocks, flagTarget, MISSING_FIELD, nextBlockers, stepChecklist } from "./checklist.ts";
 import { missingForNext } from "./nid-dams.ts";
 import { STEP_ORDER } from "./pipeline.ts";
 import { blankDam, SAMPLE_DAMS } from "./samples.ts";
@@ -21,8 +21,10 @@ describe("rail checklist", () => {
   it("lists every missing input on the Record step with its field, and nothing invented", () => {
     const d = empty();
     const c = check(d);
-    const missing = missingForNext(d);
-    assert.ok(missing.length >= 5);
+    // missingForNext's inputs and, for a dam with no location, "location" (every run needs one).
+    const missing = nextBlockers(d);
+    assert.ok(missingForNext(d).length >= 5);
+    assert.ok(missing.includes("location"));
     const rec = c.record.filter((i) => i.kind === "missing");
     assert.deepEqual(rec.map((i) => i.target), missing.map((m) => MISSING_FIELD[m].target));
     for (const i of rec) assert.equal(i.step, "record");

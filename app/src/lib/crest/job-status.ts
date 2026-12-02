@@ -32,6 +32,12 @@ export const JOB_LABEL: Record<string, string> = {
   "/api/pmp": "Atlas 14 point",
   "/api/finder": "Find fills",
   "/api/review": "Save review and re-run Classify",
+  "/api/engines/install_lisflood": "Install LISFLOOD-FP",
+  "/api/engines/locate_lisflood": "Locate LISFLOOD-FP",
+  "/api/engines/install_anuga": "Install ANUGA",
+  "/api/engines/locate_anuga": "Locate ANUGA",
+  "/api/dem/download": "Download DEM",
+  "/api/rerun_from": "Re-run the screening from a step",
 };
 
 export function jobStarted(path: string): void {

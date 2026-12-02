@@ -26,7 +26,7 @@ const CLASS_ORDER: Record<NdClass, number> = { High: 3, Medium: 2, Low: 1 };
 export type ScreenRole =
   /** At the governing class: the screen rests on it. */
   | "sets"
-  /** Unresolved (past the reach or outside the drawn area) and counting: it holds the screen at Review. */
+  /** Unresolved (past the reach or outside the downstream area) and counting: it holds the screen at Review. */
   | "holds"
   /** Counted, at a class below the governing one. */
   | "below"
@@ -44,7 +44,7 @@ export type ScreenDriver = {
   velocityFps: number;
   reason: string;
   needsJudgment: boolean;
-  /** Outside the drawn area but inside the desk reach: how it would screen without the AOI. */
+  /** Outside the downstream area but inside the desk reach: how it would screen without the AOI. */
   wouldBe: NdClass | null;
 };
 

@@ -1,10 +1,10 @@
 """Write the dam folder the DamIT plugins read. Does not start QGIS.
 
-<work>/dams/<id>/dam.json is a "damit/dam_record" in the United States profile and an "nd_dam_suite/dam_record" in
-the North Dakota profile (same layout): the DWR DamSafety plugins read only their own format, so a "damit/dam_record"
-left them without the dam's location, crest or ids (install test 2026-11-30). A folder first written by the North
-Dakota suite keeps its format string in the US profile, so an existing ND work folder can be reused as an example; in
-the ND profile a "damit/dam_record" the desk wrote earlier is relabelled. Any other file is left untouched."""
+<work>/dams/<id>/dam.json is an "nd_dam_suite/dam_record" in both profiles. The DWR DamSafety plugins read only that
+format, and so does the installed DamIT Runner 0.14.0 (damit_runner/compat/dam_record.py refuses any other "format"),
+so a "damit/dam_record" left them without the dam's location, crest or ids (install test 2026-11-30; US profile
+2026-12-01). A "damit/dam_record" the desk wrote earlier is relabelled (same layout, contents unchanged). Any other
+file is left untouched."""
 
 from __future__ import annotations
 
@@ -17,7 +17,6 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from damit_desktop import profile as desk_profile
 from damit_desktop.hazard_class import class_ordinal
 from damit_desktop.nid_rule import NID_ID_RE, OTHER_INVENTORY_RE, is_nid_id, nid_rule  # noqa: F401 (DamIT Catalog's rule)
 
@@ -39,17 +38,18 @@ def _folder_lock(folder: Path) -> threading.Lock:
 
 PHRASE = "proposed — embankment inserted from the drawn line"
 FT = 0.3048
+#: The desk's old US label (damit/dam_record): still read, relabelled on the next write.
 FORMAT = "damit/dam_record"
 #: The DWR DamSafety suite's record (DamSafety_Core/damsuite/dam_record.py): same layout, and the only format its
-#: plugins load (any other "format" is refused, so the Runner and Hazard saw no record at all).
+#: plugins and the installed DamIT Runner 0.14.0 load (any other "format" is refused, so they saw no record at all).
 ND_FORMAT = "nd_dam_suite/dam_record"
-#: Formats merged in place (same fields/sources/status layout). The ND suite's is accepted so ND example folders work.
+#: Formats merged in place (same fields/sources/status layout).
 ACCEPTED_FORMATS = (FORMAT, ND_FORMAT)
 
 
 def record_format() -> str:
-    """The format a new dam.json gets: the ND suite's in the North Dakota profile, else DamIT's."""
-    return ND_FORMAT if desk_profile.is_nd() else FORMAT
+    """The format a dam.json gets: nd_dam_suite/dam_record in both profiles (DamIT Runner 0.14.0 reads no other)."""
+    return ND_FORMAT
 TOOL = "damit_crest"
 VERSION = "0.1"
 
@@ -170,6 +170,12 @@ def safe_name(value) -> str:
     return text or "dam"
 
 
+def _area(value):
+    """A surface area: a positive number, else None (0 or blank is unknown, never an area; field test 2026-12-01)."""
+    number = _num(value)
+    return number if number is not None and number > 0 else None
+
+
 def _num(value):
     if isinstance(value, bool) or value is None or value == "":
         return None
@@ -208,6 +214,25 @@ def _line(feature):
             return None
         out.append([lon, lat])
     return out if len(out) >= 2 else None
+
+
+def line_midpoint(line) -> tuple[float, float] | None:
+    """The point halfway along a lon/lat line (lengths on a local equirectangular plane, plenty for a dam crest), or
+    None. Field test 2026-12-01: a drawn dam line is on the crest, so its middle is a better dam point than the
+    inventory lon/lat or the reservoir point."""
+    if not line or len(line) < 2:
+        return None
+    k = math.cos(math.radians(sum(p[1] for p in line) / len(line)))
+    seg = [math.hypot((b[0] - a[0]) * k, b[1] - a[1]) for a, b in zip(line, line[1:])]
+    half = sum(seg) / 2
+    if half <= 0:
+        return float(line[0][0]), float(line[0][1])
+    for (a, b), s in zip(zip(line, line[1:]), seg):
+        if s >= half:
+            t = half / s if s else 0.0
+            return a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t
+        half -= s
+    return float(line[-1][0]), float(line[-1][1])
 
 
 # EPSG:5070 (NAD83 / Conus Albers): the CRS the Runner's proposed-embankment block uses for line_xy
@@ -312,7 +337,17 @@ def _tied_datum_text(dam: dict, datum_block: dict) -> str | None:
     if stated == "NGVD29" and datum_block.get("offsetFt") is None:
         # No VERTCON shift or entered offset: the values are still NGVD29.
         return "NGVD29 ft"
+    if stated not in STATED_DATUMS and datum_block.get("offsetFt") is None:
+        # Field test 2026-12-01 (ND00199): a blank datum is not NAVD88. The desk's own analysis takes the values as
+        # NAVD88, but nothing says they are, so neither dam.json nor ELEV_DATUM claims a datum (the job log warns
+        # instead). A blank-datum local crest tied to the DEM crest (offsetFt set) is NAVD88: it is the DEM's value.
+        return None
     return "NAVD88 ft"
+
+
+#: The datums the Record step's "Stated datum" offers (types.ts DatumName). "" is not stated.
+STATED_DATUMS = ("NAVD88", "NGVD29", "Local")
+
 
 
 # dam.json field -> the desk record's provenance key, so a field's source names where the value came from.
@@ -344,11 +379,66 @@ def _source_note(dam: dict, key: str) -> str:
     return "DamIT Crest desk"
 
 
+#: dam.json fields the desk owns: what the engineer edits on the Record / Draw steps. On a re-run the desk's value
+#: replaces the file's (code audit 2026-12-01: a height or crest fixed in the desk used to reach the plugins as the old
+#: value, silently). Every other field (county, normal pool, length, a plugin's own values) is only filled when empty.
+DESK_FIELDS = ("name", "nid_id", "height_ft", "storage_acft", "surface_area_ac", "top_of_dam_ft", "top_of_dam_datum",
+               "streambed_ft", "streambed_datum", "lon", "lat")
+#: The datum fields: a datum the desk wrote earlier and no longer states is taken out, not left claiming NAVD88.
+_DATUM_FIELDS = ("top_of_dam_datum", "streambed_datum")
+_REL_TOL = 1e-6   # DamSafety Core dam_record.REL_TOL: the same number
+
+
+def _same_value(a, b) -> bool:
+    """dam_record._same: numbers within 1e-6 relative, text case-insensitive and stripped."""
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)) and not isinstance(a, bool)             and not isinstance(b, bool):
+        return math.isclose(float(a), float(b), rel_tol=_REL_TOL, abs_tol=0.0)
+    if isinstance(a, str) and isinstance(b, str):
+        return a.strip().casefold() == b.strip().casefold()
+    return a == b
+
+
+def _merge_fields(dam: dict, incoming: dict, fields: dict, sources: dict, conflicts: list, when: str) -> list[str]:
+    """Merge the desk's values into dam.json's fields; returns one log line per changed field.
+
+    An empty field takes the desk's value. A DESK_FIELDS field the desk now gives differently is replaced (the desk
+    wins: it is what the engineer typed last); when the old value came from another tool (a plugin, or no recorded
+    source) the change goes in `conflicts` as DamSafety Core's dam_record records an applied overwrite (field, old,
+    new, old_source, new_source, when, applied: true). Other fields keep their value."""
+    lines = []
+    source = lambda key: {"tool": TOOL, "version": VERSION, "when": when, "note": _source_note(dam, key)}  # noqa: E731
+    for key, value in incoming.items():
+        old = fields.get(key)
+        if value in (None, ""):
+            if key in _DATUM_FIELDS and old not in (None, "") and (sources.get(key) or {}).get("tool") == TOOL:
+                del fields[key]
+                sources.pop(key, None)
+                lines.append(f"{key} {old} removed (desk: the datum is not stated)")
+            continue
+        if old in (None, ""):
+            fields[key] = value
+            sources[key] = source(key)
+            continue
+        if key not in DESK_FIELDS or _same_value(old, value):
+            continue
+        old_source = sources.get(key) if isinstance(sources.get(key), dict) else {}
+        new_source = source(key)
+        if old_source.get("tool") != TOOL:
+            conflicts.append({"field": key, "old": old, "new": value, "old_source": dict(old_source),
+                              "new_source": dict(new_source), "when": when, "applied": True})
+        fields[key] = value
+        sources[key] = new_source
+        by = "" if old_source.get("tool") in (None, "", TOOL) else f"; was {old_source.get('tool')}'s"
+        lines.append(f"{key} {old} → {value} (desk{by})")
+    return lines
+
+
 def write_dam_folder(work: Path, dam: dict, analysis: dict, append_status: bool = True) -> tuple[Path, list[str]]:
     """<work>/dams/<id>/dam.json plus the drawn geometries and the hydrograph.
 
-    An existing dam.json keeps values another tool already set. DamIT Crest fills only
-    empty fields and, when append_status is true, appends one screened status entry.
+    An existing dam.json keeps the values of the fields the desk does not own (DESK_FIELDS); the desk's own fields
+    take the desk's current value, an overwritten plugin value recorded in `conflicts`. When append_status is true
+    one screened status entry is appended.
     A plain folder export passes append_status=false so repeated exports do not keep
     growing the status list. A file that is not a suite record is left untouched.
 
@@ -382,7 +472,7 @@ def write_dam_folder(work: Path, dam: dict, analysis: dict, append_status: bool 
         "county": dam.get("county") or None,
         "height_ft": _num(dam.get("heightFt")),
         "storage_acft": _num(dam.get("storageAcFt")),
-        "surface_area_ac": _num(dam.get("surfaceAreaAc")),
+        "surface_area_ac": _area(dam.get("surfaceAreaAc")),
         "dam_length_ft": _num(dam.get("lengthFt")),
         "top_of_dam_ft": crest,
         "normal_pool_ft": _num(datum_block.get("poolNavdFt")),
@@ -390,12 +480,17 @@ def write_dam_folder(work: Path, dam: dict, analysis: dict, append_status: bool 
         "streambed_ft": streambed,
         "streambed_datum": datum_text if streambed is not None else None,
     }
+    # The dam point the Runners read when none is given ("breach / dam point"): the drawn breach point, else the middle
+    # of the drawn dam line, else the record's own lon/lat; the reservoir point (in the pool, not on the crest) last.
+    # Field test 2026-12-01: ndbreach:rundam stopped with "the dam folder's dam.json has no location".
     if breach:
         incoming["lon"], incoming["lat"] = breach
-    elif reservoir:
-        incoming["lon"], incoming["lat"] = reservoir
+    elif line:
+        incoming["lon"], incoming["lat"] = line_midpoint(line)
     elif _num(dam.get("lon")) is not None and _num(dam.get("lat")) is not None:
         incoming["lon"], incoming["lat"] = float(dam["lon"]), float(dam["lat"])
+    elif reservoir:
+        incoming["lon"], incoming["lat"] = reservoir
     # crs is the CRS of projected x/y. Lon/lat does not set it.
 
     path = folder / "dam.json"
@@ -408,10 +503,10 @@ def write_dam_folder(work: Path, dam: dict, analysis: dict, append_status: bool 
             if not isinstance(record, dict) or record.get("format") not in ACCEPTED_FORMATS:
                 raise HandoffError(f"{path} is not a DamIT dam record. It was not overwritten.")
             if record.get("format") == FORMAT and record_format() == ND_FORMAT:
-                # Same layout: only the label changes, so the DWR plugins read the record the desk already wrote.
+                # Same layout: only the label changes, so the plugins read the record the desk already wrote.
                 record["format"] = ND_FORMAT
                 notes.append(
-                    f"dam.json relabelled {ND_FORMAT} (was {FORMAT}) so the DWR DamSafety plugins read it. "
+                    f"dam.json relabelled {ND_FORMAT} (was {FORMAT}) so the DamIT Runner and DWR DamSafety plugins read it. "
                     "Its fields, sources and status are unchanged."
                 )
         else:
@@ -428,12 +523,9 @@ def write_dam_folder(work: Path, dam: dict, analysis: dict, append_status: bool 
         if not isinstance(fields, dict) or not isinstance(sources, dict):
             raise HandoffError(f"{path} has a damaged fields or sources block. It was not overwritten.")
         when = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        for key, value in incoming.items():
-            if value in (None, ""):
-                continue
-            if fields.get(key) in (None, ""):
-                fields[key] = value
-                sources[key] = {"tool": TOOL, "version": VERSION, "when": when, "note": _source_note(dam, key)}
+        if not isinstance(record.get("conflicts"), list):
+            record["conflicts"] = []
+        notes += _merge_fields(dam, incoming, fields, sources, record["conflicts"], when)
         cls = classification_block(dam)
         if cls is not None:
             # The desk's current choice replaces the previous one; it is context for the plugins, not a result.
@@ -615,7 +707,7 @@ def write_dam_point(folder: Path, dam: dict, analysis: dict | None = None) -> Pa
         "storage_acft": _num(dam.get("storageAcFt")),
         "top_of_dam_elev_ft": _num(datum.get("crestNavdFt")),
         "normal_pool_elev_ft": _num(datum.get("poolNavdFt")),
-        "surface_area_ac": _num(dam.get("surfaceAreaAc")),
+        "surface_area_ac": _area(dam.get("surfaceAreaAc")),
         "hydrograph_csv": str(hydro) if hydro.is_file() else None,
         "failure_mode": resolved_failure_mode(dam),
     }

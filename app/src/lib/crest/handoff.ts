@@ -7,6 +7,7 @@
  * really calls (environment / damit-handoff.json); this table is only what the page shows without a server.
  */
 import { defaultPresetFor, handoffChoice } from "./jurisdiction.ts";
+import { knownArea } from "./sources.ts";
 import type { DamRecord, FailureMode } from "./types.ts";
 
 export const DEFAULT_ALGORITHMS = {
@@ -78,5 +79,8 @@ export function handoffDam(dam: DamRecord): DamRecord {
   const { hazardResult: _last, screeningResult: _screen, ...rest } = dam;
   void _last;
   void _screen;
-  return { ...rest, failureMode: handoffFailureMode(dam.failureMode), classification: handoffChoice(dam.classification, defaultPresetFor(dam)) };
+  const out: DamRecord = { ...rest, failureMode: handoffFailureMode(dam.failureMode), classification: handoffChoice(dam.classification, defaultPresetFor(dam)) };
+  // A surface area of 0 (or blank) is unknown, never an area: the Runner estimates it (field test 2026-12-01).
+  if (knownArea(out.surfaceAreaAc) == null) delete out.surfaceAreaAc;
+  return out;
 }

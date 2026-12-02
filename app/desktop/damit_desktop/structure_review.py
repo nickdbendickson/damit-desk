@@ -42,6 +42,9 @@ MATCH_FT = 10.0
 CAT_DWELLING = "Dwelling"
 CAT_OCCUPIED = "Occupied non-residential"
 CAT_NOT_HABITABLE = "Not habitable"
+#: Hazard's structures.CAT_UNVERIFIED: the desk's "Unsure" (the engineer looked and could not tell); _apply_review sets
+#: Habitable = Unverified and persons 0, so it stays out of the class under either habitability rule.
+CAT_UNVERIFIED = "Unverified"
 TYPE_HOUSE = "House on foundation"
 TYPE_MOBILE = "Mobile home"
 #: The desk's choices -> (Category, ACER_Type). "Not a dwelling" with people in it is Hazard's occupied
@@ -51,6 +54,7 @@ DECISION_CATEGORY = {
     ("yes", "mobile"): (CAT_DWELLING, TYPE_MOBILE),
     ("yes", "other"): (CAT_OCCUPIED, ""),
     ("no", ""): (CAT_NOT_HABITABLE, ""),
+    ("unsure", ""): (CAT_UNVERIFIED, ""),
 }
 #: Source families in Hazard's Sources column -> the words the screen shows.
 SOURCE_WORDS = {"NSI": "NSI", "NDGISHUB": "911", "FEMA_STRUCTURES": "footprint", "MS_BUILDINGS": "footprint",
@@ -99,6 +103,8 @@ NOTE_REASONS = (
 #: QGIS's Review tab is a new row without it, so blank = saved in QGIS).
 SAVED_BY = "Saved_By"
 SAVED_BY_DESK = "DamIT Desk"
+#: The time the desk saved a row (ReviewStore's Date column has the day only), another extra column ReviewStore keeps.
+SAVED_AT = "Saved_At"
 MAX_DECISIONS = 2000
 MAX_NOTE = 240
 
@@ -250,7 +256,8 @@ def _decision_of(row: dict) -> dict:
     """A saved row in the screen's words: habitable yes / no, type house / mobile / other, persons, note."""
     cat = _text(row.get("Category"))
     typ = _text(row.get("ACER_Type"))
-    habitable = "no" if cat == CAT_NOT_HABITABLE else "yes" if cat in (CAT_DWELLING, CAT_OCCUPIED) else ""
+    habitable = ("no" if cat == CAT_NOT_HABITABLE else "yes" if cat in (CAT_DWELLING, CAT_OCCUPIED) else
+                 "unsure" if cat == CAT_UNVERIFIED else "")
     kind = ("other" if cat == CAT_OCCUPIED else "mobile" if typ == TYPE_MOBILE else
             "house" if habitable == "yes" else "")
     persons = None
@@ -260,7 +267,8 @@ def _decision_of(row: dict) -> dict:
     except ValueError:
         persons = None
     return {"habitable": habitable, "kind": kind, "persons": persons, "note": _text(row.get("Note")),
-            "reviewer": _text(row.get("Reviewer")), "date": _text(row.get("Date")), "category": cat, "acerType": typ,
+            "reviewer": _text(row.get("Reviewer")), "date": _text(row.get("Date")),
+            "time": _text(row.get(SAVED_AT)), "category": cat, "acerType": typ,
             "savedBy": "desk" if _text(row.get(SAVED_BY)) == SAVED_BY_DESK else "qgis"}
 
 
@@ -290,6 +298,87 @@ def orphans_of(saved: list[dict], boxes: list[list[float]]) -> list[dict]:
     return out
 
 
+#: Vertices of a footprint or a stretch sent to the review map (a house has a handful; a long rail stretch is thinned).
+SHAPE_MAX_POINTS = 200
+
+
+def first_part_xy(blob) -> list[tuple[float, float]]:
+    """The points of the first part of a GeoPackage geometry in the layer's own CRS: a point, a line or a polygon's
+    outer ring; [] when the blob cannot be read."""
+    import struct
+
+    if not blob or len(blob) < 8 or bytes(blob[:2]) != b"GP":
+        return []
+    off = 8 + cr._ENVELOPE_BYTES.get((blob[3] >> 1) & 7, 0)
+    try:
+        order = "<" if blob[off] == 1 else ">"
+        gtype = struct.unpack_from(order + "I", blob, off + 1)[0] % 1000
+        if gtype in (4, 5, 6, 7):
+            if not struct.unpack_from(order + "I", blob, off + 5)[0]:
+                return []
+            off += 9  # the first part of the Multi* geometry
+        pts, _end = cr._wkb_parse(bytes(blob), off)
+    except (struct.error, IndexError):
+        return []
+    return [(float(x), float(y)) for x, y in pts]
+
+
+def shape_lonlat(blob, epsg) -> list[list[float]]:
+    """The first part of a geometry as [[lon, lat], ...] (thinned to SHAPE_MAX_POINTS), or [] in a CRS the desk does
+    not know."""
+    pts = first_part_xy(blob)
+    if len(pts) > SHAPE_MAX_POINTS:
+        step = math.ceil(len(pts) / SHAPE_MAX_POINTS)
+        pts = pts[::step] + [pts[-1]]
+    out = []
+    for x, y in pts:
+        ll = (x, y) if not epsg or epsg in cr._LONLAT_EPSG else to_lonlat(epsg, x, y)
+        if ll is None:
+            return []
+        out.append([round(ll[0], 7), round(ll[1], 7)])
+    return out
+
+
+#: The ND GIS Hub address points classify downloaded (outputs/_downloads/NDGISHUB_address_points_<date>_<hash>.geojson).
+ADDRESS_GLOB = "NDGISHUB_address_points_*.geojson"
+_dates_cache: dict[str, tuple[float, dict]] = {}
+
+
+def dates_911(out_dir: Path) -> dict[str, str]:
+    """{Site_NGUID (upper case): "YYYY-MM-DD"} of the 911 address points' DateUpdate (else Effective), from the newest
+    address-point download of the run; {} when there is none. Cached by file and time."""
+    import datetime
+
+    files = sorted((out_dir / "_downloads").glob(ADDRESS_GLOB), key=lambda p: p.stat().st_mtime) \
+        if (out_dir / "_downloads").is_dir() else []
+    if not files:
+        return {}
+    src = files[-1]
+    stamp = src.stat().st_mtime
+    hit = _dates_cache.get(str(src))
+    if hit and hit[0] == stamp:
+        return hit[1]
+    out: dict[str, str] = {}
+    try:
+        data = json.loads(src.read_text(encoding="utf-8"))
+        for f in data.get("features") or []:
+            p = (f or {}).get("properties") or {}
+            key = _text(p.get("Site_NGUID") or p.get("LOCAL_ID")).upper()
+            when = p.get("DateUpdate") if p.get("DateUpdate") not in (None, "") else p.get("Effective")
+            if not key or when in (None, ""):
+                continue
+            if isinstance(when, (int, float)) and not isinstance(when, bool):
+                # ArcGIS dates: milliseconds since 1970 (UTC)
+                day = datetime.datetime.fromtimestamp(when / 1000, datetime.timezone.utc).date().isoformat()
+            else:
+                day = _text(when)[:10]
+            out[key] = day
+    except (OSError, ValueError, TypeError, OverflowError):
+        out = {}
+    _dates_cache[str(src)] = (stamp, out)
+    return out
+
+
 def review_list(gpkg: Path) -> dict:
     """The structures to review in one ND classify result, worst first, each with its saved decision (if any).
     damit:classify's GeoPackage is read by structure_review_us."""
@@ -304,7 +393,7 @@ def review_list(gpkg: Path) -> dict:
             pick = [c for c in ("fid", "Struct_ID", "Sources", "Address", "City", "Occupancy", "Habitable", "ACER_Type",
                                 "ACER_Zone_Label", "Danger_Zone", "ND_Outcome", "Persons", "Max_Depth_ft", "Max_Vel_fps",
                                 "Type_Conflict", "Lifeline", "Near_Threshold", "Zone_On_Velocity",
-                                "Reviewed", "Notes", "geom") if c in cols]
+                                "Reviewed", "Notes", "ND_Site_NGUID", "geom") if c in cols]
             raw = [dict(zip(pick, v)) for v in con.execute(
                 f'select {", ".join(chr(34) + c + chr(34) for c in pick)} from "{table}"')]
         finally:
@@ -312,6 +401,7 @@ def review_list(gpkg: Path) -> dict:
     except sqlite3.Error as exc:
         raise ReviewError(f"could not read {gpkg.name}: {exc}") from exc
     out_dir = outputs_of(gpkg)
+    dates = dates_911(out_dir)
     decisions_path = out_dir / REVIEW_FILE
     saved, problem = read_decisions(decisions_path)
     rows: list[dict] = []
@@ -361,6 +451,10 @@ def review_list(gpkg: Path) -> dict:
             "reasons": reasons,
             "at": at,
             "bbox": bbox,
+            # the footprint (or the point's buffer circle) for the review map
+            "shape": shape_lonlat(r.get("geom"), epsg),
+            # the 911 record's date (ND GIS Hub DateUpdate), for a 911 address point
+            "date911": dates.get(_text(r.get("ND_Site_NGUID")).upper(), "") if r.get("ND_Site_NGUID") else "",
             "decision": decision,
         })
     zone_rank = {"HIGH": 0, "JUDGMENT": 1, "LOW": 2}
@@ -436,8 +530,68 @@ def run_summary(out_dir: Path, gpkg: Path | None = None) -> dict:
             con.close()
     except sqlite3.Error:
         pass
+    counts.update(other_counts(out_dir))
     out["counts"] = counts
+    out["rule"] = habitable_rule_applied(out_dir)
     return out
+
+
+#: Hazard's other result layers the diff counts (outputs/Classification/<name>.gpkg).
+ROADS_GPKG, RAIL_GPKG = "Roads_Inundated.gpkg", "Rail_Inundated.gpkg"
+CROSSINGS_GPKG, SERIES_GPKG = "Bridges_Culverts_Crossings.gpkg", "Dams_In_Series.gpkg"
+
+
+def _layer_rows(path: Path, columns: tuple[str, ...]) -> list[dict] | None:
+    """The rows of a one-layer GeoPackage with the columns it has of `columns` (geometry as "geom"), or None when the
+    file is missing or unreadable."""
+    if not path.is_file():
+        return None
+    try:
+        con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+        try:
+            table, epsg, cols = cr._nd_table(con)
+            pick = [c for c in columns if c in cols]
+            if not pick:
+                return []
+            rows = [dict(zip(pick, v)) for v in con.execute(
+                f'select {", ".join(chr(34) + c + chr(34) for c in pick)} from "{table}"')]
+            for r in rows:
+                r["_epsg"] = epsg
+            return rows
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return None
+
+
+def other_counts(out_dir: Path) -> dict:
+    """Overtopped road stretches (all, ND High, ND Medium), inundated rail stretches (all, High), flooded bridges /
+    culverts / crossings and flooded dams in series, from Hazard's layers (0 when a layer is missing)."""
+    cls_dir = out_dir / "Classification"
+    roads = _layer_rows(cls_dir / ROADS_GPKG, ("ND_Class",)) or []
+    rail = _layer_rows(cls_dir / RAIL_GPKG, ("ND_Class",)) or []
+    cross = _layer_rows(cls_dir / CROSSINGS_GPKG, ("Flooded",)) or []
+    dams = _layer_rows(cls_dir / SERIES_GPKG, ("Flooded",)) or []
+    cls = lambda r: _text(r.get("ND_Class")).lower()  # noqa: E731
+    return {"roads": len(roads), "roadsHigh": sum(cls(r) == "high" for r in roads),
+            "roadsMedium": sum(cls(r) == "medium" for r in roads),
+            "rail": len(rail), "railHigh": sum(cls(r) == "high" for r in rail),
+            "crossings": sum(_text(r.get("Flooded")).lower() == "yes" for r in cross),
+            "damsInSeries": sum(_text(r.get("Flooded")).lower() == "yes" for r in dams)}
+
+
+def habitable_rule_applied(out_dir: Path) -> str | None:
+    """"legacy" or "reviewed": the habitability rule the last classify applied (its summary's "rule applied:" line under
+    HABITABILITY (911 / REVIEWED RULE)), else None."""
+    import re
+
+    path = out_dir / "Hazard_Classification_Summary.txt"
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+    except OSError:
+        return None
+    m = re.search(r"rule applied:\s*(legacy|reviewed)", text)
+    return m.group(1) if m else None
 
 
 def clean_decisions(items) -> list[dict]:
@@ -485,6 +639,7 @@ SCRIPT = r'''
 import json
 import math
 import os
+import time
 
 from qgis.core import (QgsProcessingAlgorithm, QgsProcessingParameterFile, QgsProcessingParameterString,
                        QgsProcessingOutputString, QgsProcessingException, QgsVectorLayer, QgsCoordinateReferenceSystem,
@@ -571,6 +726,7 @@ class DeskStructureReview(QgsProcessingAlgorithm):
                                      note=d.get("note") or "", reviewer=who)
             if row is not None:
                 row["Saved_By"] = "DamIT Desk"   # structure_review.SAVED_BY: blank on rows saved in QGIS
+                row["Saved_At"] = time.strftime("%Y-%m-%d %H:%M")   # structure_review.SAVED_AT
                 written += 1
             else:
                 skipped.append(str(d["id"]))
@@ -597,7 +753,7 @@ def write_decisions(gpkg: Path, decisions: list[dict], reviewer: str, log,
         script.write_text(SCRIPT, encoding="utf-8")
         data = Path(tmp) / "decisions.json"
         data.write_text(json.dumps(decisions), encoding="utf-8")
-        cmd = [exe, "run", str(script), "--", f"GPKG={gpkg}", f"DECISIONS={data}", f"REVIEWER={reviewer}"]
+        cmd = [exe, "run", qr.script_arg(script), "--", f"GPKG={gpkg}", f"DECISIONS={data}", f"REVIEWER={reviewer}"]
         log(f"Saving {len(decisions)} decision(s) with DamSafety Hazard's review code into "
             f"{outputs_of(gpkg) / REVIEW_FILE}.")
         code, text = qr._run_logged(cmd, log, timeout=600, cancel=cancel, env=qr.classify_env())
@@ -616,32 +772,61 @@ def write_decisions(gpkg: Path, decisions: list[dict], reviewer: str, log,
 
 def run_review(dam: dict, analysis: dict, work, log, files=None, cancel: threading.Event | None = None,
                review: dict | None = None, receptors=None) -> dict:
-    """Save and re-run: the figures before, the decisions written through Hazard, Classify again, the figures after."""
-    from damit_desktop import qgis_run as qr
+    """Save and re-run: the figures before, the structure decisions written through Hazard, the judgment decisions
+    (judgment_review: rail and bridges into Hazard's Facility_Review_Decisions.csv, dams in series into the desk's
+    store), Classify again (with habitable_rule = reviewed when asked), the figures after.
 
+    review: {"gpkg", "reviewer", "decisions": [...structure decisions], "judgment": [...], "habitableRule":
+    "reviewed" | "legacy" | ""}. Any one of the three is enough: with no decision and a rule, it only re-classifies."""
+    from damit_desktop import judgment_review as jr
+    from damit_desktop import qgis_run as qr
     from damit_desktop import structure_review_us as us
 
     review = review if isinstance(review, dict) else {}
+    rule = _text(review.get("habitableRule")).lower()
+    rule = rule if rule in ("reviewed", "legacy") else ""
     try:
         gpkg = structures_gpkg(str(review.get("gpkg") or ""))
-        decisions = (us.clean_decisions if is_us(gpkg) else clean_decisions)(review.get("decisions"))
+        raw = review.get("decisions")
+        decisions = (us.clean_decisions if is_us(gpkg) else clean_decisions)(raw) if raw else []
+        judgment = [] if is_us(gpkg) else jr.clean_judgment(review.get("judgment"))
     except BrowserIOError as exc:
         log(f"Structure review: {exc}. Nothing was saved.")
         return {"ok": False, "stopped": True}
+    if is_us(gpkg):
+        rule = ""  # DamIT Hazard has no habitability-rule option
+    if not decisions and not judgment and not rule:
+        log("Structure review: no decisions to save. Nothing was saved.")
+        return {"ok": False, "stopped": True}
     reviewer = " ".join(_text(review.get("reviewer")).split())[:80]
-    if not reviewer:
+    if not reviewer and (decisions or judgment):
         log("Structure review: type the reviewer's name. Nothing was saved.")
         return {"ok": False, "stopped": True}
     out_dir = outputs_of(gpkg)
     summary = (lambda: us.run_summary(gpkg)) if is_us(gpkg) else (lambda: run_summary(out_dir, gpkg))
     before = summary()
-    saved = (us.write_decisions if is_us(gpkg) else write_decisions)(gpkg, decisions, reviewer, log, cancel)
-    if not saved.get("ok"):
-        log(f"Structure review: not saved: {saved.get('error')}. Classify was not run again.")
-        return {"ok": False, "stopped": True, "cancelled": bool(saved.get("cancelled"))}
-    log(f"Saved: {saved['written']} decision(s)" + (f", {saved['cleared']} removed" if saved["cleared"] else "")
-        + (f"; not found at their place (not saved): structure(s) {', '.join(saved['skipped'])}" if saved["skipped"]
-           else "") + f". File: {saved['file']}")
+    saved = {"ok": True, "written": 0, "cleared": 0, "skipped": [], "file": str(out_dir / REVIEW_FILE)}
+    if decisions:
+        saved = (us.write_decisions if is_us(gpkg) else write_decisions)(gpkg, decisions, reviewer, log, cancel)
+        if not saved.get("ok"):
+            log(f"Structure review: not saved: {saved.get('error')}. Classify was not run again.")
+            return {"ok": False, "stopped": True, "cancelled": bool(saved.get("cancelled"))}
+        log(f"Saved: {saved['written']} decision(s)" + (f", {saved['cleared']} removed" if saved["cleared"] else "")
+            + (f"; not found at their place (not saved): structure(s) {', '.join(saved['skipped'])}"
+               if saved["skipped"] else "") + f". File: {saved['file']}")
+    judged = {"facility": 0, "desk": 0, "skipped": [], "facilityFile": "", "deskFile": ""}
+    if judgment:
+        judged = jr.write_judgment(gpkg, judgment, reviewer, log, qr.handoff_ids(dam)["nid_id"])
+        if not judged.get("ok"):
+            log(f"Judgment items: not saved: {judged.get('error')}. Classify was not run again.")
+            return {"ok": False, "stopped": True}
+        if judged["skipped"]:
+            log(f"Judgment items not in the latest classify result (not saved): {', '.join(judged['skipped'])}")
+    if rule:
+        dam = {**dam, "habitableRule": rule}
+        log("Habitability rule for this run: " + ("habitable_rule = reviewed (only ND 911 address points and "
+                                                   "structures an engineer reviewed habitable count)" if rule ==
+                                                   "reviewed" else "the existing rule (legacy)") + ".")
     log("Running Classify again so the decisions apply…")
     started = time.time()
     res = qr.run_classify(dam, analysis, work, log, files, cancel=cancel, receptors=receptors)
@@ -649,8 +834,11 @@ def run_review(dam: dict, analysis: dict, work, log, files=None, cancel: threadi
     fresh = gpkg.is_file() and gpkg.stat().st_mtime >= started - 1
     res = dict(res)
     res["review"] = {"before": before, "after": after, "written": saved["written"], "cleared": saved["cleared"],
-                     "skipped": saved["skipped"], "file": saved["file"], "reclassified": bool(res.get("ok")) and fresh,
-                     "at": time.strftime("%Y-%m-%d %H:%M")}
+                     "skipped": saved["skipped"] + judged.get("skipped", []), "file": saved["file"],
+                     "judgmentWritten": judged.get("facility", 0) + judged.get("desk", 0),
+                     "facilityFile": judged.get("facilityFile", ""), "deskFile": judged.get("deskFile", ""),
+                     "rule": rule or None,
+                     "reclassified": bool(res.get("ok")) and fresh, "at": time.strftime("%Y-%m-%d %H:%M")}
     if not res.get("ok"):
         log("The decisions are saved; Classify did not finish, so the class shown is the earlier one. Run Classify again.")
     return res

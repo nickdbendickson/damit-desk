@@ -23,8 +23,8 @@ test("the Work folder hint names the folder the server says a blank field means"
   assert.equal(workFolderHint("/workspace/damit_desk_20261121/work"), "blank = /workspace/damit_desk_20261121/work");
   assert.equal(workFolderHint("  C:\\Users\\nick\\DamITDams "), "blank = C:\\Users\\nick\\DamITDams");
   // no server (or not answered yet): the rule, never a claim that it is ~/DamITDams
-  assert.equal(workFolderHint(undefined), "blank = DAMIT_WORK, else DamITDams in your home folder");
-  assert.equal(workFolderHint(""), "blank = DAMIT_WORK, else DamITDams in your home folder");
+  assert.equal(workFolderHint(undefined), "blank = the desk's work folder (DamITDams in your home folder unless set otherwise)");
+  assert.equal(workFolderHint(""), "blank = the desk's work folder (DamITDams in your home folder unless set otherwise)");
 });
 
 test("server notices are plain strings, trimmed and capped", () => {

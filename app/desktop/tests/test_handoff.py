@@ -35,6 +35,8 @@ from damit_desktop.qgis_run import (  # noqa: E402
     run_screening,
 )
 from fakeproc import pin_home, write_exe  # noqa: E402
+# The flood model's engine gate (engines.py) finds a fake LISFLOOD-FP and ANUGA, never this computer's own.
+from fakeproc import setup_fake_engines as setUpModule, teardown_fake_engines as tearDownModule  # noqa: E402,F401
 
 DAM = {
     "nid": "ND00199",
@@ -255,7 +257,8 @@ class FolderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             folder, notes = write_dam_folder(Path(d), DAM, ANALYSIS)
             record = json.loads((folder / "dam.json").read_text(encoding="utf-8"))
-            self.assertEqual(record["format"], "damit/dam_record")
+            # DamIT Runner 0.14.0 (compat/dam_record.py) loads only nd_dam_suite/dam_record, so the US profile writes it too.
+            self.assertEqual(record["format"], "nd_dam_suite/dam_record")
             self.assertEqual(record["format_version"], 1)
             self.assertEqual(record["fields"]["height_ft"], 27.5)
             self.assertEqual(record["fields"]["lon"], -100.05)
@@ -291,9 +294,13 @@ class FolderTests(unittest.TestCase):
             record["sources"]["height_ft"] = {"tool": "ndbreach", "version": "1", "when": "2020-01-01T00:00:00", "note": ""}
             record["proposed_embankment"] = {"phrase": "proposed — embankment inserted from the drawn line", "line_xy": [[1, 2], [3, 4]], "crest_m": 10}
             (folder / "dam.json").write_text(json.dumps(record), encoding="utf-8")
-            write_dam_folder(Path(d), DAM, ANALYSIS)
+            _, notes3 = write_dam_folder(Path(d), DAM, ANALYSIS)
             again = json.loads((folder / "dam.json").read_text(encoding="utf-8"))
-            self.assertEqual(again["fields"]["height_ft"], 99)
+            # Code audit 2026-12-01: the height is the desk's (it owns it); the plugin's 99 is kept in conflicts.
+            self.assertEqual(again["fields"]["height_ft"], 27.5)
+            self.assertEqual(again["conflicts"][-1]["old"], 99)
+            self.assertEqual(again["conflicts"][-1]["old_source"]["tool"], "ndbreach")
+            self.assertTrue(any(n.startswith("height_ft 99 → 27.5 (desk") for n in notes3), notes3)
             self.assertEqual(again["proposed_embankment"]["line_xy"], [[1, 2], [3, 4]])
 
     def test_lonlat_to_5070_matches_proj(self):
@@ -544,7 +551,8 @@ class GateTests(unittest.TestCase):
         self.assertEqual(config["dam"]["point"], [500000, 5200000])
         self.assertEqual(config["breach"]["method"], "piping")
         self.assertEqual(config["model"]["tier"], "lisflood")
-        self.assertNotIn("lisflood_exe", config["model"])
+        # Field test 2026-12-01: the LISFLOOD-FP the engine gate checked goes along (the fake one here).
+        self.assertEqual(config["model"].get("lisflood_exe"), os.environ["NDBREACH_LISFLOOD"])
 
     def test_folder_writes_exports_and_does_not_start_qgis(self):
         result = run_folder(DAM, ANALYSIS, str(self.root / "work"), self.log(), {"nd00199.par": "par text", "../no.par": "no"})
@@ -607,8 +615,20 @@ class GateTests(unittest.TestCase):
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(b"x")
 
+        # test_dem_download imports without GDAL (it sets gdal = None), so check GDAL itself: CI's plain Python has none.
+        try:
+            from osgeo import gdal  # noqa: F401
+            from test_dem_download import tile_tiff
+        except ImportError:  # pragma: no cover - no GDAL in this Python
+            self.skipTest("GDAL is not available")
+
+        def fetch_bytes(url):
+            # The DEM comes through the tiled 3DEP fetch (dem_fetch; run setup 2026-12-01), never the network here.
+            saved.append(url)
+            return tile_tiff(url)
+
         work = self.root / "dl"
-        result = download_aoi(work, DAM, self.log(), fetch=fetch)
+        result = download_aoi(work, DAM, self.log(), fetch=fetch, fetch_bytes=fetch_bytes)
         self.assertTrue(result["ok"])
         self.assertTrue((work / "dem.tif").is_file())
         self.assertTrue((work / "aoi" / "streams.geojson").is_file())

@@ -257,7 +257,7 @@ export function ValleyMap({ flood }: { flood: Analysis["flood"] }) {
             {L.frameKm < L.reachKm - 1e-6
               ? ` · zoomed to the flood (reach ${L.reachKm.toFixed(1)} km)`
               : ""}
-            {flood.reachSource === "aoi" ? " · drawn area limit" : ""}
+            {flood.reachSource === "aoi" ? " · downstream area limit" : ""}
           </text>
         </svg>
       </div>

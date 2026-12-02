@@ -15,7 +15,7 @@
  * the channel (REACH_STEP_MIN_M..REACH_STEP_MAX_M) along the channel's own end direction, keeping the cells on the
  * same lattice so the ground already traced is sampled exactly as before. A dam whose flood is contained on the first
  * box is never extended: its layer is the single build it always got, cell for cell. When the loop stops with water
- * still at the edge (the round cap, a terrain that would coarsen, a drawn area that clips it) the layer is flagged
+ * still at the edge (the round cap, a terrain that would coarsen, a downstream area that clips it) the layer is flagged
  * incomplete downstream with the ac-ft stranded, so the reader knows the flood runs further than the layer shows.
  */
 import type { Part } from "./aoi.ts";
@@ -131,7 +131,7 @@ export type ReachExtension = {
 
 /**
  * Grow a terrain request to take in a strip lengthM long and 2·halfM wide from (e, n) along dir, plus the trace pad,
- * clipped to the drawn area's box the way demRequest clips. The cells stay on the request's lattice (the box grows by
+ * clipped to the downstream area's box the way demRequest clips. The cells stay on the request's lattice (the box grows by
  * whole cells on every side) while the grown box holds no more than maxPx² cells.
  *
  * Past that budget, when `keep` is given (the traced channel so far and how far either side of it the flood needs),
@@ -480,7 +480,7 @@ export function reachNote(r: ReachSummary): string {
           : r.stoppedBecause === "dem-limit"
             ? "growing it again would coarsen the terrain past the limit"
             : r.stoppedBecause === "no-growth"
-              ? "the drawn area does not let it grow"
+              ? "the downstream area does not let it grow"
               : r.stoppedBecause === "fetch-failed"
                 ? "the grown terrain could not be fetched"
                 : "the routed flood could not be rebuilt on the grown terrain";

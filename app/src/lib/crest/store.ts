@@ -4,21 +4,30 @@ import { deleteOutline, loadOutlines, outlineSync, withoutOutline } from "./outl
 import { emptyDam, SAMPLE_DAMS } from "./samples.ts";
 import { applyDefaults } from "./settings.ts";
 import { sharedNow } from "./settings-store.ts";
+import type { GuidedKey } from "./guided.ts";
 import type { DamRecord, StepId } from "./types.ts";
 
 type DeskState = {
   dams: DamRecord[];
   activeId: string;
   step: StepId;
+  /** The step each dam was last on (field test 2026-12-01: selecting a dam always jumped back to Guided setup). */
+  stepByDam: Record<string, StepId>;
+  /** The Guided setup card each dam was last on. */
+  guidedByDam: Record<string, GuidedKey>;
   setStep: (step: StepId) => void;
+  setGuided: (key: GuidedKey) => void;
   select: (id: string) => void;
   update: (patch: Partial<DamRecord>) => void;
+  /** Patch one dam by id, whichever dam is open (a job's results go to the dam it started for). No-op for an unknown id. */
+  updateDam: (id: string, patch: Partial<DamRecord>) => void;
   add: () => void;
   /** Add a ready-made record (e.g. "New record from NID") and select it. */
   addDam: (dam: DamRecord) => void;
   /** Set the desk to these dams (a desk file opened and merged, desk-file.ts) and select one. */
   setDams: (dams: DamRecord[], activeId: string) => void;
-  restore: () => void;
+  /** Add the samples that are not on the desk (never removes or replaces a dam); returns how many were added. */
+  restore: () => number;
 };
 
 /**
@@ -132,8 +141,17 @@ export const deskStorage: StateStorage = {
 };
 
 /** What localStorage keeps: the records without their inundation layers (those go to IndexedDB, outline-store.ts). */
-export function persistedDesk(s: Pick<DeskState, "dams" | "activeId" | "step">) {
-  return { dams: s.dams.map(withoutOutline), activeId: s.activeId, step: s.step };
+export function persistedDesk(s: Pick<DeskState, "dams" | "activeId" | "step"> & Partial<Pick<DeskState, "stepByDam" | "guidedByDam">>) {
+  return { dams: s.dams.map(withoutOutline), activeId: s.activeId, step: s.step, stepByDam: s.stepByDam ?? {}, guidedByDam: s.guidedByDam ?? {} };
+}
+
+/**
+ * "Restore samples" (field test 2026-12-01: it replaced every dam on the desk with the samples, no confirm): the samples
+ * whose record is not on the desk, added after the user's dams. Nothing is removed or replaced; an edited sample stays.
+ */
+export function restoreSamples(dams: readonly DamRecord[]): DamRecord[] {
+  const have = new Set(dams.map((d) => d.id));
+  return SAMPLE_DAMS.filter((d) => !have.has(d.id)).map((d) => structuredClone(d));
 }
 
 export const useDesk = create<DeskState>()(
@@ -142,13 +160,28 @@ export const useDesk = create<DeskState>()(
       dams: SAMPLE_DAMS,
       activeId: SAMPLE_DAMS[0].id,
       step: "setup",
-      setStep: (step) => set({ step }),
-      select: (id) => set({ activeId: id, step: "setup" }),
+      stepByDam: {},
+      guidedByDam: {},
+      setStep: (step) => {
+        const { activeId, stepByDam } = get();
+        set({ step, stepByDam: { ...stepByDam, [activeId]: step } });
+      },
+      setGuided: (key) => {
+        const { activeId, guidedByDam } = get();
+        set({ guidedByDam: { ...guidedByDam, [activeId]: key } });
+      },
+      // The dam opens on the step it was last on (a dam never opened yet starts on Guided setup).
+      select: (id) => set({ activeId: id, step: get().stepByDam?.[id] ?? "setup" }),
       update: (patch) => {
         const { dams, activeId } = get();
         set({
           dams: dams.map((d) => (d.id === activeId ? applyPatch(d, patch) : d)),
         });
+      },
+      updateDam: (id, patch) => {
+        const { dams } = get();
+        if (!dams.some((d) => d.id === id)) return;
+        set({ dams: dams.map((d) => (d.id === id ? applyPatch(d, patch) : d)) });
       },
       add: () => {
         // A new record starts from the shared defaults (Settings): starting pool, failure mode, equation, Manning's n.
@@ -161,7 +194,14 @@ export const useDesk = create<DeskState>()(
         if (!dams.length) return;
         set({ dams, activeId: dams.some((d) => d.id === activeId) ? activeId : dams[0].id, step: "setup" });
       },
-      restore: () => set({ dams: SAMPLE_DAMS, activeId: SAMPLE_DAMS[0].id, step: "setup" }),
+      restore: () => {
+        const { dams, stepByDam } = get();
+        const added = restoreSamples(dams);
+        if (!added.length) return 0;
+        const activeId = added[0].id;
+        set({ dams: [...dams, ...added], activeId, step: stepByDam?.[activeId] ?? "setup" });
+        return added.length;
+      },
     }),
     // v2 (2026-10-29): the ND00199 sample changed (912 ft / H 28 -> 1072.24 NAVD88 / H 27.50; round 2 moved it to 1071.09, migrated below) and the
     // screen levels changed. A new key makes returning browsers start from the current samples
@@ -173,10 +213,12 @@ export const useDesk = create<DeskState>()(
     // 2026-11-05: the records only (persistedDesk); each dam's inundation layer is kept in IndexedDB (hydrateDesk).
     // version 3 (2026-11-09, NID only): a record with the old made-up "NEW" id gets an empty NID ID ("NEW" is not an
     // NID ID). The fictional samples stay.
+    // version 5 (field test 2026-12-01): the bundled samples carry isSample (the "Sample" badge) and the desk keeps
+    // each dam's step (stepByDam, guidedByDam).
     {
       name: "crest-desk-v2",
       skipHydration: true,
-      version: 4,
+      version: 5,
       migrate: migrateDesk,
       storage: createJSONStorage(() => deskStorage),
       partialize: (s) => persistedDesk(s) as unknown as DeskState,
@@ -222,6 +264,9 @@ export function applyPatch(d: DamRecord, patch: Partial<DamRecord>): DamRecord {
   // The crest and the streambed are both elevations the note's conversion was applied to, so retyping either clears it.
   const retyped = (["crestFt", "streambedFt"] as const).some((f) => f in patch && patch[f] !== d[f]);
   if (retyped && !("datumNote" in patch)) delete next.datumNote;
+  // "I checked: keep my value" was for the crest and DEM crest it was ticked on.
+  const moved = (["crestFt", "demCrestFt"] as const).some((f) => f in patch && !Object.is(patch[f], d[f]));
+  if (moved && !("demCheckedKeep" in patch)) delete next.demCheckedKeep;
   return next;
 }
 
@@ -268,6 +313,13 @@ export function migrateDesk(persisted: unknown, version: number): DeskState {
       return out;
     });
   }
+  if (version < 5 && Array.isArray(state.dams)) {
+    // The records with a bundled sample's own id are those samples (a user record never takes one of these ids).
+    const ids = new Set(SAMPLE_DAMS.map((d) => d.id));
+    state.dams = state.dams.map((d) => (ids.has(d.id) && d.isSample !== true ? { ...d, isSample: true } : d));
+  }
+  state.stepByDam ??= {};
+  state.guidedByDam ??= {};
   return state;
 }
 

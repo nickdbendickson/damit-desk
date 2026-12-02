@@ -130,6 +130,8 @@ const READ: { [K in keyof Required<DamRecord>]: (v: unknown) => unknown } = {
   datumNote: longText,
   classOfRecord: longText,
   sampleNote: longText,
+  isSample: bool,
+  demCheckedKeep: bool,
   // Structured parts are kept as they are when they are objects (the engine and the views guard their insides).
   lisflood: obj,
   surfaceAreaAc: num,
@@ -142,6 +144,7 @@ const READ: { [K in keyof Required<DamRecord>]: (v: unknown) => unknown } = {
   nd911: obj,
   outline: obj,
   judgmentAsProbable: bool,
+  habitableRule: oneOf(["legacy", "reviewed"] as const),
   receptorSource: oneOf(["nd911", "nsi"] as const),
   nd911AutoAdded: bool,
   nidId: longText,
@@ -344,7 +347,7 @@ export function openDeskFile(textIn: string): OpenedFile {
       "The record stored in this dam.json could not be read, so its inputs were used instead.",
     );
   }
-  // The dam folder's dam.json (damit/dam_record, desktop hand-off) keeps its values under "fields".
+  // The dam folder's dam.json (nd_dam_suite/dam_record, or the older damit/dam_record) keeps its values under "fields".
   const d = recordFromDamJson(isObj(j.fields) ? { ...j, ...j.fields } : j, notes);
   if (d)
     return {

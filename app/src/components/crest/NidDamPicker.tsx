@@ -11,7 +11,6 @@ import {
   confirmText,
   countyOptions,
   damOptionLabel,
-  demElevationsPatch,
   duplicateNidRecords,
   duplicateNidText,
   elevationNote,
@@ -320,8 +319,6 @@ export function NidRecordPanel({ dam }: { dam: DamRecord }) {
   // The record's own state (from its NID ID), not necessarily the one the picker shows.
   const { data } = useNidData(Boolean(dam.nidId), dam.nidId?.slice(0, 2).toUpperCase());
   const update = useDesk((s) => s.update);
-  const [demCrest, setDemCrest] = useState("");
-  const [demBed, setDemBed] = useState("");
   if (!dam.nidId) return null;
   const nd = data?.byNid.get(dam.nidId);
   const elevMissing = !Number.isFinite(dam.crestFt) || !Number.isFinite(dam.streambedFt) || !dam.statedDatum;
@@ -330,10 +327,6 @@ export function NidRecordPanel({ dam }: { dam: DamRecord }) {
   const storage = nd ? storageFor(nd) : null;
   const r = dam.nidRef;
   const fmt = (v: number | null | undefined, u = "") => (v == null ? "—" : `${v.toLocaleString("en-US")}${u}`);
-  const demOk = demCrest !== "" && demBed !== "" && Number.isFinite(Number(demCrest)) && Number.isFinite(Number(demBed));
-  // Typed values only reach the record on the button; say so while they differ from what the record holds.
-  const demPending =
-    (demCrest !== "" && Number(demCrest) !== dam.crestFt) || (demBed !== "" && Number(demBed) !== dam.streambedFt);
 
   return (
     <div className="space-y-3">
@@ -344,45 +337,9 @@ export function NidRecordPanel({ dam }: { dam: DamRecord }) {
             Enter the crest (top of dam) and breach bottom and choose their datum before going on. Next stays off until
             they are in; the engine shows Review (elevations missing) and runs no flood.
           </p>
-          <div className="mt-2 grid gap-2 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
-            <label className="block">
-              <span className="text-muted">Crest typed from a DEM (ft NAVD88)</span>
-              <input
-                type="number"
-                step={0.01}
-                value={demCrest}
-                onChange={(e) => setDemCrest(e.target.value)}
-                className="mt-1 h-10 w-full rounded-sm border border-line bg-paper px-2 tabular-nums"
-              />
-            </label>
-            <label className="block">
-              <span className="text-muted">Breach bottom typed from a DEM (ft NAVD88)</span>
-              <input
-                type="number"
-                step={0.01}
-                value={demBed}
-                onChange={(e) => setDemBed(e.target.value)}
-                className="mt-1 h-10 w-full rounded-sm border border-line bg-paper px-2 tabular-nums"
-              />
-            </label>
-            <button
-              type="button"
-              disabled={!demOk}
-              onClick={() => update(demElevationsPatch(dam, Number(demCrest), Number(demBed)))}
-              className="h-10 rounded-sm border border-line bg-card px-3 disabled:opacity-50"
-            >
-              Use typed DEM values
-            </button>
-          </div>
-          {demPending ? (
-            <p className="mt-1 text-xs text-amber" data-testid="dem-typed-pending">
-              Not applied yet. Click Use typed DEM values to put these in the record; until then the record keeps its current
-              crest and breach bottom.
-            </p>
-          ) : null}
           <p className="mt-1 text-xs text-muted">
-            Values you read off a DEM and type here; DamIT Desk does not sample the DEM, and the DEM crest check is left as is.
-            Or type them in the Crest, Streambed and datum fields below.
+            Type them in the Crest, Streambed and Stated datum fields below. The DEM crest field reads the ground at the
+            dam&rsquo;s location from the terrain (3DEP, or your local DEM) and says which datum the crest matches.
           </p>
         </div>
       ) : null}

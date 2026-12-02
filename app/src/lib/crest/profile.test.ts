@@ -37,6 +37,8 @@ describe("the North Dakota profile's DWR values stay in the ND picker", () => {
       .filter((f: string) => /loadBundle<[^>]*>\("nd_structures"\)/.test(readFileSync(new URL(f, here), "utf8")));
     assert.deepEqual(structureUsers, ["nd-structures.ts"]);
     const desk = readFileSync(new URL("../../components/crest/desk.tsx", import.meta.url), "utf8");
-    assert.match(desk, /profile === "nd" \? \(\s*<>\s*<NdDamPicker dam=\{dam\} \/>\s*<StructurePicker \/>\s*<\/>\s*\) : \(\s*<NidDamPicker dam=\{dam\} \/>/);
+    // One dam search per profile (field test 2026-12-01): the ND search also lists the DWR structures.
+    assert.match(desk, /profile === "nd" \? <NdDamPicker dam=\{dam\} \/> : <NidDamPicker dam=\{dam\} \/>/);
+    assert.doesNotMatch(desk, /<StructurePicker/);
   });
 });

@@ -1,0 +1,188 @@
+// Errors that say what to do (job-errors.ts; field test 2026-12-01) and the run panel's jobs across dam switches and
+// reloads (run-jobs.ts): the log → cause / fix mapping, the job list, reattach, and per-dam raster paths.
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import { explainFailure, firstErrorLine } from "./job-errors.ts";
+import { damFolderName, insideDamFolder, parseJobs, reattachJob, staleRasterPaths } from "./run-jobs.ts";
+import { DEFAULT_RUN_FIELDS } from "./run-setup.ts";
+
+describe("explainFailure", () => {
+  const cases: [string, string, string | RegExp][] = [
+    ["ERROR: LISFLOOD-FP not found (set NDBREACH_LISFLOOD)", "install_lisflood", /LISFLOOD-FP is not installed/],
+    ["ERROR: ANUGA not found: no python with anuga", "install_anuga", /ANUGA is not installed/],
+    ["Read from the DEM: the DEM elevation units are not tagged", "units", /elevation units/],
+    ["ERROR: Give the dam point (DAM_POINT) or a dam line", "pick_on_map", /pick it on the map/],
+    ["3DEP request failed: HTTP Error 502: Bad Gateway", "retry_dem", "USGS 3DEP is not answering (502); Retry, or Download DEM… / choose a local DEM."],
+    ["urlopen error: 3DEP tile 4 timed out", "retry_dem", /USGS 3DEP is not answering/],
+    ["Step 3 (Stage-storage) cannot run: Stage-storage curve folder (from tool 3) is empty", "terrain", "No terrain at the dam (step 2/3 failed): check the DEM (Terrain row)."],
+    ["ValueError: water mask does not overlap valid DEM cells", "terrain", /No terrain at the dam/],
+    ["ERROR: DWR-2801 is not an NID ID", "pick_nid", /pick the dam from the NID/],
+    ["URLError: <urlopen error [Errno 8] nodename nor servname provided, or not known>", "internet", "No internet connection to the data service."],
+    ["socket.gaierror: [Errno 11001] getaddrinfo failed", "internet", /No internet/],
+  ];
+  for (const [log, fixId, cause] of cases) {
+    it(`${fixId}: ${log.slice(0, 40)}`, () => {
+      const f = explainFailure(`Starting…\n${log}\nThe job stopped.`);
+      assert.ok(f);
+      assert.equal(f.fixId, fixId);
+      if (typeof cause === "string") assert.equal(f.cause, cause);
+      else assert.match(f.cause, cause);
+    });
+  }
+
+  it("terrain failures offer a re-run from step 2", () => {
+    assert.equal(explainFailure("water mask does not overlap valid DEM cells")?.rerunStep, "2");
+  });
+
+  it("a chain that stopped at step 7 shows sim_status / sim_notes and re-runs from 7", () => {
+    const log = [
+      ">>> Step 7 - 2D screening simulation",
+      "    sim_status: FAILED",
+      "    sim_notes: solver diverged at t=1.2 h",
+      "QgsProcessingException: the chain did not finish: Ran step(s) 2, 3, 4, 5, 6, but step 7 failed for 1 dam. See sim_status / sim_notes in step 7's layer.",
+    ].join("\n");
+    const f = explainFailure(log)!;
+    assert.equal(f.rerunStep, "7");
+    assert.match(f.detail, /sim_status: FAILED · sim_notes: solver diverged/);
+    assert.match(f.firstError, /chain did not finish/);
+  });
+
+  it("another step that did not finish re-runs from that step", () => {
+    const f = explainFailure("Step 4 (Breach points and flow direction) did not finish: no outlet")!;
+    assert.equal(f.rerunStep, "4");
+    assert.equal(f.cause, "Screening step 4 did not finish.");
+  });
+
+  it("an unknown error still shows its first ERROR line; FAIL_ON_ERROR is not one", () => {
+    const f = explainFailure("qgis_process run x --FAIL_ON_ERROR=true\nsomething\nERROR: the frobnicator broke\nERROR: second")!;
+    assert.equal(f.cause, "");
+    assert.equal(f.fixId, "none");
+    assert.equal(f.firstError, "ERROR: the frobnicator broke");
+    assert.equal(explainFailure("all fine\n--FAIL_ON_ERROR=true"), null);
+    assert.equal(firstErrorLine("x\n  Traceback (most recent call last):\n"), "Traceback (most recent call last):");
+  });
+
+  it("a slow qgis_process help is not a 3DEP outage", () => {
+    assert.notEqual(explainFailure("qgis_process help timed out after 600 s")?.fixId, "retry_dem");
+  });
+
+  it("a screening preflight that stops on Boann or on missing data layers says so (e2e 2026-12-01)", () => {
+    const preflight = [
+      "OK   Work folder: C:\\ds\\work\\e2e\\work",
+      "FAIL Flood engine: Boann (GPU engine): no Metal GPU (not macOS), no CPU build shipped for this computer and no C++ compiler",
+      "FAIL ND DWR dams: no layer chosen (and none in the suite folder or the offline pack)",
+      "FAIL Water bodies: NHD waterbodies are not in the suite folder or the offline pack",
+      "WARN Roads: no layer chosen (and none in the suite folder or the offline pack)",
+      "Preflight did not pass. nddam:runchain was not started.",
+    ].join("\n");
+    assert.match(explainFailure(preflight)!.cause, /^Boann cannot run on this computer/);
+    const data = explainFailure(preflight.replace(/^FAIL Flood engine.*\n/m, ""))!;
+    assert.equal(data.cause.split(":")[0], "The screening's data layers are not on this computer (ND DWR dams, Water bodies)");
+    assert.match(data.cause, /offline pack/);
+  });
+});
+
+describe("run jobs", () => {
+  const raw = {
+    jobs: [
+      { id: "a", kind: "model", damId: "d1", damName: "Swan", startedAt: 100, state: "running", step: "Step 7" },
+      { id: "b", kind: "install_anuga", damId: "", damName: "", startedAt: 200, state: "running", step: "" },
+      { id: "c", kind: "screen", damId: "d2", damName: "B", startedAt: 300, state: "failed", step: "" },
+      { id: "d", kind: "bogus", state: "running" },
+      "junk",
+    ],
+  };
+
+  it("parses the job list and drops unknown kinds", () => {
+    const jobs = parseJobs(raw);
+    assert.deepEqual(jobs.map((j) => j.id), ["a", "b", "c"]);
+    assert.equal(jobs[0].damId, "d1");
+    assert.deepEqual(parseJobs(null), []);
+  });
+
+  it("reattaches to the running dam job before a running engine install", () => {
+    assert.equal(reattachJob(parseJobs(raw))?.id, "a");
+    assert.equal(reattachJob(parseJobs({ jobs: [raw.jobs[1]] }))?.id, "b");
+    assert.equal(reattachJob(parseJobs({ jobs: [raw.jobs[2]] })), null);
+    assert.equal(reattachJob(parseJobs({ jobs: [{ id: "x", kind: "download_dem", state: "running" }] })), null);
+  });
+});
+
+describe("per-dam raster paths", () => {
+  it("keeps paths inside the dam's own folder and clears the rest", () => {
+    const fields = {
+      ...DEFAULT_RUN_FIELDS,
+      depth: "C:\\Users\\n\\DamITDams\\dams\\ND00199\\Depth (Max).tif",
+      velocity: "/home/n/DamITDams/dams/ND00200/Velocity (Max).tif",
+      wse: "D:/models/wse.tif",
+      arrival: "",
+    };
+    assert.deepEqual(staleRasterPaths(fields, ["ND00199", "dam-17"]), { velocity: "", wse: "" });
+    assert.deepEqual(staleRasterPaths(fields, ["ND00200"]), { depth: "", wse: "" });
+  });
+
+  it("names the folder as the server does and matches case-insensitively", () => {
+    assert.equal(damFolderName("DWR-2801/x"), "DWR-2801_x");
+    assert.ok(insideDamFolder("c:/w/DAMS/dwr-2801_x/run/a.tif", ["DWR-2801/x"]));
+    assert.ok(!insideDamFolder("c:/w/dams/ND00199", ["ND00199"]));
+  });
+});
+
+describe("run-panel fields are kept per dam", () => {
+  it("a path typed for one dam is not in another dam's fields", async () => {
+    const { runFields, setRunFields } = await import("./run-store.ts");
+    setRunFields("dam-a", { depth: "C:/w/dams/dam-a/Depth (Max).tif", wse: "D:/elsewhere/wse.tif" });
+    assert.equal(runFields("dam-b").depth, "");
+    assert.equal(runFields("dam-b").wse, "");
+    assert.equal(runFields("dam-a").wse, "D:/elsewhere/wse.tif");
+    // switching to dam-a clears only what is outside its own folder
+    assert.deepEqual(staleRasterPaths(runFields("dam-a"), ["dam-a"]), { wse: "" });
+  });
+});
+
+describe("failureFixes", () => {
+  it("gives each cause its button", async () => {
+    const { failureFixes } = await import("./run-setup.ts");
+    assert.deepEqual(failureFixes("install_lisflood").map((f) => f.action), [{ kind: "engine", job: "install_lisflood" }]);
+    assert.deepEqual(failureFixes("retry_dem").map((f) => f.label), ["Retry", "Download DEM…", "Choose a local DEM"]);
+    assert.equal(failureFixes("pick_nid")[0].action.kind, "focus");
+    assert.equal(failureFixes("units")[0].action.kind, "focus");
+    assert.deepEqual(failureFixes("none"), []);
+  });
+});
+
+describe("raster paths from another dam: Keep / Clear", () => {
+  it("names where a path comes from and asks only for the flagged paths still in their field", async () => {
+    const { foreignRasters, flagOf, unansweredRasters, clearPatch, rastersRow, rasterOrigin, foreignText } = await import("./run-jobs.ts");
+    const fields = {
+      ...DEFAULT_RUN_FIELDS,
+      depth: "C:\\w\\dams\\ND00200\\Depth (Max).tif",
+      velocity: "C:\\w\\dams\\ND00199\\Velocity (Max).tif",
+      wse: "D:/models/run7/wse.tif",
+    };
+    const found = foreignRasters(fields, ["ND00199"]);
+    assert.deepEqual(found.map((f) => [f.key, f.folder]), [["depth", "ND00200"], ["wse", "D:/models/run7"]]);
+    assert.equal(rasterOrigin("wse.tif"), "wse.tif");
+    assert.equal(foreignText(found[0]), "Depth raster is from another dam (ND00200)");
+    const flagged = flagOf(found);
+    assert.deepEqual(unansweredRasters(fields, flagged).map((f) => f.key), ["depth", "wse"]);
+    // typing another path is an answer: only the untouched one is still asked
+    assert.deepEqual(unansweredRasters({ ...fields, depth: "C:\\w\\dams\\ND00199\\Depth (Max).tif" }, flagged).map((f) => f.key), ["wse"]);
+    assert.deepEqual(unansweredRasters(fields, undefined), []);
+    assert.deepEqual(clearPatch(found), { depth: "", wse: "" });
+    const row = rastersRow(found)!;
+    assert.equal(row.tone, "amber");
+    assert.match(row.text, /^Depth raster is from another dam \(ND00200\): Keep or Clear\. Run clears them if not answered\.$/);
+    assert.deepEqual(row.fixes.map((f) => f.action.kind), ["keep-rasters", "clear-rasters"]);
+    assert.equal(rastersRow([]), null);
+  });
+
+  it("the flags live per dam and Keep forgets them", async () => {
+    const { setForeignRasters, useRunStore } = await import("./run-store.ts");
+    setForeignRasters("dam-x", { depth: "D:/a.tif" });
+    assert.deepEqual(useRunStore.getState().foreign["dam-x"], { depth: "D:/a.tif" });
+    setForeignRasters("dam-x", {});
+    assert.equal(useRunStore.getState().foreign["dam-x"], undefined);
+  });
+});

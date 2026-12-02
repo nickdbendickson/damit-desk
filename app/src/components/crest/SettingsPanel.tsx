@@ -27,6 +27,7 @@ import {
 } from "@/lib/crest/settings";
 import { saveSettings, useSettings } from "@/lib/crest/settings-store";
 import { PROFILE_LABEL, isProfile, useProfile, type DeskProfile } from "@/lib/crest/profile";
+import { REVIEWER_KEY } from "@/lib/crest/structure-review";
 
 const btn = "inline-flex h-10 items-center rounded-sm border border-line bg-paper px-3 text-sm text-ink disabled:cursor-not-allowed disabled:opacity-50";
 const box = "mt-1 h-11 w-full rounded-sm border bg-paper px-3 text-ink";
@@ -192,8 +193,37 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
           </p>
         ) : null}
         <ProfileChoice />
+        <ReviewerName />
       </div>
     </section>
+  );
+}
+
+/** The desk user's name for review decisions (Structure Review saves it with each decision, with the date and time).
+ * Kept in this browser, not in the shared defaults file; blank = the computer's login name. */
+function ReviewerName() {
+  const [name, setName] = useState(() => {
+    try {
+      return window.localStorage.getItem(REVIEWER_KEY) ?? "";
+    } catch {
+      return "";
+    }
+  });
+  const change = (v: string) => {
+    setName(v);
+    try {
+      if (v.trim()) window.localStorage.setItem(REVIEWER_KEY, v.trim());
+      else window.localStorage.removeItem(REVIEWER_KEY);
+    } catch {
+      /* blocked storage: the review screen asks for the name */
+    }
+  };
+  return (
+    <label className="mt-4 block max-w-md text-sm" data-testid="settings-reviewer">
+      <span className="text-muted">Your name (reviewer)</span>
+      <input className={`${box} border-line`} value={name} placeholder="the computer's login name" onChange={(e) => change(e.target.value)} />
+      <span className="mt-1 block text-xs text-muted">Saved with each structure and judgment decision you make in the review, with the date and time. Kept in this browser.</span>
+    </label>
   );
 }
 
@@ -223,9 +253,10 @@ function ProfileChoice() {
           ))}
         </select>
         <span className="mt-1 block text-xs text-muted">
-          North Dakota adds the ND Department of Water Resources' dam values (height, NAVD 88 elevations after you confirm, areas,
-          dugouts for reference) to the dam picker. It changes only what a record can be filled from: not the flood engine, the
-          classification presets or a saved record. Applies at once; kept on this computer, not in the shared defaults file.
+          Also chooses the QGIS plugins a run hands off to: North Dakota runs the ND DamSafety plugins, United States the DamIT
+          plugins (their dam folder format follows). North Dakota also adds the ND Department of Water Resources' dam values
+          (height, NAVD 88 elevations after you confirm, areas, dugouts for reference) to the dam picker. It does not change
+          the classification presets or a saved record. Applies at once; kept on this computer, not in the shared defaults file.
         </span>
       </label>
     </div>

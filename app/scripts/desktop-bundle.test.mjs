@@ -14,6 +14,8 @@ const web = join(repo, "desktop", "damit_desktop", "web");
 describe("damit_crest desktop bundle", () => {
   it("is built from the current sources (else run `npm run build:desktop` and commit)", () => {
     const info = JSON.parse(readFileSync(join(web, "build-info.json"), "utf8"));
+    // A Windows build once listed no sources (module ids "C:/..." vs a "C:\..." root), which made this check vacuous.
+    assert.ok(info.sources["src/components/crest/desk.tsx"], "build-info.json lists the desk's sources");
     const stale = Object.entries(info.sources).filter(([rel, digest]) => {
       const file = join(repo, rel);
       if (!existsSync(file)) return true;

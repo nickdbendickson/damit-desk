@@ -328,15 +328,40 @@ class LocalApiTests(unittest.TestCase):
         self.assertEqual(snap["classification"], {"suggestedClass": "High", "ordinal": "3"})
         self.assertEqual(got["receptors"], {"format": "damit_crest/classify_receptors"})
 
-    def test_screen_engine_is_boann_only_when_the_page_names_it(self):
-        # Boann is a choice (2026-11-30): only "boann" asks for it; a missing or unknown value is the built-in engine.
-        for sent, want in ((None, "builtin"), ("builtin", "builtin"), ("boann", "boann"), ("gpu", "builtin"),
-                           (4, "builtin")):
+    def test_screen_engine_is_builtin_only_when_the_page_names_it(self):
+        # Boann is the default (Nick, 2026-12-01): only "builtin" asks for the built-in engine; a missing or unknown
+        # value is Boann.
+        for sent, want in ((None, "boann"), ("builtin", "builtin"), ("boann", "boann"), ("gpu", "boann"),
+                           (4, "boann")):
             body = {"dam": {"id": "x"}} if sent is None else {"dam": {"id": "x"}, "screenEngine": sent}
             with mock.patch.object(m, "start_job", return_value={"id": "abc"}) as sj:
                 status, _ = self.req("POST", "/api/screen", body)
             self.assertEqual(status, 200)
             self.assertEqual(sj.call_args.kwargs["screen_engine"], want, sent)
+
+    def test_the_flood_model_defaults_to_boann(self):
+        # Nick, 2026-12-01: "default to boann". A model job that names no model runs Boann; a named one is kept.
+        for sent, want in ((None, "boann"), ("", "boann"), ("lisflood", "lisflood"), ("anuga", "anuga")):
+            body = {"dam": {"id": "x"}} if sent is None else {"dam": {"id": "x"}, "model": sent}
+            with mock.patch.object(m, "start_job", return_value={"id": "abc"}) as sj:
+                status, _ = self.req("POST", "/api/model", body)
+            self.assertEqual(status, 200)
+            self.assertEqual(sj.call_args.args[4], want, sent)
+
+    def test_engines_status_and_the_install_locate_jobs(self):
+        # GET /api/engines: the engines on this computer, no qgis_process (engines.py).
+        with mock.patch.object(m.qgis_run, "engine_status", return_value={"lisflood": {"ok": False}}) as es:
+            status, data = self.req("GET", "/api/engines?profile=nd")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(data), {"lisflood": {"ok": False}})
+        es.assert_called_once_with()
+        # POST /api/engines/<job>: a job with the path / package it was given, and nothing else.
+        for kind, path in m.ENGINE_JOBS.items():
+            with mock.patch.object(m, "start_job", return_value={"id": "abc"}) as sj:
+                status, _ = self.req("POST", path, {"path": "/x/lisflood", "package": "/p", "other": "y"})
+            self.assertEqual(status, 200, path)
+            self.assertEqual(sj.call_args.args[0], kind)
+            self.assertEqual(sj.call_args.kwargs["options"], {"path": "/x/lisflood", "package": "/p"})
 
     def test_model_job_gets_the_boann_solver_and_run_settings(self):
         # The hand-off panel's Boann solver and run settings (2026-11-30): they reach the dam the model job runs, and
@@ -396,9 +421,9 @@ class LocalApiTests(unittest.TestCase):
                 wait_rows(times, 1)
                 m.start_job("model", {"id": "x"}, {}, None, model="boann")
                 wait_rows(times, 2)
-                m.start_job("screen", {"id": "x"}, {}, None)
+                m.start_job("screen", {"id": "x"}, {}, None, screen_engine="builtin")
                 wait_rows(times, 3)
-                m.start_job("model", {"id": "x"}, {}, None)
+                m.start_job("model", {"id": "x"}, {}, None, model="lisflood")
                 rows = wait_rows(times, 4)
         self.assertEqual([r["kind"] for r in rows], ["screen-boann", "model-boann", "screen", "model"])
 

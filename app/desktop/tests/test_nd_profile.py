@@ -13,6 +13,7 @@ import sqlite3
 import struct
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -36,6 +37,8 @@ from damit_desktop.algorithms import (  # noqa: E402
 from damit_desktop.handoff import handoff_ids, lonlat_to_5070, nid_problem  # noqa: E402
 from damit_desktop.profile import current, normalize, profile_scope  # noqa: E402
 from fakeproc import write_exe  # noqa: E402
+# The flood model's engine gate (engines.py) finds a fake LISFLOOD-FP and ANUGA, never this computer's own.
+from fakeproc import setup_fake_engines as setUpModule, teardown_fake_engines as tearDownModule  # noqa: E402,F401
 
 #: The DWR suite's published parameter lists (DamSafety Screening / Runner / Hazard), enough for the desk's filter.
 FAKE_QGIS = r"""#!/usr/bin/env python3
@@ -69,6 +72,15 @@ if args[:1] == ["help"]:
     sys.exit(0)
 if any(a.endswith(":preflight") for a in args):
     print("READY:\ttrue")
+if any(a.endswith(":classify") for a in args) and os.environ.get("FAKE_ND_CUT"):
+    # As on the Windows PC (e2e 2026-12-01): the summary is written, the output stops mid-line, no Results block.
+    folder = next((a.split("=", 1)[1] for a in args if a.startswith("--DAM_FOLDER=")), "")
+    os.makedirs(os.path.join(folder, "outputs"), exist_ok=True)
+    with open(os.path.join(folder, "outputs", "Hazard_Classification_Summary.txt"), "w", encoding="utf-8") as fh:
+        fh.write("DamSafety Hazard - Hazard Classification Summary\n\n"
+                 "ND HAZARD CLASSIFICATION (screening): HIGH  |  3 unverified\n\nACER TM 11 CLASSIFICATION: HIGH  (lives)\n")
+    sys.stdout.write("  - Microsoft Global ML Building Footprints (ODbL): 1823 outlines (MS_building_footprints_2026")
+    sys.exit(0)
 if any(a.endswith(":classify") for a in args):
     print("ND_CLASS:\tHigh")
     print("TM11_CLASS:\tSignificant")
@@ -380,6 +392,18 @@ class RunTests(Base):
         self.assertTrue(result["classification"]["complete"])
         self.assertNotIn("gpkg", result["classification"])
         self.assertTrue(any("No receptor layer" in ln for ln in self.lines), self.lines)
+
+    def test_classify_reads_the_class_from_the_summary_when_the_output_is_cut(self):
+        dam = {**DAM, "depthRaster": self.depth()}
+        with profile_scope("nd"), mock.patch.dict(os.environ, {"FAKE_ND_CUT": "1"}):
+            result = qr.run_classify(dam, ANALYSIS, str(self.root / "work"), self.log)
+        self.assertTrue(result["ok"], self.lines)
+        self.assertEqual(result["suggestedClass"], "High")
+        self.assertEqual(result["classification"]["tm11Class"], "High")
+        self.assertTrue(any("ended before its Results" in ln for ln in self.lines), self.lines)
+        self.assertFalse(any("without an ND_CLASS output" in ln for ln in self.lines), self.lines)
+        # an old summary (another run's) is not taken for this run's class
+        self.assertIsNone(qr.nd_summary_classes(Path(result["folder"]) / "outputs", since=time.time() + 60))
 
     def test_classify_reads_the_nd_receptor_layers_back(self):
         dam = {**DAM, "depthRaster": self.depth()}
