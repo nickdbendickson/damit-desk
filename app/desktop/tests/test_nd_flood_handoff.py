@@ -226,6 +226,23 @@ class CliSearchTests(NdFloodBase):
             self.assertIsNone(qr.plugin_profiles(str(self.qgis)))
         self.assertIsNone(qr.plugin_profiles(None))
 
+    def test_a_run_with_no_sandbox_profile_does_not_use_the_users_cli(self):
+        old = self.plugin_cli(self.home / ".local/share/QGIS/QGIS3/profiles")
+        point = {"lisflood": {"pointX": 622352.12, "pointY": 5204572.24}}
+        with mock.patch.object(qr, "plugin_profiles", return_value=None), profile_scope("nd"):
+            result = qr.run_model(
+                {**ABSARAKA, **point, "demPath": str(self.dem)},
+                ANALYSIS,
+                str(self.root / "work"),
+                self.log,
+            )
+        self.assertTrue(result["ok"], self.lines)
+        calls = Path(os.environ["CALLS"]).read_text(encoding="utf-8")
+        self.assertNotIn("CLI ", calls)
+        self.assertNotIn(old.name, calls)
+        self.assertIn("run ndbreach:rundam", calls)
+        self.assertTrue(any("own QGIS profiles" in ln for ln in self.lines), self.lines)
+
     def test_the_cli_runs_with_the_desks_own_qgis_env_python(self):
         env = self.root / "ndqgis"
         (env / "bin").mkdir(parents=True)
