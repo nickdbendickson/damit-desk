@@ -66,6 +66,21 @@ describe("explainFailure", () => {
   it("a slow qgis_process help is not a 3DEP outage", () => {
     assert.notEqual(explainFailure("qgis_process help timed out after 600 s")?.fixId, "retry_dem");
   });
+
+  it("a screening preflight that stops on Boann or on missing data layers says so (e2e 2026-12-01)", () => {
+    const preflight = [
+      "OK   Work folder: C:\\ds\\work\\e2e\\work",
+      "FAIL Flood engine: Boann (GPU engine): no Metal GPU (not macOS), no CPU build shipped for this computer and no C++ compiler",
+      "FAIL ND DWR dams: no layer chosen (and none in the suite folder or the offline pack)",
+      "FAIL Water bodies: NHD waterbodies are not in the suite folder or the offline pack",
+      "WARN Roads: no layer chosen (and none in the suite folder or the offline pack)",
+      "Preflight did not pass. nddam:runchain was not started.",
+    ].join("\n");
+    assert.match(explainFailure(preflight)!.cause, /^Boann cannot run on this computer/);
+    const data = explainFailure(preflight.replace(/^FAIL Flood engine.*\n/m, ""))!;
+    assert.equal(data.cause.split(":")[0], "The screening's data layers are not on this computer (ND DWR dams, Water bodies)");
+    assert.match(data.cause, /offline pack/);
+  });
 });
 
 describe("run jobs", () => {

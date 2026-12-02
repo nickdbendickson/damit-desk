@@ -83,6 +83,21 @@ const RULES: Rule[] = [
     rerun: "2",
   },
   { test: /is not an NID ID/i, cause: "The dam's id is not an NID ID: pick the dam from the NID.", fixId: "pick_nid" },
+  // e2e 2026-12-01 (Windows PC): the screening's preflight refused Boann and stopped on missing data layers, with no
+  // ERROR line, so the banner said only "stopped after 12 s".
+  {
+    test: /FAIL\s+Flood engine: Boann[^\n]*no CPU build/i,
+    cause: "Boann cannot run on this computer (no Metal GPU, no CPU build in the plugins, no C++ compiler): choose the built-in screening engine under Model.",
+    fixId: "none",
+  },
+  {
+    test: /FAIL\s+[^\n]*(?:no layer chosen|are not in the suite folder)[^\n]*offline pack/i,
+    cause: (log) => {
+      const names = [...new Set([...log.matchAll(/FAIL\s+([^:\n]+):[^\n]*offline pack/gi)].map((m) => m[1].trim()))];
+      return `The screening's data layers are not on this computer (${names.join(", ")}): build the DamSafety offline pack (the suite's build-offline-pack) or pick the layers in DamSafety Setup, then run again.`;
+    },
+    fixId: "none",
+  },
   { test: /nodename nor servname|getaddrinfo failed|Name or service not known|Temporary failure in name resolution/i, cause: "No internet connection to the data service.", fixId: "internet" },
   {
     test: /chain did not finish[\s\S]{0,400}?step 7|Step 7 \([^)]*\) did not finish|See sim_status \/ sim_notes/i,
