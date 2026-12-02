@@ -216,9 +216,14 @@ def mosaic(paths: list[Path], out_tif: Path, cell: float, source: str = "USGS 3D
 def _mosaic(gdal, paths: list[Path], out_tif: Path, cell: float, source: str) -> Path:
     out_tif.parent.mkdir(parents=True, exist_ok=True)
     vrt = out_tif.with_name(out_tif.stem + "_src.vrt")
-    gdal.BuildVRT(str(vrt), [str(p) for p in paths])
+    # BuildVRT returns an open dataset; the .vrt file on disk is not guaranteed to be fully written
+    # until that dataset is released, so translate straight from the in-memory dataset. Reading the
+    # not-yet-flushed .vrt path raced on some GDAL builds (CI's Linux/macOS runners) and left an
+    # empty .part.tif, which then failed gdal.Open under UseExceptions().
+    vrt_ds = gdal.BuildVRT(str(vrt), [str(p) for p in paths])
     tmp = out_tif.with_name(out_tif.stem + ".part.tif")
-    gdal.Translate(str(tmp), str(vrt), creationOptions=["COMPRESS=DEFLATE", "TILED=YES", "PREDICTOR=3"])
+    gdal.Translate(str(tmp), vrt_ds, creationOptions=["COMPRESS=DEFLATE", "TILED=YES", "PREDICTOR=3"])
+    vrt_ds = None
     ds = gdal.Open(str(tmp), gdal.GA_Update)
     ds.GetRasterBand(1).SetUnitType("metre")
     ds = None

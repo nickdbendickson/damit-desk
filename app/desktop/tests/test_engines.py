@@ -404,7 +404,7 @@ class PackageTests(Isolated):
             seen.update(cmd=cmd, env=env, spec=Path(cmd[-1]).read_text(encoding="utf-8"))
             target = Path(cmd[cmd.index("-p") + 1])
             (target / "conda-meta").mkdir(parents=True)
-            write_exe(target / "python", FAKE_ANUGA_PYTHON)
+            write_exe(target / "python.py", FAKE_ANUGA_PYTHON)
             log("Transaction finished")
             return 0, ""
 
