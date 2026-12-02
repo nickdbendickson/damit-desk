@@ -1,5 +1,5 @@
 /**
- * North Dakota profile: a new record from a DWR dam, dugout or unknown structure (Nick, 2026-11-05), the same way the
+ * North Dakota profile: a new record from a DWR dam, dugout or unknown structure (PierreD, 2026-11-05), the same way the
  * batch screen makes one (batch.ts): height, storage, area and length from DWR; the crest from the terrain at the point
  * (3DEP, or the local DEM when one is chosen) (streambed = crest - H) and the dam line, reservoir and breach point from
  * the terrain, when the terrain service answers; otherwise the DWR numbers only, elevations blank.

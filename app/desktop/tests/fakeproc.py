@@ -30,7 +30,7 @@ def pin_home(env: dict, home: Path) -> None:
     env["USERPROFILE"] = str(home)
 
 
-# Fake flood engines for the pre-run gate (engines.py; Nick, 2026-12-01): a LISFLOOD-FP that carries the Runner
+# Fake flood engines for the pre-run gate (engines.py; PierreD, 2026-12-01): a LISFLOOD-FP that carries the Runner
 # patch's marker and prints its banner for -version, and an ANUGA interpreter whose `-c "import anuga, gmsh"` succeeds.
 FAKE_LISFLOOD = """#!/usr/bin/env python3
 # inittm_depth: the Runner patch's marker (engines.LISFLOOD_MARKER)

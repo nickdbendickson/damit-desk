@@ -329,7 +329,7 @@ class LocalApiTests(unittest.TestCase):
         self.assertEqual(got["receptors"], {"format": "damit_crest/classify_receptors"})
 
     def test_screen_engine_is_builtin_only_when_the_page_names_it(self):
-        # Boann is the default (Nick, 2026-12-01): only "builtin" asks for the built-in engine; a missing or unknown
+        # Boann is the default (PierreD, 2026-12-01): only "builtin" asks for the built-in engine; a missing or unknown
         # value is Boann.
         for sent, want in ((None, "boann"), ("builtin", "builtin"), ("boann", "boann"), ("gpu", "boann"),
                            (4, "boann")):
@@ -340,7 +340,7 @@ class LocalApiTests(unittest.TestCase):
             self.assertEqual(sj.call_args.kwargs["screen_engine"], want, sent)
 
     def test_the_flood_model_defaults_to_boann(self):
-        # Nick, 2026-12-01: "default to boann". A model job that names no model runs Boann; a named one is kept.
+        # PierreD, 2026-12-01: "default to boann". A model job that names no model runs Boann; a named one is kept.
         for sent, want in ((None, "boann"), ("", "boann"), ("lisflood", "lisflood"), ("anuga", "anuga")):
             body = {"dam": {"id": "x"}} if sent is None else {"dam": {"id": "x"}, "model": sent}
             with mock.patch.object(m, "start_job", return_value={"id": "abc"}) as sj:

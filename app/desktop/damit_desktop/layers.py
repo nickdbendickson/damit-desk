@@ -25,7 +25,7 @@ RASTER_EXT = {".tif", ".tiff", ".vrt", ".img"}
 CONFIG_KEY = "damit/data_folder"
 SETTINGS_NAME = "damit_settings.json"
 
-# The screening flood engine the desk can ask for (Nick, 2026-11-30: Boann is a choice; Nick, 2026-12-01: "default to
+# The screening flood engine the desk can ask for (PierreD, 2026-11-30: Boann is a choice; PierreD, 2026-12-01: "default to
 # boann"). "builtin" writes no engine key, so the settings file is what it was before the choice.
 SCREEN_ENGINES = ("boann", "builtin")
 # DamSafety Screening's "engine" is an index into core/runner.py ENGINES ("lisflood-acc", "lisflood-fv1", "builtin",

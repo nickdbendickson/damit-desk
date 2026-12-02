@@ -178,7 +178,7 @@ describe("rationale.json", () => {
     assert.match(tl.note!, /not hashed/);
   });
 
-  it("a DEM or tile over the hashing limit keeps its path, size and date (Nick, 2026-12-01)", () => {
+  it("a DEM or tile over the hashing limit keeps its path, size and date (PierreD, 2026-12-01)", () => {
     const d = nd199();
     const reply = {
       kind: "local", path: "/data/dem/nd_1m.vrt", sha256: SHA, bytes: 9000, modified: "2026-11-18T15:02:11Z", fingerprint: "sha256",

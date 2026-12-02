@@ -29,12 +29,12 @@ export const RATIONALE_SCHEMA_VERSION = 1;
 
 /**
  * How a file is pinned: by its SHA-256, or (over the 2 GB hashing limit, or unreadable) by its path, size and
- * modified time (Nick, 2026-12-01: "record the file size and date for anything over the limit"), or not at all.
+ * modified time (PierreD, 2026-12-01: "record the file size and date for anything over the limit"), or not at all.
  */
 export type Fingerprint = "sha256" | "size and modified time" | "none";
 export const FINGERPRINTS: readonly Fingerprint[] = ["sha256", "size and modified time", "none"];
 
-/** One file a .vrt lists (Nick, 2026-12-01: hash the tiles, or a changed tile goes unnoticed). */
+/** One file a .vrt lists (PierreD, 2026-12-01: hash the tiles, or a changed tile goes unnoticed). */
 export type DemTile = {
   /** The path as the .vrt writes it. */
   listedAs: string;

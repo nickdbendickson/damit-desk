@@ -1,4 +1,4 @@
-"""How long jobs took on this computer, for the running job's time estimate (Nick, installer test 2026-11-30:
+"""How long jobs took on this computer, for the running job's time estimate (PierreD, installer test 2026-11-30:
 "can it pre determine the estimated time").
 
 A screening, a flood model run or a classify takes as long as the dam, the engine and the computer make it, so the
@@ -25,7 +25,7 @@ _lock = threading.Lock()
 
 
 def timed_kind(kind: str, model: str = "boann", screen_engine: str = "boann") -> str:
-    """The kind a job is timed under: "screen-boann" / "model-boann" when it runs Boann (the default since Nick,
+    """The kind a job is timed under: "screen-boann" / "model-boann" when it runs Boann (the default since PierreD,
     2026-12-01), else the job's own kind."""
     if kind == "screen" and screen_engine == "boann":
         return "screen-boann"

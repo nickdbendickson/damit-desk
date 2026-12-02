@@ -176,7 +176,7 @@ def dem_state(settings_file: Path | None) -> dict:
 
 
 #: Largest file dem_digest hashes (2 GiB, a few seconds): the DEM itself and each tile a .vrt lists. A bigger file is
-#: pinned by its path, size and modified time instead (Nick, 2026-12-01: "record the file size and date for anything
+#: pinned by its path, size and modified time instead (PierreD, 2026-12-01: "record the file size and date for anything
 #: over the limit so it's still traceable").
 DEM_DIGEST_CAP = 2 * 1024 * 1024 * 1024
 #: Hashes already taken, per (path, size, mtime_ns); kept on disk beside the settings file as well, so a big mosaic's
@@ -284,7 +284,7 @@ def dem_digest(settings_file: Path | None, cap: int = DEM_DIGEST_CAP) -> dict:
     """The desk's chosen DEM for rationale.json: its path, SHA-256, size and modified time (2026-11-27). Takes no path
     from the page: only the DEM already chosen (and, for a .vrt, the files it lists) is read. 3DEP (none chosen) has no
     file to hash. A file over `cap` is not hashed but keeps its path, size and modified time. A .vrt's own text is
-    hashed and so is every tile it lists, each under the same cap (Nick, 2026-12-01: "otherwise a changed tile goes
+    hashed and so is every tile it lists, each under the same cap (PierreD, 2026-12-01: "otherwise a changed tile goes
     unnoticed"); "tiles" lists them. Hashes are kept per (path, size, mtime) in memory and in dem-digests.json beside
     the settings file, so a mosaic's tiles are read once per file version."""
     path = localdem.read_dem_path(settings_file)

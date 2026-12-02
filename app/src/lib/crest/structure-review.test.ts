@@ -126,8 +126,8 @@ describe("structure review", () => {
   });
 
   it("the reviewer is the name set in the desk, else the login name", () => {
-    assert.equal(reviewerName(" N. Engineer ", "nick"), "N. Engineer");
-    assert.equal(reviewerName(null, "nick"), "nick");
+    assert.equal(reviewerName(" N. Engineer ", "pierred"), "N. Engineer");
+    assert.equal(reviewerName(null, "pierred"), "pierred");
     assert.equal(reviewerName("  ", ""), "");
   });
 

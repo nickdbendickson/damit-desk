@@ -79,7 +79,7 @@ CLI_METHOD = {
 # Runner's own LISFLOOD-FP search). The word is what goes in the CLI's model.lisflood_exe. Listed in the hand-off
 # panel's order (src/lib/crest/flood-engines.ts FLOOD_MODELS).
 MODELS = {
-    # Boann, the suite's own 2D flood engine: LISFLOOD-FP's ACC scheme on the GPU (Metal on a Mac) or the CPU. Nick,
+    # Boann, the suite's own 2D flood engine: LISFLOOD-FP's ACC scheme on the GPU (Metal on a Mac) or the CPU. PierreD,
     # 2026-12-01: "default to boann" (it was a choice beside the LISFLOOD-FP default since 2026-11-30).
     "boann": ("LISFLOOD-FP only", "lisflood", "gpu"),
     "lisflood": ("LISFLOOD-FP only", "lisflood", None),
@@ -95,7 +95,7 @@ MODELS = {
     ),
     "builtin": ("LISFLOOD-FP only", "lisflood", "builtin"),
 }
-#: The flood model a request that names none runs (Nick, 2026-12-01: default to Boann). model_choice still reads an
+#: The flood model a request that names none runs (PierreD, 2026-12-01: default to Boann). model_choice still reads an
 #: unknown name as LISFLOOD-FP only, the Runners' own default.
 DEFAULT_MODEL = "boann"
 
@@ -107,7 +107,7 @@ ND_RUNNER_BOANN = "DamSafety Runner 3.44.0"
 # Since 0.3.0 a LISFLOOD_EXE that names no file is an error, so an older Runner refuses "gpu" and runs nothing.
 US_RUNNER_BOANN = "DamIT Runner 0.7.15"
 
-#: Boann's solvers the desk offers (Nick, 2026-11-30: "should there also be a solver options?"), "fast" the default.
+#: Boann's solvers the desk offers (PierreD, 2026-11-30: "should there also be a solver options?"), "fast" the default.
 #: key -> (the DamSafety Runner's FLOOD_ENGINE option text, 3.44.0 or later; the engine word both Runners read in
 #: LISFLOOD_EXE / model.lisflood_exe (core/lisflood.py GPU_WORDS, GPU_FV_WORDS, GPU_SGC_WORDS, AUTO_WORDS); a plain
 #: name for the log). The research solvers (MUSCL, DG2, sub-grid FV, sub-grid local inertial) stay in QGIS.
@@ -1038,7 +1038,7 @@ def _no_qgis_hint() -> str:
 
 
 def _method_key(dam: dict) -> tuple[str, str]:
-    """(breach method, failure mode). A missing or unknown failure mode is piping, never overtopping (Nick, 2026-11-05)."""
+    """(breach method, failure mode). A missing or unknown failure mode is piping, never overtopping (PierreD, 2026-11-05)."""
     method = str(dam.get("method") or "froehlich").lower()
     if method not in ("froehlich", "macdonald", "tr60"):
         method = "froehlich"
@@ -1152,7 +1152,7 @@ def run_check(log, cancel: threading.Event | None = None, config: HandoffConfig 
 
     The result: ok, check (one row per algorithm), missing (algorithm ids qgis_process said are not there), timedOut
     (ids it gave no answer for in time: not checked, not missing) and engines (engines.status: Boann, LISFLOOD-FP,
-    ANUGA, HEC-RAS on this computer; Nick, 2026-12-01)."""
+    ANUGA, HEC-RAS on this computer; PierreD, 2026-12-01)."""
     cfg = handoff_config(config)
     exe = find_qgis_process()
     if not exe:
@@ -2038,7 +2038,7 @@ def run_model(
         # raises it by the VERTCON shift. The desk does not guess the datum for it; it says so.
         warnings.append(datum_warning(_crest_lonlat(dam)))
         log("WARNING: " + warnings[-1])
-    # Nick, 2026-12-01: an engine that is not installed is said before qgis_process starts, with the job that fixes it.
+    # PierreD, 2026-12-01: an engine that is not installed is said before qgis_process starts, with the job that fixes it.
     stop, anuga_py, lisflood_py = (None, None, None) if engine else _engine_gate(model, cfg.profile, dam, log)
     if boann and not stop:
         stop = _boann_gate(cfg.profile, log)
@@ -2465,7 +2465,7 @@ def runner_settings(dam: dict, environ=None) -> dict:
         if src != "DamSafety default":
             how.append(f"{name} from {src}")
     exe, exe_how = None, ""
-    # Nick, 2026-12-01: the LISFLOOD-FP kept by Locate / Install LISFLOOD-FP (engines.py) goes with every run.
+    # PierreD, 2026-12-01: the LISFLOOD-FP kept by Locate / Install LISFLOOD-FP (engines.py) goes with every run.
     desk = engines.read_setting(DESK_SETTINGS_FILE, "lisflood")
     for v, src in ((box.get("exe"), "dam record"), (desk, "the desk's setting, Locate / Install LISFLOOD-FP"),
                    (env.get("DAMIT_LISFLOOD_EXE"), "DAMIT_LISFLOOD_EXE"), (env.get("LISFLOOD_EXE"), "LISFLOOD_EXE")):
@@ -2735,7 +2735,7 @@ MAX_HITS = 300
 def report_hits(res: dict, labels: dict | None = None) -> tuple[list[dict], int]:
     """damit:classify's criteria hits (damit_hazard_report.json "hits": method, class, strength, reason, scenario and
     the receptor ids it was scored for), for the Review tab's table: one row per hit, strongest class first, at most
-    MAX_HITS, with the total. Every receptor id of a hit is kept (Nick, 2026-12-01: reviewers need the full list).
+    MAX_HITS, with the total. Every receptor id of a hit is kept (PierreD, 2026-12-01: reviewers need the full list).
     Read from the structured list, never from the report's text."""
     labels = labels or {}
     rows: list[dict] = []
@@ -2766,7 +2766,7 @@ UNRULED_CODES = ("trains_lookup",)
 
 def unruled_top(res: dict, labels: dict | None = None) -> dict | None:
     """How many of the hits at the top class rest only on receptors with an unruled value (Absaraka 2026-11-21: High
-    came from 2 roads by rule and 4 BNSF lines at a looked-up 15 trains/day that "needs Nick's ruling").
+    came from 2 roads by rule and 4 BNSF lines at a looked-up 15 trains/day that "needs PierreD's ruling").
     {"label", "hits", "unruled", "why"} or None when the top class does not rest on any unruled value."""
     labels = labels or {}
     unruled: set[str] = set()
@@ -2815,7 +2815,7 @@ def read_hazard_report(out_dir: Path) -> dict | None:
                 "reason": str(h.get("reason") or "")[:300],
                 "receptors": len(h.get("receptors") or []),
                 # Which receptors drove the class (rationale.json, the receptor inspector), not just how many: every
-                # id (Nick, 2026-12-01: reviewers need the full list); "receptors" stays the count. Read only.
+                # id (PierreD, 2026-12-01: reviewers need the full list); "receptors" stays the count. Read only.
                 "receptorIds": recs,
             })
     flags = [f for f in res.get("flags") or [] if isinstance(f, dict) and f.get("level") in ("error", "warning")]

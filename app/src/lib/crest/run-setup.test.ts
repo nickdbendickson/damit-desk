@@ -229,10 +229,10 @@ describe("model panel rules", () => {
 
 describe("readiness: Output and Run", () => {
   it("warns on Windows paths with spaces or long paths; red when the folder cannot be written", () => {
-    assert.equal(pathWarnings("C:\\Users\\Nicholas Bendickson\\DamITDams", true).length, 1);
-    assert.equal(pathWarnings("C:\\Users\\Nicholas Bendickson\\DamITDams", false).length, 0);
+    assert.equal(pathWarnings("C:\\Users\\Pierre D\\DamITDams", true).length, 1);
+    assert.equal(pathWarnings("C:\\Users\\Pierre D\\DamITDams", false).length, 0);
     assert.match(pathWarnings("C:\\" + "a".repeat(90), true)[0], /long/);
-    const spaced = outputRow({ work: { path: "C:\\Users\\Nicholas Bendickson\\DamITDams", writable: true, problem: "", warnings: [] }, typed: "", windows: true, server: true });
+    const spaced = outputRow({ work: { path: "C:\\Users\\Pierre D\\DamITDams", writable: true, problem: "", warnings: [] }, typed: "", windows: true, server: true });
     assert.equal(spaced.tone, "amber");
     assert.equal(outputRow({ work: { path: "C:\\dams", writable: true, problem: "", warnings: [] }, typed: "", windows: true, server: true }).tone, "green");
     assert.equal(outputRow({ work: { path: "", writable: false, problem: "the work folder must be inside C:\\dams", warnings: [] }, typed: "x", windows: true, server: true }).tone, "red");

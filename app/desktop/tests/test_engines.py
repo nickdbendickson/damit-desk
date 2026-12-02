@@ -1,4 +1,4 @@
-"""The flood engines on this computer (engines.py; Nick, 2026-12-01: "default to boann. build all recommendations"):
+"""The flood engines on this computer (engines.py; PierreD, 2026-12-01: "default to boann. build all recommendations"):
 LISFLOOD-FP, ANUGA, Boann and HEC-RAS status, the Install / Locate jobs, the flood model's pre-run gate, and the
 engines block of Check QGIS hand-off. Fake engines, a fake qgis_process and a fake suite package; nothing real is
 installed or run.

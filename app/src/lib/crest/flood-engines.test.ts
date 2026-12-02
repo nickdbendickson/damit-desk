@@ -1,4 +1,4 @@
-// The hand-off panel's engine choices (flood-engines.ts): Boann first and the default (Nick, 2026-12-01: "default to
+// The hand-off panel's engine choices (flood-engines.ts): Boann first and the default (PierreD, 2026-12-01: "default to
 // boann"), LISFLOOD-FP next for final classifications, the built-in screening engine still selectable.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

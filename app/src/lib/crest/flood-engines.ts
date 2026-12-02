@@ -1,5 +1,5 @@
 /**
- * The hand-off panel's engine choices (Nick, 2026-11-30: Boann is a choice; Nick, 2026-12-01: "default to boann").
+ * The hand-off panel's engine choices (PierreD, 2026-11-30: Boann is a choice; PierreD, 2026-12-01: "default to boann").
  * The values are what the page sends: `model` for Run the flood model (desktop/damit_desktop/qgis_run.py MODELS) and
  * `screenEngine` for the screening (desktop/damit_desktop/layers.py screen_engine_choice). Boann is the suite's own
  * 2D flood engine, which the plugins carry: LISFLOOD-FP's ACC scheme on the GPU (Metal on a Mac) or the CPU.
@@ -33,7 +33,7 @@ export function screenEngineValue(value: string): string {
 }
 
 /**
- * Boann's solvers when the flood model is Boann (Nick, 2026-11-30: "should there also be a solver options?"). The value
+ * Boann's solvers when the flood model is Boann (PierreD, 2026-11-30: "should there also be a solver options?"). The value
  * is what the page sends as `boannSolver` (desktop/damit_desktop/qgis_run.py BOANN_SOLVERS). Fast stays the default;
  * the research solvers (MUSCL, DG2, sub-grid FV) stay in QGIS.
  */

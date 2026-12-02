@@ -28,7 +28,7 @@ what changed is the posture and the hand-off:
 - **Local only.** No web deploy, server-side state, sign-in, OAuth or client secret: Crest's TanStack Start / Vercel
   web app, its CI and its secret-scanning allowlists were left out.
 
-**The dam inventory is the NID only** (USACE National Inventory of Dams; Nick, 2026-11-09). The Record step's
+**The dam inventory is the NID only** (USACE National Inventory of Dams; PierreD, 2026-11-09). The Record step's
 *Fill from the NID* picker and the Batch screen list the NID main dams of one **state** the user picks: the desktop
 server downloads that state's NID bulk CSV once (`GET /api/nid/state?state=XX`, `desktop/damit_desktop/nid.py`),
 converts it and caches it in the settings folder (`<settings>/nid/nid_XX.json`; *Download latest from the NID*
@@ -38,7 +38,7 @@ network for ND; no national bundle is committed. Outside the North Dakota profil
 dugout or unknown-structure layer and no state suite pack (`NDSUITE_DATA`, `~/.ndsuite`) is read or shipped. Receptors (ND 911
 address points for ND dams, or the user's own), DEMs (3DEP or a local DEM) and NHD streams are separate inputs.
 
-**Profiles: United States (default) and North Dakota** (0.1.4; Nick, 2026-11-22: damit-desk is the one desk codebase,
+**Profiles: United States (default) and North Dakota** (0.1.4; PierreD, 2026-11-22: damit-desk is the one desk codebase,
 and the ND DWR desk `dwr_crest` retires into it). *Settings > Dam inventory profile*, open the desk at `?profile=nd`, or start it with `bin/damit-desk --profile nd`
 (`DAMIT_DESK_PROFILE=nd`; the suite installer's North Dakota launcher does this).
 The North Dakota profile changes only which dams and structures a record can be filled from: its Record-step picker
