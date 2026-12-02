@@ -186,9 +186,44 @@ class BoannAndHecrasTests(Isolated):
     def test_the_nd_plugins_carry_boann(self):
         profile = self.plugins({"DamSafety_Runner": "3.105.0", "DamSafety_Screening": "0.65.0",
                                 "DamSafety_Core": "1.16.0"}, "DamSafety_Core")
-        st = engines.boann_status("nd", profile)
+        st = engines.boann_status("nd", profile, platform="darwin")
         self.assertTrue(st["ok"], st)
         self.assertEqual(st["plugins"], {"DamSafety Runner": "3.105.0", "DamSafety Screening": "0.65.0"})
+
+    def test_boann_that_cannot_run_here_is_not_ready(self):
+        # e2e 2026-12-01: a Windows PC whose plugins came from git (no prebuilt/ CPU build) and with no C++ compiler.
+        # The desk said "Boann ready"; the screening's preflight then refused it. Now the desk says so first.
+        profile = self.plugins({"DamSafety_Runner": "3.105.0", "DamSafety_Screening": "0.65.0"}, "DamSafety_Core")
+        st = engines.boann_status("nd", profile, platform="win32", machine="AMD64", environ={"PATH": ""})
+        self.assertFalse(st["ok"], st)
+        self.assertTrue(st["carried"])
+        self.assertIn("no CPU build of Boann in the plugins for windows-x64", st["problem"])
+        self.assertIn("LISFLOOD-FP", st["problem"])
+
+    def test_boann_with_a_shipped_cpu_build_or_a_compiler_is_ready(self):
+        profile = self.plugins({"DamSafety_Runner": "3.105.0", "DamSafety_Screening": "0.65.0"}, "DamSafety_Core")
+        prebuilt = profile / "python" / "plugins" / "DamSafety_Core" / "boann" / "hydro" / "prebuilt" / "windows-x64"
+        prebuilt.mkdir(parents=True)
+        (prebuilt / "boann_flood_cpu_0123abcd_omp.dll").write_bytes(b"MZ")
+        st = engines.boann_status("nd", profile, platform="win32", machine="AMD64", environ={"PATH": ""})
+        self.assertTrue(st["ok"], st)
+        self.assertIn("windows-x64", st["device"])
+        linux = engines.boann_status("nd", profile, platform="linux", machine="x86_64", environ={"PATH": ""})
+        self.assertFalse(linux["ok"], linux)  # the Windows build does not run on Linux
+        with mock.patch.object(engines.shutil, "which", side_effect=lambda c, path=None: "/usr/bin/g++" if c == "g++"
+                               else None):
+            self.assertTrue(engines.boann_status("nd", profile, platform="linux", machine="x86_64")["ok"])
+
+    def test_the_flood_model_gate_stops_boann_that_cannot_run(self):
+        profile = self.plugins({"DamSafety_Runner": "3.105.0", "DamSafety_Screening": "0.65.0"}, "DamSafety_Core")
+        lines: list[str] = []
+        with mock.patch.object(engines.sys, "platform", "win32"):
+            stop = qr._boann_gate("nd", lines.append, profile_dir=profile)
+        self.assertEqual(stop["fix"], engines.FIX_CHOOSE_LISFLOOD)
+        self.assertIn("Boann cannot run here", stop["engineProblem"])
+        self.assertIn("The flood model was not started", lines[-1])
+        with mock.patch.object(engines.sys, "platform", "darwin"):
+            self.assertIsNone(qr._boann_gate("nd", lines.append, profile_dir=profile))
 
     def test_an_old_runner_is_named(self):
         profile = self.plugins({"damit_runner": "0.7.2", "damit_screener": "0.3.9"}, "damit_runner")

@@ -1999,6 +1999,8 @@ def run_model(
         log("WARNING: " + warnings[-1])
     # Nick, 2026-12-01: an engine that is not installed is said before qgis_process starts, with the job that fixes it.
     stop, anuga_py, lisflood_py = (None, None, None) if engine else _engine_gate(model, cfg.profile, dam, log)
+    if boann and not stop:
+        stop = _boann_gate(cfg.profile, log)
     if stop:
         return {"ok": False, "stopped": True, **stop, "folder": str(folder), "work": str(root), "warnings": warnings}
     run_env = engines.run_env(DESK_SETTINGS_FILE, anuga_py)
@@ -2335,6 +2337,18 @@ def _engine_gate(model: str, profile: str, dam: dict, log) -> tuple[dict | None,
         return {"fix": an["fix"] or engines.FIX_INSTALL_ANUGA, "engineProblem": text}, None, None
     log(f"ANUGA: {an['path']} ({an['where']}).")
     return None, an["path"], lf_path
+
+
+def _boann_gate(profile: str, log, profile_dir: Path | None = None) -> dict | None:
+    """Before a Boann run: what stops it when Boann cannot run on this computer (engines.boann_status ok False: no
+    Metal GPU, no CPU build in the plugins, no compiler), else None. The Runner would refuse it only after qgis_process
+    had loaded (e2e test 2026-12-01). An unknown plugins folder (ok None) is left to the run."""
+    st = engines.boann_status(profile, profile_dir if profile_dir is not None else _profile_dir())
+    if st["ok"] is not False:
+        return None
+    text = f"Boann cannot run here: {st['problem']}"
+    log(f"{text}. The flood model was not started.")
+    return {"fix": engines.FIX_CHOOSE_LISFLOOD, "engineProblem": text}
 
 
 def _profile_dir() -> Path | None:

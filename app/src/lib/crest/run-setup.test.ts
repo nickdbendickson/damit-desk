@@ -94,6 +94,8 @@ describe("readiness: Engines", () => {
     assert.deepEqual(r.lines.map((l) => l.text.split(":")[0]), ["Boann", "LISFLOOD-FP", "ANUGA", "HEC-RAS"]);
     assert.deepEqual(r.fixes.map((f) => f.label), ["Install LISFLOOD-FP", "Locate LISFLOOD-FP…", "Install ANUGA", "Locate ANUGA…"]);
     assert.equal(enginesRow({ engines: ENGINES({ boann: false }), model: "boann", profile: "nd", server: true }).tone, "red");
+    // e2e 2026-12-01: Boann cannot run on this PC (no CPU build, no compiler) but LISFLOOD-FP is there: offer it first.
+    assert.deepEqual(enginesRow({ engines: ENGINES({ boann: false }), model: "boann", profile: "nd", server: true }).fixes[0], { label: "Use LISFLOOD-FP", action: { kind: "model", model: "lisflood" } });
     // A plain QGIS install: the plugins folder is not known, so Boann is not checked (amber), not missing.
     const unknown = ENGINES();
     unknown.boann = { ok: null, plugins: {}, problem: "the QGIS profile's plugins folder is not known here; a run says whether Boann runs" };
@@ -265,6 +267,7 @@ describe("readiness: Output and Run", () => {
     assert.equal(fixButton("install_lisflood")?.label, "Install LISFLOOD-FP");
     assert.equal(fixButton("install_anuga")?.label, "Install ANUGA");
     assert.deepEqual(fixButton("choose_engine")?.action, { kind: "model", model: "boann" });
+    assert.deepEqual(fixButton("choose_lisflood")?.action, { kind: "model", model: "lisflood" });
     assert.equal(fixButton(""), null);
   });
 });

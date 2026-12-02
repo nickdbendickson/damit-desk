@@ -46,6 +46,8 @@ FIX_INSTALL_LISFLOOD = "install_lisflood"
 FIX_LOCATE_LISFLOOD = "locate_lisflood"
 FIX_INSTALL_ANUGA = "install_anuga"
 FIX_LOCATE_ANUGA = "locate_anuga"
+#: Boann cannot run on this computer: run the flood model on LISFLOOD-FP instead (run-setup.ts fixButton).
+FIX_CHOOSE_LISFLOOD = "choose_lisflood"
 
 LISFLOOD_MISSING = "LISFLOOD-FP is not installed on this computer: use Install LISFLOOD-FP or Locate…, or choose Boann"
 ANUGA_MISSING = ("ANUGA is not installed on this computer: use Install ANUGA or Locate…, or choose LISFLOOD-FP only "
@@ -429,10 +431,51 @@ def plugin_version(plugins: Path, name: str) -> str | None:
     return None
 
 
-def boann_status(profile: str, profile_dir: Path | None) -> dict:
-    """Whether the profile's plugins carry Boann: Boann's code folder and plugin versions that run it (the Runner and
-    the screener). ok None when the plugins folder is unknown (a plain QGIS install): Check QGIS hand-off and the run
-    itself then say."""
+def boann_platform_tag(platform: str | None = None, machine: str | None = None) -> str:
+    """Boann's prebuilt/ folder name for this computer (boann/hydro/backends.py platform_tag): windows-x64, linux-x64,
+    macos-arm64, ..."""
+    import platform as _platform
+
+    plat = platform or sys.platform
+    m = (machine or _platform.machine()).lower()
+    arch = "arm64" if m in ("arm64", "aarch64") else ("x64" if m in ("x86_64", "amd64") else m)
+    osname = "macos" if plat == "darwin" else ("windows" if plat.startswith("win") else "linux")
+    return f"{osname}-{arch}"
+
+
+def boann_device(boann_dirs: list[Path], platform: str | None = None, machine: str | None = None,
+                 environ=None) -> tuple[bool, str]:
+    """Whether Boann can run here, by the plugins' own rule (boann/hydro available()): a Metal GPU on a Mac, else a CPU
+    build shipped in the plugin (boann/hydro/prebuilt/<platform tag>/), else a C++ compiler to build one (CXX, c++,
+    clang++, g++ on PATH). Without any of them both Runners and the screening's preflight refuse Boann (e2e test
+    2026-12-01: a Windows PC whose plugins came from git, not a release zip, has neither, and the desk said "Boann
+    ready" until the screening's preflight stopped). (ok, words)."""
+    plat = platform or sys.platform
+    if plat == "darwin":
+        return True, "Apple GPU (Metal), else the CPU build"
+    tag = boann_platform_tag(plat, machine)
+    ext = ".dll" if tag.startswith("windows") else ".so"
+    for d in boann_dirs:
+        folder = Path(d) / "hydro" / "prebuilt" / tag
+        if folder.is_dir() and any(p.suffix == ext and "_cpu_" in p.name for p in folder.iterdir()):
+            return True, f"the CPU build shipped with the plugins ({tag})"
+    env = _env(environ)
+    path = env.get("PATH")
+    for c in (env.get("CXX"), "c++", "clang++", "g++"):
+        found = shutil.which(c, path=path) if c else None
+        if found:
+            return True, f"a CPU build compiled here with {found}"
+    return False, (f"no Metal GPU (not macOS), no CPU build of Boann in the plugins "
+                   f"for {tag} (a release zip ships it; plugins installed from git do not) and no C++ compiler (g++, "
+                   "clang++) on PATH. Choose LISFLOOD-FP for the flood model and the built-in screening engine, or "
+                   "install the plugins from a release zip")
+
+
+def boann_status(profile: str, profile_dir: Path | None, platform: str | None = None, machine: str | None = None,
+                 environ=None) -> dict:
+    """Whether the profile's plugins carry Boann (its code folder and plugin versions that run it: the Runner and the
+    screener) and whether it can run on this computer (boann_device). ok None when the plugins folder is unknown (a
+    plain QGIS install): Check QGIS hand-off and the run itself then say."""
     plugins = Path(profile_dir) / "python" / "plugins" if profile_dir else None
     if not plugins or not plugins.is_dir():
         return {"engine": "boann", "ok": None, "plugins": {}, "carried": None,
@@ -444,11 +487,16 @@ def boann_status(profile: str, profile_dir: Path | None) -> dict:
         if v is None or _version(v) < first:
             old.append(f"{name} {'.'.join(map(str, first))} or later" + (f" (installed: {v})" if v else
                                                                           " (not installed)"))
-    carried = any((plugins / d / "boann").is_dir() for d in BOANN_DIRS[profile])
+    dirs = [plugins / d / "boann" for d in BOANN_DIRS[profile] if (plugins / d / "boann").is_dir()]
+    carried = bool(dirs)
     problem = "" if not old else "Boann needs " + ", ".join(old)
     if not carried and not problem:
         problem = "Boann's code folder (boann/) was not found in the plugins"
-    return {"engine": "boann", "ok": not old and carried, "plugins": versions, "carried": carried, "problem": problem}
+    runs, device = boann_device(dirs, platform, machine, environ) if carried else (False, "")
+    if carried and not old and not runs:
+        problem = device
+    return {"engine": "boann", "ok": not old and carried and runs, "plugins": versions, "carried": carried,
+            "device": device if runs else "", "problem": problem}
 
 
 def hecras_status(environ=None, platform: str | None = None, roots: list[str] | None = None) -> dict:

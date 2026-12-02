@@ -130,6 +130,8 @@ export function enginesRow(o: { engines: EnginesInfo | null; model: string; prof
   const fixes: Fix[] = [];
   if (!e.lisflood.ok) fixes.push({ label: "Install LISFLOOD-FP", action: { kind: "engine", job: "install_lisflood" } }, { label: "Locate LISFLOOD-FP…", action: { kind: "engine", job: "locate_lisflood" } });
   if (e.anuga.ok === false) fixes.push({ label: "Install ANUGA", action: { kind: "engine", job: "install_anuga" } }, { label: "Locate ANUGA…", action: { kind: "engine", job: "locate_anuga" } });
+  // Boann chosen but it cannot run on this computer (no Metal GPU, no CPU build, no compiler): offer LISFLOOD-FP.
+  if (o.model === "boann" && e.boann.ok === false && e.lisflood.ok) fixes.unshift({ label: "Use LISFLOOD-FP", action: { kind: "model", model: "lisflood" } });
   const nd = o.profile === "nd";
   const lis = (): { tone: Tone; text: string } =>
     e.lisflood.ok
@@ -397,6 +399,9 @@ export function fixButton(fix: string | null | undefined): { label: string; acti
       return { label: "Locate ANUGA…", action: { kind: "engine", job: "locate_anuga" } };
     case "choose_engine":
       return { label: "Use Boann", action: { kind: "model", model: "boann" } };
+    // Boann cannot run on this computer (engines.py boann_device: no Metal GPU, no CPU build, no compiler).
+    case "choose_lisflood":
+      return { label: "Use LISFLOOD-FP", action: { kind: "model", model: "lisflood" } };
     default:
       return null;
   }
