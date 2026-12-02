@@ -6,8 +6,9 @@ from its own layers, decided in the desk and saved where DamSafety Hazard keeps 
   run applies (DamSafety_Hazard/facility_review.py): Confirmed, Set trains per day (the class is worked out again with
   the engineer's count) or Excluded (not overtopped: the stretch leaves the class).
 - Bridges, culverts and crossings in the flood (Bridges_Culverts_Crossings.gpkg, Flooded = Yes): Overtopped: yes /
-  Overtopped: no in the same file (washed out is saved as Overtopped: yes with the words in the note: Hazard has no
-  separate washed-out decision).
+  Overtopped: no / Overtopped: washed out in the same file. Washed out is now its own decision string
+  ("Overtopped: washed out"), so the engineer's note stays clean; older files that saved it as Overtopped: yes with
+  the words in the note are still read back as washed (back-compat).
 - Dams in series (Dams_In_Series.gpkg, Flooded = Yes): confirm or dismiss. Hazard keeps no decision for these, so the
   desk writes <dam folder>/reviews/judgment_reviews.json (+ .csv), the shared store a later plugin change can read
   (docs/HANDOFF.md). A listed dam with this dam's own NID id is dismissed automatically, with a note.
@@ -42,6 +43,7 @@ POINT_MATCH_FT = 30.0
 KIND_RAIL, KIND_CROSSING = "Railroad", "Crossing"
 DEC_CONFIRMED, DEC_EXCLUDED, DEC_SET_TRAINS = "Confirmed", "Excluded", "Set trains per day"
 DEC_OVER_YES, DEC_OVER_NO, DEC_NOTE = "Overtopped: yes", "Overtopped: no", "Note"
+DEC_OVER_WASHED = "Overtopped: washed out"
 
 DESK_DIR = "reviews"
 DESK_FILE = "judgment_reviews.json"
@@ -210,6 +212,8 @@ def _facility_decision(row: dict) -> dict:
         code = "exclude"
     elif low.startswith("overtopped: no") or low.startswith("not overtopped") or low.startswith("overtopped no"):
         code = "not"
+    elif low.startswith(DEC_OVER_WASHED.lower()) or low.startswith("overtopped washed"):
+        code = "washed"
     elif low.startswith("overtopped"):
         code = "washed" if note.lower().startswith("washed out") else "overtopped"
     else:
@@ -555,10 +559,10 @@ def _facility_row(it: dict, d: dict, reviewer: str, day: str, stamp: str) -> dic
         auto = it.get("category") or ""
         if d["decision"] == "not":
             dec = DEC_OVER_NO
+        elif d["decision"] == "washed":
+            dec = DEC_OVER_WASHED
         else:
             dec = DEC_OVER_YES
-            if d["decision"] == "washed":
-                note = "washed out" + (f": {note}" if note else "")
         detail = " ".join(x for x in (it.get("category") or "", it.get("structNo") or "",
                                       "over " + it["crosses"] if it.get("crosses") else "",
                                       "({})".format(it.get("source") or "")) if x)
