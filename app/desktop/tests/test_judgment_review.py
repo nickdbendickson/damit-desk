@@ -197,7 +197,9 @@ class Tests(Base):
         self.assertEqual((trains["Reviewer"], trains["Saved_By"], trains["CRS"]), ("N. Engineer", "DamIT Desk", "EPSG:5070"))
         self.assertTrue(trains["Saved_At"].startswith(trains["Date"]))
         self.assertEqual(rows[("Railroad", "Excluded")]["Note"], "not overtopped")
-        self.assertEqual(rows[("Crossing", "Overtopped: yes")]["Note"], "washed out: approach fill")
+        # washed out is its own decision string now; the engineer's note stays clean (no "washed out:" prefix)
+        self.assertEqual(rows[("Crossing", "Overtopped: washed out")]["Note"], "approach fill")
+        self.assertNotIn(("Crossing", "Overtopped: yes"), rows)
         self.assertIn(("Crossing", "Overtopped: no"), rows)
         # read back onto the same items
         after = {i["key"]: i for i in self.listed()["items"]}
@@ -206,6 +208,14 @@ class Tests(Base):
         self.assertEqual(after[adt525]["decision"]["decision"], "washed")
         self.assertEqual(after[adt59]["decision"]["decision"], "not")
         self.assertEqual(after[adt59]["decision"]["savedBy"], "desk")
+
+    def test_washed_out_is_its_own_decision_and_old_files_still_read_as_washed(self):
+        # The new first-class decision string round-trips back to the "washed" code, with a clean note.
+        new = jr._facility_decision({"Decision": "Overtopped: washed out", "Note": "approach fill"})
+        self.assertEqual((new["decision"], new["note"]), ("washed", "approach fill"))
+        # Back-compat: a pre-existing file saved washed out as Overtopped: yes with the words in the note.
+        old = jr._facility_decision({"Decision": "Overtopped: yes", "Note": "washed out: approach fill"})
+        self.assertEqual(old["decision"], "washed")
 
     def test_saving_again_replaces_the_row_and_keeps_other_rows_and_columns(self):
         path = self.dam_dir / "outputs" / jr.FACILITY_FILE
