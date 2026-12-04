@@ -75,28 +75,17 @@ jobs:
         if: runner.os == 'Linux'
         run: git diff --exit-code -- desktop/damit_desktop/web
 
-  engine-sync:
-    # The desk engine must match ND Crest's (DWR_Plugins dwr_crest/, private). Runs only when the repository has a
-    # DWR_PLUGINS_TOKEN secret that can read DWR_Plugins; otherwise it says it was skipped.
+  engine-core:
+    # The shared crest engine core (the files in app/scripts/core-manifest.json) is byte-identical across damit-desk,
+    # damit and DWR_Plugins. The only per-app values (datum grid, caveat wording, product name, build version) live in
+    # app/src/lib/crest/engine-config.ts, which is NOT a core file. This verifies the committed core files match the
+    # manifest; regenerate it with `node app/scripts/check-engine-core.mjs --write` after an intended engine change.
+    # No DWR_PLUGINS_TOKEN needed — the pinned-hash check runs locally, replacing the old line-by-line dwr_crest sync.
     runs-on: ubuntu-latest
-    env:
-      HAS_TOKEN: ${{ secrets.DWR_PLUGINS_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v4
-      - name: No DWR_Plugins token
-        if: env.HAS_TOKEN != 'true'
-        run: echo "::notice::Engine sync with DWR_Plugins dwr_crest skipped (add a DWR_PLUGINS_TOKEN secret to run it)."
-      - uses: actions/checkout@v4
-        if: env.HAS_TOKEN == 'true'
-        with:
-          repository: nickdbendickson/DWR_Plugins
-          token: ${{ secrets.DWR_PLUGINS_TOKEN }}
-          path: dwr-ref
-          sparse-checkout: dwr_crest
       - uses: actions/setup-node@v4
-        if: env.HAS_TOKEN == 'true'
         with:
           node-version: "24"
-      - name: Engine sync with dwr_crest
-        if: env.HAS_TOKEN == 'true'
-        run: node app/scripts/check-engine-sync.mjs --other dwr-ref
+      - name: Check engine core against the manifest
+        run: node app/scripts/check-engine-core.mjs
