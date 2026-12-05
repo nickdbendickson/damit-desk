@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Batch: one dam length for the line and the breach.** When the inventory has no dam length (307 of the 948 ND NID
+  main dams), the batch drew the synthesized dam line 600 ft long but left the record's length blank, so the engine
+  used its own 100 ft fallback and capped the breach width at 100 ft, lowering the peak flow. The assumed 600 ft is now
+  written into the record (`ASSUMED_LENGTH_FT`), so the line and the breach cap agree, and the record's note says the
+  length was assumed. Peak flows can go up on dams whose breach equation gives a width over 100 ft. Desk picks with a
+  typed length are unchanged.
 - **Storage: DWR max pool when the NID has no usable Max Storage** (North Dakota profile). When the NID's Max Storage is
   blank, or below its Normal Storage (so V fell back to the Normal Storage), and DWR's Dams layer gives a larger
   max-pool storage (`max_pool_v`), V is now the DWR value, with DWR provenance and a chip that says so. A smaller DWR
