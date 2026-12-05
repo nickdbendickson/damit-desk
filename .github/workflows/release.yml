@@ -1,0 +1,71 @@
+name: release
+
+# Builds a GitHub Release of DamIT Desk: one zip of the desk (launchers, the Python app and its committed web
+# bundle, icons, docs) and SHA256SUMS. The plugins, QGIS and the flood models are not in it: they come from the
+# suite installer in nickdbendickson/damit (suite_install/), which also ships the desk inside its full package
+# (suite_install/tools/make_package.sh --desk).
+#
+# Starts on a tag vX.Y.Z (git tag -a v0.2.0 -m "DamIT Desk 0.2.0" && git push origin v0.2.0), or by hand
+# (Actions > release > Run workflow: a draft release named after the commit, to look at the zip without
+# publishing). A tag must match app/package.json's version and have its own "## X.Y.Z" heading in CHANGELOG.md;
+# that section is the release text.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write          # create the release
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    # every check a push runs (headless desk tests on three OSes, Boann on Windows, the web desk, the engine core)
+    uses: ./.github/workflows/test.yml
+
+  release:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version, tag and changelog agree
+        id: ver
+        run: |
+          ver=$(python3 -c "import json; print(json.load(open('app/package.json'))['version'])")
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            [ "$GITHUB_REF_NAME" = "v$ver" ] || { echo "tag $GITHUB_REF_NAME does not match app/package.json version $ver"; exit 1; }
+          fi
+          python3 - "$ver" > release-notes.md <<'PY'
+          import re, sys
+          ver = sys.argv[1]
+          text = open("CHANGELOG.md", encoding="utf-8").read()
+          m = re.search(r"^## " + re.escape(ver) + r"\b.*?$(.*?)(?=^## |\Z)", text, re.S | re.M)
+          if not m:
+              sys.exit("CHANGELOG.md has no '## {}' section".format(ver))
+          print(m.group(1).strip())
+          PY
+          if [ "$GITHUB_REF_TYPE" != tag ]; then echo "(draft built by hand from ${GITHUB_SHA})" >> release-notes.md; fi
+      - name: Desk zip + SHA256SUMS
+        run: |
+          name="damit-desk-${{ steps.ver.outputs.version }}"
+          [ "$GITHUB_REF_TYPE" = tag ] || name="${name}-${GITHUB_SHA::7}"
+          mkdir -p dist
+          # the committed tree only (no node_modules, no build output); the web bundle is committed and checked
+          git archive --format=zip --prefix="${name}/" -o "dist/${name}.zip" HEAD -- . ':!.github'
+          (cd dist && sha256sum *.zip > SHA256SUMS && cat SHA256SUMS)
+      - name: GitHub Release (a draft when started by hand)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('manual-{0}', github.sha) }}
+          name: DamIT Desk ${{ github.ref_type == 'tag' && github.ref_name || format('draft {0}', github.sha) }}
+          draft: ${{ github.ref_type != 'tag' }}
+          body_path: release-notes.md
+          files: |
+            dist/*.zip
+            dist/SHA256SUMS
