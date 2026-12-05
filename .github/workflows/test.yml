@@ -2,6 +2,7 @@ name: desk
 on:
   push:
   pull_request:
+  workflow_call:        # release.yml runs the same checks before it builds the release zip
 jobs:
   tests:
     strategy:

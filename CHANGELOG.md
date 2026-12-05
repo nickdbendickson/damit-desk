@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Release workflow.** A tag `vX.Y.Z` (matching `app/package.json` and a `## X.Y.Z` heading here) runs every
+  check and publishes a GitHub Release with `damit-desk-X.Y.Z.zip` and `SHA256SUMS`; that changelog section is the
+  release text. Run by hand it makes a draft. No desk behaviour changes.
 - **Batch CSV: data-gap columns and a review list.** Three new columns at the end of the batch CSV (existing columns
   keep their place): `nid_hazard` (as reported; never a screen input), `data_gaps` (what the inventory left blank or
   stood in for: no location / height / storage, length assumed, storage = normal (no max), storage = DWR max pool,
