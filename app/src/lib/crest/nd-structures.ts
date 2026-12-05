@@ -52,6 +52,7 @@ export function makeNdStructures(nd: Pick<NdData, "dams" | "dwr">, bundle: Struc
         lengthFt: d.lengthFt,
         year: d.yearCompleted,
         hazard: d.nidHazard ?? null,
+        storageFrom: Number.isFinite(v.value) && v.value > 0 ? v.chip : null,
         purpose: d.purpose,
         huc8: w?.huc8 ?? null,
         alias: w?.alias ?? null,

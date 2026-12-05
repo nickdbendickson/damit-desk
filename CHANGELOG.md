@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Batch CSV: data-gap columns and a review list.** Three new columns at the end of the batch CSV (existing columns
+  keep their place): `nid_hazard` (as reported; never a screen input), `data_gaps` (what the inventory left blank or
+  stood in for: no location / height / storage, length assumed, storage = normal (no max), storage = DWR max pool,
+  hazard undetermined) and `review_missing_data` (yes for a High / Significant / 500 ac-ft-or-more structure that
+  cannot be screened). `scripts/batch-dams.mjs` also writes `data-gaps-review.csv`: every structure of the loaded
+  inventory, not only the selection, that is High / Significant / large but has no location, height or storage, High
+  first. Rows written by an older batch.jsonl leave the new columns blank. No screen result changes.
 - **Batch: one dam length for the line and the breach.** When the inventory has no dam length (307 of the 948 ND NID
   main dams), the batch drew the synthesized dam line 600 ft long but left the record's length blank, so the engine
   used its own 100 ft fallback and capped the breach width at 100 ft, lowering the peak flow. The assumed 600 ft is now

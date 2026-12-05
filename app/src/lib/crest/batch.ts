@@ -79,6 +79,8 @@ export type Structure = {
   year: number | null;
   /** Hazard as reported to the NID (FEMA class); never used by the screen. */
   hazard: string | null;
+  /** Which value V is (the storage chip: "NID Max Storage", "NID Normal Storage (no max reported)", DWR max pool…). */
+  storageFrom?: string | null;
   purpose: string | null;
   /** USGS WBD HUC8 watershed, "Name (code)", when a caller has it (the NID extract does not carry it). */
   huc8: string | null;
@@ -106,6 +108,7 @@ export function makeStructures(nd: Pick<NidData, "dams">): Structure[] {
       lengthFt: d.lengthFt,
       year: d.yearCompleted,
       hazard: d.nidHazard ?? null,
+      storageFrom: Number.isFinite(v.value) && v.value > 0 ? v.chip : null,
       purpose: d.purpose,
       huc8: null,
       alias: null,
@@ -189,6 +192,63 @@ export function missingData(s: Structure): string | null {
   if (s.heightFt == null) miss.push("height");
   if (s.storageAcFt == null) miss.push("storage");
   return miss.length ? `No ${miss.length > 1 ? `${miss.slice(0, -1).join(", ")} or ${miss[miss.length - 1]}` : miss[0]} in the inventory.` : null;
+}
+
+/** Storage (ac-ft) from which a structure counts as large for the data-gap review (the large-flood line). */
+export const REVIEW_LARGE_ACFT = 500;
+
+/**
+ * What the inventory left blank or stood in for, as short tags (empty when nothing). A structure missing location,
+ * height or storage is never screened (needs-data); the others run on a stand-in that the tag names:
+ *   "no location", "no height", "no storage"   never screened
+ *   "length assumed"                           no dam length; the batch assumes ASSUMED_LENGTH_FT
+ *   "storage = normal (no max)"                the NID has no usable Max Storage and nothing larger stood in
+ *   "storage = DWR max pool"                   the NID has no usable Max Storage; DWR's max-pool storage stood in
+ *   "hazard undetermined" / "no hazard"        the NID hazard is Undetermined or blank (never a screen input)
+ */
+export function dataGaps(s: Structure): string[] {
+  const out: string[] = [];
+  if (s.lat == null || s.lon == null) out.push("no location");
+  if (s.heightFt == null) out.push("no height");
+  if (s.storageAcFt == null) out.push("no storage");
+  if (s.lengthFt == null || !(s.lengthFt > 0)) out.push("length assumed");
+  if (s.storageAcFt != null && s.storageFrom) {
+    if (/^DWR max-pool/.test(s.storageFrom) && s.kind === "nid") out.push("storage = DWR max pool");
+    else if (/Normal Storage/.test(s.storageFrom)) out.push("storage = normal (no max)");
+  }
+  if (s.hazard === "Undetermined") out.push("hazard undetermined");
+  else if (!s.hazard && s.kind === "nid") out.push("no hazard");
+  return out;
+}
+
+/**
+ * True for a structure that matters (NID hazard High or Significant, or storage at or over REVIEW_LARGE_ACFT) but
+ * cannot be screened because the inventory has no location, height or storage: these are the dams a screen silently
+ * leaves out, so they go on the review list for someone to fill in.
+ */
+export function needsDataReview(s: Structure): boolean {
+  const important = s.hazard === "High" || s.hazard === "Significant" || (s.storageAcFt ?? 0) >= REVIEW_LARGE_ACFT;
+  return important && missingData(s) != null;
+}
+
+export const DATA_GAP_CSV_HEAD = ["id", "kind", "name", "county", "nid_hazard", "height_ft", "storage_acft", "storage_from", "missing", "data_gaps"];
+
+/**
+ * The data-gap review list: every structure that needsDataReview (High / Significant / large but not screenable),
+ * High first, then Significant, then by storage. Not limited to a selection: the point is what a screen leaves out.
+ */
+export function dataGapReviewCsv(structures: Structure[], meta: BatchCsvMeta = {}): string {
+  const rank = (s: Structure) => (s.hazard === "High" ? 0 : s.hazard === "Significant" ? 1 : 2);
+  const list = structures.filter(needsDataReview).sort((a, b) => rank(a) - rank(b) || (b.storageAcFt ?? 0) - (a.storageAcFt ?? 0) || a.id.localeCompare(b.id));
+  const now = meta.now ?? new Date();
+  const head = [
+    `# Data-gap review: structures with NID hazard High or Significant, or storage >= ${REVIEW_LARGE_ACFT} ac-ft, that no batch screen can run (no location, height or storage in the inventory). Fill these in, then screen them.`,
+    `# DamIT Desk ${CREST_VERSION}. Written ${now.toISOString().slice(0, 10)}. ${list.length} of ${structures.length} structures.`,
+  ];
+  const lines = list.map((s) =>
+    [s.id, KIND_LABEL[s.kind] ?? s.kind, s.label, s.county, s.hazard, s.heightFt, s.storageAcFt, s.storageFrom ?? null, missingData(s), dataGaps(s).join("; ")].map(csvCell).join(","),
+  );
+  return [...head, DATA_GAP_CSV_HEAD.join(","), ...lines].join("\n") + "\n";
 }
 
 /**
@@ -484,6 +544,12 @@ export type BatchRow = {
   structuresFlooded: number | null;
   triage: Pick<Triage, "recommendation" | "label" | "confidence" | "edgeShiftM" | "summary"> | null;
   seconds: number;
+  /** NID hazard as reported (never a screen input). Optional: rows written before 2026-12-05 lack it. */
+  hazard?: string | null;
+  /** dataGaps() of the structure, "; "-joined; null when nothing is missing. Optional as above. */
+  dataGaps?: string | null;
+  /** needsDataReview(): High / Significant / large and not screenable. Optional as above. */
+  reviewMissingData?: boolean;
 };
 
 export type BatchDeps = {
@@ -518,6 +584,9 @@ export type BatchDeps = {
 };
 
 const emptyRow = (s: Structure, status: BatchStatus, reason: string | null, seconds = 0): BatchRow => ({
+  hazard: s.hazard,
+  dataGaps: dataGaps(s).join("; ") || null,
+  reviewMissingData: needsDataReview(s),
   id: s.id,
   kind: s.kind,
   label: s.label,
@@ -839,6 +908,9 @@ export const BATCH_CSV_HEAD = [
   "confidence",
   "edge_shift_m",
   "note",
+  "nid_hazard",
+  "data_gaps",
+  "review_missing_data",
 ];
 
 /** What the CSV's comment rows say about the run: the NID extract's pull time and when the file was written. */
@@ -899,6 +971,9 @@ export function batchCsv(rows: BatchRow[], meta: BatchCsvMeta = {}): string {
       r.triage?.confidence,
       r.triage?.edgeShiftM == null ? null : Math.round(r.triage.edgeShiftM),
       r.reason ?? r.triage?.summary,
+      r.hazard ?? null,
+      r.dataGaps ?? null,
+      r.reviewMissingData == null ? null : r.reviewMissingData ? "yes" : "no",
     ]
       .map(csvCell)
       .join(","),

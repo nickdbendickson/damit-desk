@@ -69,7 +69,7 @@ describe("the exports use it", () => {
     const csv = batchCsv([row]);
     const line = csv.trim().split("\n").find((l) => l.startsWith("ND00001,"))!;
     assert.ok(line.includes("\"'=cmd|' /C calc'!A0\""), line);
-    assert.ok(line.endsWith("\"'-no height\""), line);
+    assert.ok(line.includes(",\"'-no height\","), line);
     assert.ok(!/,=cmd/.test(line));
   });
 
