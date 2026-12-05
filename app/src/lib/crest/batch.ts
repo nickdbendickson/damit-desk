@@ -234,6 +234,14 @@ export const BROWSER_BATCH_WARN = 300;
 // ---------------------------------------------------------------- the auto-derived record
 
 export const CREST_SNAP_M = 30;
+/**
+ * Dam length (ft) an auto-derived record assumes when the inventory has none. It is written INTO the record, so the
+ * synthesized dam line and the engine's breach-width cap read the same length. (Before 2026-12-05 the line was drawn
+ * 600 ft long while the record kept a blank length, which the engine replaces with its own 100 ft fallback: the breach
+ * was capped at 100 ft wide on a 600 ft line, lowering the peak flow.) 600 ft rarely caps the breach width, so a
+ * missing length does not lower the peak; the row's data_gaps column says it was assumed.
+ */
+export const ASSUMED_LENGTH_FT = 600;
 export const DOWNHILL_R_M = 500;
 const M_PER_DEG_LAT = 110574;
 const FT_PER_M = 1 / 0.3048;
@@ -386,10 +394,14 @@ export function deriveRecord(
     };
   }
   dam.demCrestFt = d.crestFt;
-  const len = Number.isFinite(dam.lengthFt) && dam.lengthFt > 0 ? dam.lengthFt : 600;
-  dam.geometry = synthGeometry(lon, lat, d.u, len);
+  const lengthAssumed = !(Number.isFinite(dam.lengthFt) && dam.lengthFt > 0);
+  if (lengthAssumed) {
+    dam.lengthFt = ASSUMED_LENGTH_FT;
+    // No provenance entry: the length is not from any inventory. The record's note says it was assumed.
+  }
+  dam.geometry = synthGeometry(lon, lat, d.u, dam.lengthFt);
   const bearingDeg = Math.round((((Math.atan2(d.u[0], d.u[1]) * 180) / Math.PI + 360) % 360) * 10) / 10;
-  dam.sampleNote = `Batch record (auto-derived ${asOf}): crest ${crestFrom === "DWR" ? "from DWR (NAVD 88)" : `from ${demLabel} at the NID point`} ${dam.crestFt.toFixed(1)} ft, streambed ${dam.streambedFt.toFixed(1)} ft, downstream bearing ${bearingDeg}° from the ${demLabel} downhill, dam line synthesized. A stand-in for a surveyed record: check the point, the crest and the direction before relying on it.`;
+  dam.sampleNote = `Batch record (auto-derived ${asOf}): crest ${crestFrom === "DWR" ? "from DWR (NAVD 88)" : `from ${demLabel} at the NID point`} ${dam.crestFt.toFixed(1)} ft, streambed ${dam.streambedFt.toFixed(1)} ft, downstream bearing ${bearingDeg}° from the ${demLabel} downhill, dam line synthesized${lengthAssumed ? `, dam length ${ASSUMED_LENGTH_FT} ft assumed (none in the inventory)` : ""}. A stand-in for a surveyed record: check the point, the crest and the direction before relying on it.`;
   return { ok: true, dam, derived: { crestFt: d.crestFt, crestFrom, bearingDeg, u: d.u } };
 }
 
@@ -438,7 +450,7 @@ export async function aimAlongChannel(
   if (!tr.ok) return { dam, aim: null };
   const aim = channelAim(tr.centerline.pts, u);
   if (!aim) return { dam, aim: null };
-  const len = Number.isFinite(dam.lengthFt) && dam.lengthFt > 0 ? dam.lengthFt : 600;
+  const len = Number.isFinite(dam.lengthFt) && dam.lengthFt > 0 ? dam.lengthFt : ASSUMED_LENGTH_FT;
   const geometry = { ...dam.geometry, ...synthGeometry(dam.lon!, dam.lat!, aim.u, len) };
   const note = ` Re-aimed along the traced channel: bearing ${aim.bearingDeg}° (chord to ${(aim.chordM / 1000).toFixed(1)} km down the channel), from the ${aim.fromDeg}° downhill.`;
   return { dam: { ...dam, geometry, sampleNote: (dam.sampleNote ?? "") + note }, aim };

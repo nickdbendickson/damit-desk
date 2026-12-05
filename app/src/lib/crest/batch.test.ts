@@ -1,5 +1,6 @@
 // Batch screening (batch.ts): the structure list, the selection, the auto-derived record and one structure through the
 // desk's own path on a synthetic valley (no network).
+import { analyze } from "./engine.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
@@ -13,6 +14,7 @@ import {
   batchCsvName,
   DAM_RETRY_MS,
   deriveFromDem,
+  ASSUMED_LENGTH_FT,
   deriveRecord,
   estimateSeconds,
   facets,
@@ -185,6 +187,21 @@ describe("auto-derived record", () => {
     assert.match(dam.sampleNote ?? "", /auto-derived/);
     const local = deriveRecord(S(), g, undefined, "local DEM");
     assert.equal(local.ok && local.derived.crestFrom, "local DEM");
+  });
+
+  it("a blank inventory length is written into the record, so the dam line and the engine's breach cap agree", async () => {
+    const g = await fakeDem(nearRequest(LON, LAT));
+    const r = deriveRecord(S({ lengthFt: null }), g);
+    assert.ok(r.ok);
+    if (!r.ok) return;
+    assert.equal(r.dam.lengthFt, ASSUMED_LENGTH_FT);
+    assert.match(r.dam.sampleNote ?? "", /dam length 600 ft assumed/);
+    // The engine reads the same length, so its breach width is no longer capped by its own 100 ft fallback.
+    const res = analyze(r.dam);
+    const blankInEngine = analyze({ ...r.dam, lengthFt: Number.NaN });
+    assert.ok(res.breach.widthFt >= blankInEngine.breach.widthFt, "the assumed length never narrows the breach");
+    const given = deriveRecord(S({ lengthFt: 250 }), g);
+    assert.equal(given.ok && given.dam.lengthFt, 250, "an inventory length is kept");
   });
 
   it("refuses a structure without height or storage", async () => {
