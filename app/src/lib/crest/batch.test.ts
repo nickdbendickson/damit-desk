@@ -15,6 +15,9 @@ import {
   DAM_RETRY_MS,
   deriveFromDem,
   ASSUMED_LENGTH_FT,
+  dataGapReviewCsv,
+  dataGaps,
+  needsDataReview,
   deriveRecord,
   estimateSeconds,
   facets,
@@ -477,5 +480,36 @@ describe("two-pass aim on a bending valley (DWR-2662-like)", () => {
     const { row } = await runStructure(s, { fetchDem: bendDem, fetchNd911: noNd911 });
     assert.equal(row.status, "done");
     assert.ok(row.bearingDeg! > 25 && row.bearingDeg! < 80, `row bearing ${row.bearingDeg}`);
+  });
+});
+
+describe("data gaps", () => {
+  it("tags what the inventory left blank or stood in for", () => {
+    assert.deepEqual(dataGaps(S()), []);
+    assert.deepEqual(dataGaps(S({ lengthFt: null, hazard: "Undetermined" })), ["length assumed", "hazard undetermined"]);
+    assert.deepEqual(dataGaps(S({ heightFt: null, storageAcFt: null })), ["no height", "no storage"]);
+    assert.deepEqual(dataGaps(S({ storageFrom: "NID Normal Storage (no max reported)" })), ["storage = normal (no max)"]);
+    assert.deepEqual(dataGaps(S({ storageFrom: "DWR max-pool storage (NID has no usable Max Storage)" })), ["storage = DWR max pool"]);
+  });
+  it("puts High / Significant / large structures that cannot be screened on the review list, High first", () => {
+    const list = [
+      S({ id: "A", hazard: "Low", heightFt: null }),
+      S({ id: "B", hazard: "Significant", storageAcFt: null }),
+      S({ id: "C", hazard: "High", heightFt: null }),
+      S({ id: "D", hazard: "Low", storageAcFt: 900, heightFt: null }),
+      S({ id: "E", hazard: "High" }),
+    ];
+    assert.deepEqual(list.filter(needsDataReview).map((s) => s.id), ["B", "C", "D"]);
+    const csv = dataGapReviewCsv(list).trim().split("\n");
+    assert.equal(csv.length, 2 + 1 + 3);
+    assert.deepEqual(csv.slice(3).map((l) => l.split(",")[0]), ["C", "B", "D"]);
+  });
+  it("a row carries the hazard and its gaps, and the CSV adds them as the last three columns", async () => {
+    const { row } = await runStructure(S({ lengthFt: null, hazard: "High" }), { fetchDem: fakeDem, fetchNd911: noNd911 });
+    assert.equal(row.hazard, "High");
+    assert.equal(row.dataGaps, "length assumed");
+    assert.equal(row.reviewMissingData, false);
+    const last = batchCsv([row]).trim().split("\n").pop()!;
+    assert.ok(last.endsWith(",High,length assumed,no"), last);
   });
 });

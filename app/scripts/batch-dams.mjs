@@ -22,7 +22,8 @@
  * read: starting pool, failure mode, breach equation, Manning's n) instead of Crest's built-in values.
  *
  * Writes <dir>/batch.jsonl (one row per structure, appended as each finishes) and <dir>/batch.csv (sorted, rewritten
- * at the end and every 25 rows). --list prints the selection and the time estimate without running anything.
+ * at the end and every 25 rows), and <dir>/data-gaps-review.csv: every dam of the loaded inventory (not just the
+ * selection) with NID hazard High or Significant, or 500 ac-ft or more, that cannot be screened for missing data. --list prints the selection and the time estimate without running anything.
  * Needs the 3DEP terrain service and the ND GIS Hub 911 service.
  */
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from "node:fs";
@@ -32,7 +33,7 @@ import { fileURLToPath } from "node:url";
 import { localDemFetcher } from "./local-dem.mjs";
 import { fetchFlowlines } from "../src/lib/crest/flowlines.ts";
 import { applyDefaults, mergeDefaults, readDefaultsFile, recordDefaults } from "../src/lib/crest/settings.ts";
-import { DEFAULT_STATUSES, batchCsv, batchCsvMeta, estimateSeconds, loadStructures, makeStructures, runBatch, selectStructures } from "../src/lib/crest/batch.ts";
+import { DEFAULT_STATUSES, batchCsv, batchCsvMeta, dataGapReviewCsv, estimateSeconds, loadStructures, makeStructures, runBatch, selectStructures } from "../src/lib/crest/batch.ts";
 import { makeNidData } from "../src/lib/crest/nid-dams.ts";
 
 /**
@@ -136,6 +137,7 @@ export async function main(argv, log = console.log) {
     return { selected: sel.length };
   }
   mkdirSync(o.out, { recursive: true });
+  writeFileSync(join(o.out, "data-gaps-review.csv"), dataGapReviewCsv(structures));
   const jsonl = join(o.out, "batch.jsonl");
   const rows = existsSync(jsonl) ? parseJsonl(readFileSync(jsonl, "utf8"), (m) => log(m)) : [];
   // Resume skips only dams that finished; a "failed" row (e.g. the 3DEP/911 service was down)
