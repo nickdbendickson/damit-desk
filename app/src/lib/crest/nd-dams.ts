@@ -256,26 +256,44 @@ export function heightFor(d: NdDam, dwr?: DwrDam): HeightPick {
   return { value: Number.NaN, src: "NID", field: "NID Height (Ft)", rounded: true };
 }
 
-export type StorageChip = { value: number; chip: string; warning: string | null; rangeNote: string | null };
-/** Decision 2: V = NID Storage; chip says which value it is. */
-export function storageFor(d: NdDam): StorageChip {
-  const v = d.nidStorageAcFt ?? Number.NaN;
+export type StorageChip = { value: number; chip: string; warning: string | null; rangeNote: string | null; src: "NID" | "DWR" };
+/**
+ * Decision 2: V = NID Storage; chip says which value it is. When the NID has no usable Max Storage (blank, or below its
+ * Normal Storage, so V fell back to the Normal Storage) and DWR's Dams layer gives a larger max-pool storage
+ * (max_pool_v), V is the DWR max-pool storage instead: storage at the top of dam, the conservative value. A DWR value at
+ * or below the Normal Storage is ignored (V never goes down).
+ */
+export function storageFor(d: NdDam, dwr?: Pick<DwrDam, "maxPoolStorageAcFt">): StorageChip {
+  let v = d.nidStorageAcFt ?? Number.NaN;
   const max = d.maxStorageAcFt;
   const normal = d.normalStorageAcFt;
   let chip = "NID Max Storage";
   let warning: string | null = null;
+  let src: "NID" | "DWR" = "NID";
   if (max == null || (normal != null && max < normal)) {
-    chip = "NID Normal Storage (no max reported)";
-    warning =
-      max == null
-        ? "The NID reports no Max Storage for this dam, so V is the Normal Storage. Storage at the top of dam is likely larger; check the dam file."
-        : `The NID's Max Storage (${fmtInt(max)} ac-ft) is below its Normal Storage, so V is the Normal Storage. Check the dam file.`;
+    const pool = dwr?.maxPoolStorageAcFt;
+    if (d.source !== "DWR" && pool != null && Number.isFinite(pool) && pool > (Number.isFinite(v) ? v : 0)) {
+      const was = Number.isFinite(v) ? `${fmtInt(v)} ac-ft` : "blank";
+      v = pool;
+      src = "DWR";
+      chip = "DWR max-pool storage (NID has no usable Max Storage)";
+      warning =
+        max == null
+          ? `The NID reports no Max Storage for this dam (Normal Storage ${was}), so V is DWR's max-pool storage. Check the dam file.`
+          : `The NID's Max Storage (${fmtInt(max)} ac-ft) is below its Normal Storage (${was}), so V is DWR's max-pool storage. Check the dam file.`;
+    } else {
+      chip = "NID Normal Storage (no max reported)";
+      warning =
+        max == null
+          ? "The NID reports no Max Storage for this dam, so V is the Normal Storage. Storage at the top of dam is likely larger; check the dam file."
+          : `The NID's Max Storage (${fmtInt(max)} ac-ft) is below its Normal Storage, so V is the Normal Storage. Check the dam file.`;
+    }
   }
   const rangeNote =
     Number.isFinite(v) && v > 500_000
       ? "Over 500,000 ac-ft: well outside the range of the desk's empirical breach equations (fit to dams mostly under 50,000 ac-ft). Treat the result as indicative only."
       : null;
-  return { value: v, chip, warning, rangeNote };
+  return { value: v, chip, warning, rangeNote, src };
 }
 
 export const REQUIRED_FIELDS = ["heightFt", "storageAcFt", "lengthFt"] as const;
@@ -353,7 +371,7 @@ export function prefillPatch(
   const asOf = data.nidSource.fetchedUtc.slice(0, 10);
   const dwr = data.dwr.get(d.nid);
   const h = heightFor(d, dwr);
-  const v = storageFor(d);
+  const v = storageFor(d, dwr);
   const nan = Number.NaN;
   const prov: Record<string, Provenance> = {};
   const dwrOnly = d.source === "DWR";
@@ -381,7 +399,11 @@ export function prefillPatch(
           }
         : nidP("NID Height (Ft)", h.value, "NID Height (whole ft)");
   if (d.lengthFt != null) prov.lengthFt = nidP("Dam Length (Ft)", d.lengthFt);
-  if (Number.isFinite(v.value)) prov.storageAcFt = nidP(dwrOnly ? "max_pool_v" : "NID Storage (Acre-Ft)", v.value, dwrOnly ? "DWR max-pool storage" : v.chip);
+  if (Number.isFinite(v.value))
+    prov.storageAcFt =
+      v.src === "DWR"
+        ? { src: "DWR", field: "max_pool_v", value: v.value, asOf: dwrAsOf, note: v.chip }
+        : nidP(dwrOnly ? "max_pool_v" : "NID Storage (Acre-Ft)", v.value, dwrOnly ? "DWR max-pool storage" : v.chip);
   if (d.drainageMi2 != null) prov.drainageMi2 = nidP("Drainage Area (Sq Miles)", d.drainageMi2);
 
   const patch: Partial<DamRecord> = {

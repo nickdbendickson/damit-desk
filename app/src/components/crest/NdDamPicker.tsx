@@ -388,7 +388,7 @@ export function NidRecordPanel({ dam }: { dam: DamRecord }) {
   const dugout = data?.dugouts.get(dam.nidId);
   const w1 = nd ? heightWarningOnPick(nd, dwr) : null;
   const w2 = heightWarningOnElevations(dam);
-  const storage = nd ? storageFor(nd) : null;
+  const storage = nd ? storageFor(nd, dwr) : null;
   const ref = nd && dwr ? dwrReference(nd, dwr, dam.heightFt) : null;
   const r = dam.nidRef;
   const fmt = (v: number | null | undefined, u = "") => (v == null ? "—" : `${v.toLocaleString("en-US")}${u}`);
