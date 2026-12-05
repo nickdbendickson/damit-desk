@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Storage: DWR max pool when the NID has no usable Max Storage** (North Dakota profile). When the NID's Max Storage is
+  blank, or below its Normal Storage (so V fell back to the Normal Storage), and DWR's Dams layer gives a larger
+  max-pool storage (`max_pool_v`), V is now the DWR value, with DWR provenance and a chip that says so. A smaller DWR
+  value is ignored, so V never goes down. Applies to the ND dam picker, the record prefill and the ND batch list. In the
+  current bundles this moves V on 6 NID dams, among them ND00567 (86 -> 400 ac-ft) and ND00153 (448 -> 745 ac-ft, now
+  over the 500 ac-ft large-flood line). The US (NID-only) path is unchanged.
+
 ## 0.2.0 (2026-11-27)
 
 New: the class's "why" travels with it. No class result changes.

@@ -35,7 +35,7 @@ export function makeNdStructures(nd: Pick<NdData, "dams" | "dwr">, bundle: Struc
     .map((d) => {
       const dwr = nd.dwr.get(d.nid);
       const h = heightFor(d, dwr);
-      const v = storageFor(d);
+      const v = storageFor(d, dwr);
       const w = huc.get(d.nid);
       return {
         id: d.nid,

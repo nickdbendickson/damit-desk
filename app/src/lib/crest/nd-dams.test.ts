@@ -192,6 +192,21 @@ describe("storage chip", () => {
     assert.match(storageFor(dam("ND00145")).rangeNote!, /Over 500,000 ac-ft/);
     assert.equal(storageFor(dam("ND00199")).rangeNote, null);
   });
+  it("uses DWR max-pool storage when the NID has no usable Max Storage and DWR's is larger; never lowers V", () => {
+    // ND00567: no NID Max Storage, Normal 86 ac-ft, DWR max_pool_v 400 ac-ft.
+    const blank = storageFor(dam("ND00567"), { maxPoolStorageAcFt: 400 });
+    assert.equal(blank.value, 400);
+    assert.equal(blank.src, "DWR");
+    assert.match(blank.chip, /DWR max-pool storage/);
+    // Max below Normal (ND00153: Max 300, Normal 448) also falls through to DWR.
+    const below = storageFor(dam("ND00153"), { maxPoolStorageAcFt: 745 });
+    assert.equal(below.value, 745);
+    assert.equal(below.src, "DWR");
+    // A smaller DWR value is ignored; a dam with a NID Max Storage never looks at DWR.
+    assert.equal(storageFor(dam("ND00567"), { maxPoolStorageAcFt: 33 }).value, 86);
+    assert.equal(storageFor(dam("ND00567"), { maxPoolStorageAcFt: 33 }).src, "NID");
+    assert.equal(storageFor(dam("ND00199"), { maxPoolStorageAcFt: 1e9 }).src, "NID");
+  });
 });
 
 describe("height warnings", () => {
