@@ -15,8 +15,10 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
+# Least privilege: the workflow and the checks it calls (this repo's test.yml and damit's
+# boann_windows.yml) get a read-only token; only the release job below may write.
 permissions:
-  contents: write          # create the release
+  contents: read
 
 concurrency:
   group: release
@@ -26,11 +28,15 @@ jobs:
   checks:
     # every check a push runs (headless desk tests on three OSes, Boann on Windows, the web desk, the engine core)
     uses: ./.github/workflows/test.yml
+    permissions:
+      contents: read
 
   release:
     needs: checks
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: write      # create the release (the only step that writes)
     steps:
       - uses: actions/checkout@v4
       - name: Version, tag and changelog agree
@@ -60,7 +66,8 @@ jobs:
           git archive --format=zip --prefix="${name}/" -o "dist/${name}.zip" HEAD -- . ':!.github'
           (cd dist && sha256sum *.zip > SHA256SUMS && cat SHA256SUMS)
       - name: GitHub Release (a draft when started by hand)
-        uses: softprops/action-gh-release@v2
+        # third-party action pinned to a commit (v2.6.2); update the SHA and comment together
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('manual-{0}', github.sha) }}
           name: DamIT Desk ${{ github.ref_type == 'tag' && github.ref_name || format('draft {0}', github.sha) }}

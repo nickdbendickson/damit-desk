@@ -3,6 +3,8 @@ on:
   push:
   pull_request:
   workflow_call:        # release.yml runs the same checks before it builds the release zip
+permissions:
+  contents: read          # the checks only read the repo
 jobs:
   tests:
     strategy:
