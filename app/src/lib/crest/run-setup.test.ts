@@ -186,11 +186,11 @@ describe("readiness: Terrain and the units hint", () => {
 });
 
 describe("model panel rules", () => {
-  it("Final needs the LISFLOOD-FP or ANUGA tier, a stated datum and known DEM units", () => {
+  it("Final needs LISFLOOD-FP, the ANUGA tier or Boann FV1, a stated datum and known DEM units", () => {
     const d = { ...sample(), statedDatum: "" as const };
     const r = modelRow({ state: STATE({ purpose: "final" }), dam: d, engines: ENGINES(), demCheck: CHECK(), terrain: { kind: "local", path: "x" }, crestFt: 1071 });
     assert.equal(r.tone, "red");
-    assert.match(r.text, /^Final needs the LISFLOOD-FP or the ANUGA tier/);
+    assert.match(r.text, /^Final needs LISFLOOD-FP, the ANUGA tier or Boann's shock-capturing solver \(FV1\)/);
     assert.equal(r.lines.length, 2);
     assert.ok(r.fixes.some((f) => f.label === "Use LISFLOOD-FP"));
     assert.ok(r.fixes.some((f) => f.action.kind === "focus" && f.action.target === '[data-fix="statedDatum"]'));
@@ -204,6 +204,17 @@ describe("model panel rules", () => {
     });
     assert.equal(ok.tone, "green");
     assert.match(ok.text, /^Final: LISFLOOD-FP only/);
+    // Boann's shock-capturing solver (FV1) is a final run; Boann fast is not
+    const fv1 = (solver: string) =>
+      modelRow({
+        state: STATE({ purpose: "final", model: "boann", solver }),
+        dam: { ...sample(), statedDatum: "NAVD88" },
+        engines: ENGINES(),
+        demCheck: CHECK({ units: "meters" }),
+        terrain: { kind: "local", path: "x" },
+      });
+    assert.equal(fv1("shock").tone, "green");
+    assert.equal(fv1("fast").tone, "red");
     // Units chosen by hand count as known, even when the DEM carries none.
     assert.equal(
       modelRow({ state: STATE({ purpose: "final", model: "anuga", units: "feet" }), dam: { ...sample(), statedDatum: "NAVD88" }, engines: ENGINES(), demCheck: CHECK(), terrain: { kind: "local", path: "x" } }).tone,

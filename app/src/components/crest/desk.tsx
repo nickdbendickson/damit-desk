@@ -2814,6 +2814,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
     maxRuns: runSetting(f.maxRuns),
     maxHr: runSetting(f.durationMaxHr),
     route,
+    profile,
   };
   const aoi = useMemo(() => aoiBox(dam), [dam]);
   const rows: ReadyRow[] = [
@@ -3158,7 +3159,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
       </label>
 
       <p className="mt-3 text-sm" data-testid="handoff-run-summary">
-        {f.purpose === "final" ? "Final" : "Screening"} · {floodRunSummary({ model: f.model, solver: f.boannSolver, cellM: dam.lisflood?.cellSizeM, maxRuns: runSetting(f.maxRuns), maxHr: runSetting(f.durationMaxHr), route })}.
+        {f.purpose === "final" ? "Final" : "Screening"} · {floodRunSummary({ model: f.model, solver: f.boannSolver, cellM: dam.lisflood?.cellSizeM, maxRuns: runSetting(f.maxRuns), maxHr: runSetting(f.durationMaxHr), route, profile })}.
       </p>
       <div className="mt-2 flex flex-wrap items-center gap-3">
         <button

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Recommended Boann settings (2026-12-07 Boann settings review).** ND profile: Run the flood model starts on 4 m
+  cells, the DWR Runner's own since 3.136.0 (Boann fast on 4 m is the everyday run); the DamIT profile keeps 10 m. The
+  Final purpose now accepts Boann's shock-capturing solver (FV1) beside LISFLOOD-FP and the ANUGA tier. The retired
+  sub-grid channel solver is no longer offered (its DWR Runner option was relabelled "Retired", so choosing it stopped
+  the run); a saved "subgrid" choice runs fast.
 - **Release workflow.** A tag `vX.Y.Z` (matching `app/package.json` and a `## X.Y.Z` heading here) runs every
   check and publishes a GitHub Release with `damit-desk-X.Y.Z.zip` and `SHA256SUMS`; that changelog section is the
   release text. Run by hand it makes a draft. No desk behaviour changes.

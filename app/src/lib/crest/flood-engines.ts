@@ -35,12 +35,13 @@ export function screenEngineValue(value: string): string {
 /**
  * Boann's solvers when the flood model is Boann (PierreD, 2026-11-30: "should there also be a solver options?"). The value
  * is what the page sends as `boannSolver` (desktop/damit_desktop/qgis_run.py BOANN_SOLVERS). Fast stays the default;
- * the research solvers (MUSCL, DG2, sub-grid FV) stay in QGIS.
+ * the research solvers (MUSCL, DG2, sub-grid FV, NIT) stay in QGIS. PierreD, 2026-12-07 (Boann settings review): fast on
+ * 4 m cells is the everyday run, shock-capturing (FV1) on 4 m cells the final / EAP run; the retired sub-grid channel
+ * solver is gone (a saved "subgrid" reads as fast).
  */
 export const BOANN_SOLVERS: readonly EngineOption[] = [
-  { value: "fast", label: "Fast (ACC, LISFLOOD-FP's scheme)" },
-  { value: "shock", label: "Shock-capturing (FV1): steep, winding valleys; final and EAP runs" },
-  { value: "subgrid", label: "Sub-grid channels: rivers narrower than a cell" },
+  { value: "fast", label: "Fast (ACC, LISFLOOD-FP's scheme): the everyday run, 4 m cells" },
+  { value: "shock", label: "Shock-capturing (FV1) on 4 m cells: final and EAP runs, steep winding valleys" },
   { value: "auto", label: "Recommended for this computer (Boann on a Mac GPU, else LISFLOOD-FP when installed)" },
 ];
 export const DEFAULT_BOANN_SOLVER = "fast";
@@ -54,7 +55,6 @@ export function boannSolverValue(value: string): string {
 const SOLVER_SHORT: Record<string, string> = {
   fast: "fast (ACC)",
   shock: "shock-capturing (FV1)",
-  subgrid: "sub-grid channels",
   auto: "recommended for this computer",
 };
 
@@ -65,8 +65,22 @@ export function runSetting(text: string): number | undefined {
 }
 
 /**
+ * The Runner's starting cell when none is typed: 4 m for the DWR Runner (3.136.0; the ND profile or the DWR runner
+ * CLI route), 10 m for the DamIT Runner (desktop/damit_desktop/qgis_run.py ND_DEFAULT_CELL_M, RUNNER_DEFAULTS).
+ */
+export function defaultCellM(profile?: string, route?: string): number {
+  return profile === "nd" || route === "nd-cli" ? 4 : 10;
+}
+
+/** Final runs: LISFLOOD-FP, the ANUGA tier, or Boann's shock-capturing solver (FV1; PierreD, 2026-12-07). */
+export function finalModelOk(model: string, solver: string): boolean {
+  return model === "lisflood" || model === "anuga" || (model === "boann" && boannSolverValue(solver) === "shock");
+}
+
+/**
  * One line of what "Run the flood model" will run, shown under the selects before Run. The Runner's own defaults
- * (desktop/damit_desktop/qgis_run.py RUNNER_DEFAULTS) fill what is blank: 10 m cells, up to 6 runs, 96 h at most.
+ * (desktop/damit_desktop/qgis_run.py RUNNER_DEFAULTS) fill what is blank: 4 m cells (ND) or 10 m (DamIT), up to 6 runs,
+ * 96 h at most.
  * route: "rundam" (the default), "nd-cli" when Point X and Point Y send the run to the DWR runner CLI, which takes the
  * cell size and the most runs but has no longest-duration setting, or "us-cli" for the DamIT runner CLI, which takes
  * none of them (qgis_run._cli_run_settings).
@@ -78,11 +92,12 @@ export function floodRunSummary(o: {
   maxRuns?: number;
   maxHr?: number;
   route?: "rundam" | "nd-cli" | "us-cli";
+  profile?: string;
 }): string {
   const model = FLOOD_MODELS.find((m) => m.value === o.model) ?? FLOOD_MODELS[0];
   const engine = model.value === "boann" ? `Boann, ${SOLVER_SHORT[boannSolverValue(o.solver)]}` : model.label;
   if (o.route === "us-cli") return `${engine} · through the DamIT runner CLI (Point X and Point Y), with its own run settings`;
-  const cell = o.cellM && o.cellM > 0 ? o.cellM : 10;
+  const cell = o.cellM && o.cellM > 0 ? o.cellM : defaultCellM(o.profile, o.route);
   const runs = o.maxRuns && o.maxRuns > 0 ? o.maxRuns : 6;
   if (o.route === "nd-cli") {
     return `${engine} · ${cell} m cells · up to ${runs} runs · through the DWR runner CLI (Point X and Point Y), which sets its own longest duration`;
