@@ -533,7 +533,7 @@ class SolverTests(Base):
                                 model="boann")
 
     def test_each_solver_sends_its_own_flood_engine_option(self):
-        for solver, index in (("fast", "1"), ("shock", "2"), ("subgrid", "5"), ("auto", "7")):
+        for solver, index in (("fast", "1"), ("shock", "2"), ("auto", "7")):
             result = self.nd_model({**DAM, "boannSolver": solver})
             self.assertTrue(result["ok"], self.lines)
             self.assertIn(f"--FLOOD_ENGINE={index}", self.runs("ndbreach:rundam")[-1], solver)
@@ -542,6 +542,8 @@ class SolverTests(Base):
         self.assertEqual(qr.boann_solver({}), "fast")
         self.assertEqual(qr.boann_solver({"boannSolver": "dg2"}), "fast")
         self.assertEqual(qr.boann_solver({"boannSolver": " Shock "}), "shock")
+        # the retired sub-grid channel solver (Boann 8.8.0) is no longer offered: a saved one runs fast
+        self.assertEqual(qr.boann_solver({"boannSolver": "subgrid"}), "fast")
         result = self.nd_model({**DAM, "boannSolver": "dg2"})
         self.assertTrue(result["ok"], self.lines)
         self.assertIn("--FLOOD_ENGINE=1", self.runs("ndbreach:rundam")[-1])
@@ -555,7 +557,7 @@ class SolverTests(Base):
         self.assertIn("LISFLOOD_EXE=gpu-fv: the Runner runs Boann", self.text())
 
     def test_the_runner_cli_gets_the_solver_word(self):
-        dam = {**DAM, "boannSolver": "subgrid", "lisflood": {"pointX": 600000, "pointY": 5200000}}
+        dam = {**DAM, "boannSolver": "shock", "lisflood": {"pointX": 600000, "pointY": 5200000}}
         dem = self.root / "dem.tif"
         dem.write_bytes(b"x")
         with mock.patch.dict(os.environ, {"DAMIT_ND_CLI": str(self.cli)}), profile_scope("nd"):
@@ -563,7 +565,7 @@ class SolverTests(Base):
                                   model="boann")
         self.assertTrue(result["ok"], self.lines)
         config = json.loads((Path(result["folder"]) / "runner_config.json").read_text(encoding="utf-8"))
-        self.assertEqual(config["model"], {"tier": "lisflood", "lisflood_exe": "gpu-sgc", "elev_datum": "NAVD88"})
+        self.assertEqual(config["model"], {"tier": "lisflood", "lisflood_exe": "gpu-fv", "elev_datum": "NAVD88"})
 
     def test_the_runner_cli_gets_the_run_settings_it_has_keys_for(self):
         # ndbreach_cli.py takes cell_size_m and max_iterations; it has no longest-duration key, so that one is
@@ -571,7 +573,9 @@ class SolverTests(Base):
         dem = self.root / "dem.tif"
         dem.write_bytes(b"x")
         cases = (({"cellSizeM": 5, "maxRuns": 3, "durationMaxHr": 48}, {"cell_size_m": 5.0, "max_iterations": 3}),
-                 ({"cellSizeM": 10, "maxRuns": 6}, {}))
+                 ({"cellSizeM": 4, "maxRuns": 6}, {}),
+                 # the DWR Runner starts on 4 m cells (3.136.0), so a typed 10 m is sent
+                 ({"cellSizeM": 10, "maxRuns": 6}, {"cell_size_m": 10.0}))
         for box, extra in cases:
             self.lines.clear()
             dam = {**DAM, "demPath": str(dem), "lisflood": {"pointX": 600000, "pointY": 5200000, **box}}

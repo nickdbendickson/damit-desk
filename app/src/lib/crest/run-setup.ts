@@ -9,7 +9,7 @@
  * (desktop/damit_desktop/dem_fetch.py dem_check) and GET /api/work/check (qgis_run.work_check).
  */
 import { nidIdProblem, runBlockers } from "./checklist.ts";
-import { DEFAULT_BOANN_SOLVER, DEFAULT_FLOOD_MODEL, DEFAULT_SCREEN_ENGINE, FLOOD_MODELS, floodRunSummary } from "./flood-engines.ts";
+import { DEFAULT_BOANN_SOLVER, DEFAULT_FLOOD_MODEL, DEFAULT_SCREEN_ENGINE, FLOOD_MODELS, finalModelOk, floodRunSummary } from "./flood-engines.ts";
 import type { FailureFixId } from "./job-errors.ts";
 import type { BreachMethod, DamRecord, StepId } from "./types.ts";
 
@@ -87,7 +87,7 @@ export type WorkCheck = { path: string; writable: boolean; problem: string; warn
 
 export type TerrainChoice = { kind: "unavailable" } | { kind: "3dep" } | { kind: "local"; path: string };
 
-/** What the Final purpose needs from the flood model: the LISFLOOD-FP or the ANUGA tier. */
+/** What the Final purpose needs from the flood model: the LISFLOOD-FP or the ANUGA tier, or Boann FV1 (finalModelOk). */
 export const FINAL_MODELS = ["lisflood", "anuga"] as const;
 export const TR60_REASON = "the flood model needs a Froehlich or MacDonald breach; change it on the Breach step";
 
@@ -285,6 +285,7 @@ export type ModelState = {
   maxRuns?: number;
   maxHr?: number;
   route?: "rundam" | "nd-cli" | "us-cli";
+  profile?: string;
 };
 
 /** The Final purpose's rules and the options that cannot run, as the Model row. */
@@ -298,7 +299,7 @@ export function modelRow(o: {
 }): ReadyRow {
   const label = "Model";
   const s = o.state;
-  const summary = floodRunSummary({ model: s.model, solver: s.solver, cellM: s.cellM, maxRuns: s.maxRuns, maxHr: s.maxHr, route: s.route });
+  const summary = floodRunSummary({ model: s.model, solver: s.solver, cellM: s.cellM, maxRuns: s.maxRuns, maxHr: s.maxHr, route: s.route, profile: s.profile });
   const lines: RowLine[] = [];
   const fixes: Fix[] = [];
   const problem = modelOptionProblem({ value: s.model, engines: o.engines, method: o.dam.method });
@@ -307,8 +308,8 @@ export function modelRow(o: {
     fixes.push(o.dam.method === "tr60" ? { label: "Change the breach method", action: { kind: "focus", step: "breach", target: '[data-fix="method"]' } } : { label: "Use LISFLOOD-FP", action: { kind: "model", model: "lisflood" } });
   }
   if (s.purpose === "final") {
-    if (!(FINAL_MODELS as readonly string[]).includes(s.model)) {
-      lines.push({ tone: "red", text: "Final needs the LISFLOOD-FP or the ANUGA tier (Boann and the built-in engine are for screening)" });
+    if (!finalModelOk(s.model, s.solver)) {
+      lines.push({ tone: "red", text: "Final needs LISFLOOD-FP, the ANUGA tier or Boann's shock-capturing solver (FV1); Boann fast and the built-in engine are for screening" });
       fixes.push({ label: "Use LISFLOOD-FP", action: { kind: "model", model: "lisflood" } });
     }
     if (!o.dam.statedDatum) {

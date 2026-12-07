@@ -12,6 +12,8 @@ import {
   FLOOD_MODELS,
   SCREEN_ENGINES,
   boannSolverValue,
+  defaultCellM,
+  finalModelOk,
   floodRoute,
   floodRunSummary,
   runSetting,
@@ -87,8 +89,9 @@ describe("Boann solver and run settings", () => {
   });
 
   it("sends a listed solver, else fast", () => {
-    for (const v of ["fast", "shock", "subgrid", "auto"]) assert.equal(boannSolverValue(v), v);
-    for (const v of ["", "dg2", "Shock"]) assert.equal(boannSolverValue(v), "fast");
+    for (const v of ["fast", "shock", "auto"]) assert.equal(boannSolverValue(v), v);
+    // "subgrid" (Boann's retired sub-grid channel solver) is no longer offered: a saved one reads as fast
+    for (const v of ["", "dg2", "Shock", "subgrid"]) assert.equal(boannSolverValue(v), "fast");
   });
 
   it("reads only positive numbers from the run-settings boxes", () => {
@@ -108,6 +111,17 @@ describe("Boann solver and run settings", () => {
       "Boann, shock-capturing (FV1) · 4 m cells · up to 3 runs · 48 h at most",
     );
     assert.match(floodRunSummary({ model: "boann", solver: "dg2" }), /^Boann, fast \(ACC\) · /);
+    // the DWR Runner starts on 4 m cells (3.136.0); the DamIT Runner keeps 10 m
+    assert.match(floodRunSummary({ model: "boann", solver: "fast", profile: "nd" }), / · 4 m cells · /);
+    assert.match(floodRunSummary({ model: "boann", solver: "fast", route: "nd-cli" }), / · 4 m cells · /);
+    assert.match(floodRunSummary({ model: "boann", solver: "fast", profile: "us" }), / · 10 m cells · /);
+    assert.equal(defaultCellM("nd"), 4);
+    assert.equal(defaultCellM("us"), 10);
+  });
+
+  it("final runs take LISFLOOD-FP, the ANUGA tier or Boann FV1", () => {
+    assert.ok(finalModelOk("lisflood", "fast") && finalModelOk("anuga", "fast") && finalModelOk("boann", "shock"));
+    for (const [m, s] of [["boann", "fast"], ["boann", "auto"], ["builtin", "fast"], ["hecras", "fast"]]) assert.ok(!finalModelOk(m, s), m + s);
   });
 
   it("the summary names the runner CLI route and what it does not take", () => {

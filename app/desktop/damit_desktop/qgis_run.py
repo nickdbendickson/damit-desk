@@ -115,7 +115,9 @@ BOANN_SOLVERS = {
     "fast": (BOANN_FLOOD_ENGINE, "gpu", "fast (LISFLOOD-FP's ACC scheme)"),
     "shock": ("Boann, shock-capturing (HLLC; sharp dam-break fronts and jumps)", "gpu-fv",
               "shock-capturing (FV1, HLLC)"),
-    "subgrid": ("Boann, sub-grid channels (narrow rivers the grid cannot resolve)", "gpu-sgc", "sub-grid channels"),
+    # PierreD, 2026-12-07 (Boann settings review): "subgrid" (gpu-sgc) is gone. Boann 8.8.0 retired the sub-grid
+    # channel solver; the DWR Runner 3.131.0 relabelled its option "Retired: ...", so the option text no longer matched
+    # and the run stopped. A saved "subgrid" reads as fast (boann_solver).
     # The Runner's own pick: Boann on a Mac's GPU (sub-grid local inertial at 3 m cells or finer), else LISFLOOD-FP
     # when one is installed, else Boann on the CPU. The run report names the engine that ran.
     "auto": ("Recommended (auto): picks for this computer", "auto",
@@ -2196,7 +2198,7 @@ def run_model(
     boann_arg = _boann_arg(exe, rundam, accepted, cfg.profile, log, solver) if boann else None
     if boann and boann_arg is None:
         return {"ok": False, "stopped": True, "folder": str(folder), "work": str(root), "warnings": warnings}
-    model_settings = runner_settings(dam)
+    model_settings = runner_settings(dam, profile=cfg.profile)
     log("Runner settings: CELL {CELL:g} m, MAX_RUNS {MAX_RUNS}, DURATION_HR {DURATION_HR:g} (0 = automatic), "
         "DURATION_MAX_HR {DURATION_MAX_HR:g} ({how}).".format(how=model_settings["how"], **{
             k: model_settings[k] for k in ("CELL", "MAX_RUNS", "DURATION_HR", "DURATION_MAX_HR")}))
@@ -2445,14 +2447,20 @@ def _boann_arg(exe: str, rundam: str, accepted: set[str], profile: str, log,
 # durationHr, durationMaxHr, exe) wins, then the environment (DAMIT_RUN_CELL, DAMIT_RUN_MAX_RUNS,
 # DAMIT_RUN_DURATION_HR, DAMIT_RUN_DURATION_MAX_HR, LISFLOOD_EXE / DAMIT_LISFLOOD_EXE).
 RUNNER_DEFAULTS = {"CELL": 10.0, "MAX_RUNS": 6, "DURATION_HR": 0.0, "DURATION_MAX_HR": 96.0}
+# PierreD, 2026-12-07 (Boann settings review): the DWR Runner starts on 4 m cells since 3.136.0 (Boann ACC on 4 m is the
+# everyday run; Boann FV1 on 4 m, the shock-capturing solver, is the final / EAP run). The ND profile sends 4 m when
+# nothing is typed; the DamIT Runner keeps its 10 m.
+ND_DEFAULT_CELL_M = 4.0
 RUNNER_KEYS = {"CELL": ("cellSizeM", "DAMIT_RUN_CELL"), "MAX_RUNS": ("maxRuns", "DAMIT_RUN_MAX_RUNS"),
                "DURATION_HR": ("durationHr", "DAMIT_RUN_DURATION_HR"),
                "DURATION_MAX_HR": ("durationMaxHr", "DAMIT_RUN_DURATION_MAX_HR")}
 
 
-def runner_settings(dam: dict, environ=None) -> dict:
-    """CELL, MAX_RUNS, DURATION_HR, DURATION_MAX_HR and LISFLOOD_EXE for damit_run:rundam (see RUNNER_DEFAULTS)."""
+def runner_settings(dam: dict, environ=None, profile: str | None = None) -> dict:
+    """CELL, MAX_RUNS, DURATION_HR, DURATION_MAX_HR and LISFLOOD_EXE for damit_run:rundam (see RUNNER_DEFAULTS).
+    profile "nd": the cell starts at ND_DEFAULT_CELL_M (the DWR Runner's own since 3.136.0)."""
     env = os.environ if environ is None else environ
+    defaults = dict(RUNNER_DEFAULTS, CELL=ND_DEFAULT_CELL_M) if profile == "nd" else RUNNER_DEFAULTS
     box = dam.get("lisflood") if isinstance(dam.get("lisflood"), dict) else {}
     out, how = {}, []
     for name, (field, var) in RUNNER_KEYS.items():
@@ -2460,7 +2468,7 @@ def runner_settings(dam: dict, environ=None) -> dict:
         if v is None or v < 0:
             v, src = _finite(env.get(var)), var
         if v is None or v < 0 or (name in ("CELL", "MAX_RUNS", "DURATION_MAX_HR") and v <= 0):
-            v, src = RUNNER_DEFAULTS[name], "DamSafety default"
+            v, src = defaults[name], "DamSafety default"
         out[name] = int(v) if name == "MAX_RUNS" else float(v)
         if src != "DamSafety default":
             how.append(f"{name} from {src}")
@@ -2480,7 +2488,7 @@ def runner_settings(dam: dict, environ=None) -> dict:
 
 # The DWR runner CLI's names (ndbreach_cli.py MODEL_KEYS) for the desk's run settings, with its own defaults: a value
 # equal to the default is not written, so a run with no settings typed writes the same runner_config.json as before.
-ND_CLI_RUN_KEYS = {"CELL": ("cell_size_m", 10.0), "MAX_RUNS": ("max_iterations", 6),
+ND_CLI_RUN_KEYS = {"CELL": ("cell_size_m", ND_DEFAULT_CELL_M), "MAX_RUNS": ("max_iterations", 6),
                    # Field test 2026-12-01: DURATION_HR went to rundam only. 0 = automatic in both.
                    "DURATION_HR": ("sim_time_hr", 0.0)}
 
@@ -2496,7 +2504,7 @@ def _cli_run_settings(config_json: dict, dam: dict, profile: str, log, environ=N
     MODEL_KEYS have none (the Runner's sim_max_hr is set by rundam's DURATION_MAX_HR only; the CLI keeps its 336 h
     cap), so a longest duration typed in the desk is a warning (field test 2026-12-01). No DamIT runner CLI is
     published, so nothing is added for one and the log says so."""
-    run = runner_settings(dam, environ)
+    run = runner_settings(dam, environ, profile)
     named = [n for n in ("CELL", "MAX_RUNS", "DURATION_HR", "DURATION_MAX_HR") if f"{n} from" in run["how"]]
     if not named:
         return []
