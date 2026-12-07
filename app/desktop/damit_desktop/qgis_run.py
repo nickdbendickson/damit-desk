@@ -1934,14 +1934,12 @@ def lonlat_to_dem(dem: str | None, lon: float, lat: float) -> tuple[list[float],
 
 
 def vertcon_shift_ft(lon: float, lat: float) -> float | None:
-    """NGVD29 -> NAVD88 at a point (ft; the desk's /api/vertcon transform, pyproj), or None when it is not available
-    or not plausible. Only for the job log's datum warning."""
-    try:
-        from pyproj import Transformer
+    """NGVD29 -> NAVD88 at a point (ft; the desk's /api/vertcon value, vertcon_conus.py), or None when the grid has
+    no value there or it is not plausible. Only for the job log's datum warning."""
+    from . import vertcon_conus
 
-        _x, _y, shift_m = Transformer.from_crs("EPSG:5102", "EPSG:5103", always_xy=True).transform(lon, lat, 0.0)
-        shift = float(shift_m) / 0.3048
-    except Exception:  # noqa: BLE001
+    shift = vertcon_conus.shift_ft(lon, lat)
+    if shift is None:
         return None
     return shift if math.isfinite(shift) and 0.01 <= abs(shift) <= 10 else None
 

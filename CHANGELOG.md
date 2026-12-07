@@ -11,6 +11,14 @@
   the readiness list that disables Run while a check is red (storm/river, no or swapped location, dam point over
   150 m off the dam line, DEM without a CRS, downstream area past the DEM, cells wider than the breach on Final).
   Records keep the study (`study` in desk files). No result changes for existing records. See `app/docs/new-study.md`.
+- **NGVD29 to NAVD88 shift outside North Dakota (fix).** The desk server's `/api/vertcon` asked pyproj to transform
+  `EPSG:5102` to `EPSG:5103`. Those are datum codes, not coordinate systems, so every call failed (and the packaged
+  desk has no pyproj): a dam in North Dakota fell back to the bundled ND grid, a dam anywhere else got no shift and
+  its screen stayed at Review with the crest marked unconverted. The desk now ships NOAA's VERTCON grid for the lower
+  48 states (`damit_desktop/vertcon_conus.bin`, 1 MB, public domain; `tools/make_vertcon_conus.py` writes it from
+  PROJ-data's three grids) and reads it without pyproj; values match PROJ within 0.05 mm at 20,000 random points.
+  Outside the grid (Alaska, Hawaii, open sea) the endpoint answers 404 and the engine behaves as before. North Dakota
+  values do not change.
 - **Recommended Boann settings (2026-12-07 Boann settings review).** ND profile: Run the flood model starts on 4 m
   cells, the DWR Runner's own since 3.136.0 (Boann fast on 4 m is the everyday run); the DamIT profile keeps 10 m. The
   Final purpose now accepts Boann's shock-capturing solver (FV1) beside LISFLOOD-FP and the ANUGA tier. The retired

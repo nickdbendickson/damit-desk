@@ -805,7 +805,7 @@ function useFloodAreas(dam: DamRecord, result: ReturnType<typeof analyze>) {
 }
 
 /**
- * The VERTCON shift at the dam from the desk server (US-wide, pyproj), fetched once the dam has a location: the engine's
+ * The VERTCON shift at the dam from the desk server (lower 48 states, its bundled grid), fetched once the dam has a location: the engine's
  * synchronous path reads it from the cache (vertcon.ts cachedVertconShiftFt), else the bundled ND grid. Returns a
  * counter that moves when a fetch lands, so the analysis is recomputed with the server's shift.
  */

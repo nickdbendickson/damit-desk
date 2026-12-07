@@ -15,7 +15,7 @@
     "src/components/crest/CommandPalette.tsx": "507373219085cc33fd94f66b922d650f6e392402f5c3b29c6f1bc35fc850b0ab",
     "src/components/crest/Dashboard.tsx": "f8fe7fd8d23c77d3304241e29a70d435b0cdf4916b7d38c789dbf943247486fa",
     "src/components/crest/DashboardMap.tsx": "ddb8cef4824d8d0df6778d79ae46bd0dd6e1347af9f827d36d81b8f347214a3e",
-    "src/components/crest/desk.tsx": "707a6d6cf6e89dd8cb1aacf3e13a549a5d23eb03d15f90a6165754eb7f90ecff",
+    "src/components/crest/desk.tsx": "9dfd2e6008377c0902d19ca1f6bcdd9fcefad227cc5f963c6c7b21057781a21f",
     "src/components/crest/DeskChrome.tsx": "ca979a54a106277b5daadfaea05ca6d783ade72991a285ef8587924d1c0d3eeb",
     "src/components/crest/DeskFiles.tsx": "09879c37af386ff0953faa96a5ec9b7910681343eeab1a991b56477eb0bb97b5",
     "src/components/crest/extent-layer.ts": "6f804a5472bd631557bc544451ad19ceb5b1944da36f3f2607ba52caa8490d1d",
@@ -161,7 +161,7 @@
     "src/lib/crest/valley-layout.ts": "971646337d86e1624c6cef18042a2912dbc6283ee5e6742da4181c434cd93057",
     "src/lib/crest/version.ts": "52875738c917eded7f69e7f7009831a172f2ed3093e52f6960a80ee05e5ca2d3",
     "src/lib/crest/vertcon_nd.ts": "dbf7a01da0a7727e44d46198c68ed701a967b58c4970732fbad947cc438c468d",
-    "src/lib/crest/vertcon.ts": "23af97394096a8ba0c6ac02c74e5d15398e6359c770fac31ee5e28b009d83dd2",
+    "src/lib/crest/vertcon.ts": "fc2272784f28013e4d5636fd2e039bc0b247cb9cd9fc73ed0baecd23251ee0b5",
     "src/lib/crest/viewexport.ts": "3c5221ec6e78aae43a7c6deedd27f86abfe309bf848c08ca8d067c7246c61da7",
     "src/lib/crest/warnings.ts": "c13500d30fb1397ec21800f9175928681a9c68b4d4e64c0e4867f2251e6d8f51",
     "src/styles.css": "066a89cd03ec7ba882171cc33b7d472a20144555894e9c0ce7a00d720197cd42"
