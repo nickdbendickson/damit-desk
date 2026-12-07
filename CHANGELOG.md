@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **VERTCON works outside North Dakota.** `/api/vertcon` and the job-log datum warning asked pyproj for
+  `EPSG:5102` → `EPSG:5103`. Those are the NGVD29 and NAVD88 vertical *datums*, not height CRSs, so the transform
+  never built: the endpoint fell back to the bundled North Dakota grid and the job log printed a placeholder
+  instead of a shift. Both now read the same lower-48 VERTCON grid DamIT Crest ships (the shift `EPSG:7968` →
+  `EPSG:5703` encodes). A point outside the lower 48 is a 404, not a silent North Dakota number.
+
 - **Recommended Boann settings (2026-12-07 Boann settings review).** ND profile: Run the flood model starts on 4 m
   cells, the DWR Runner's own since 3.136.0 (Boann fast on 4 m is the everyday run); the DamIT profile keeps 10 m. The
   Final purpose now accepts Boann's shock-capturing solver (FV1) beside LISFLOOD-FP and the ANUGA tier. The retired

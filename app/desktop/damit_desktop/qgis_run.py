@@ -1934,15 +1934,19 @@ def lonlat_to_dem(dem: str | None, lon: float, lat: float) -> tuple[list[float],
 
 
 def vertcon_shift_ft(lon: float, lat: float) -> float | None:
-    """NGVD29 -> NAVD88 at a point (ft; the desk's /api/vertcon transform, pyproj), or None when it is not available
-    or not plausible. Only for the job log's datum warning."""
-    try:
-        from pyproj import Transformer
+    """NGVD29 -> NAVD88 at a point (international feet), from the VERTCON grid the desk ships, or None when the
+    point is outside the lower 48 or the shift is not plausible. Only for the job log's datum warning.
 
-        _x, _y, shift_m = Transformer.from_crs("EPSG:5102", "EPSG:5103", always_xy=True).transform(lon, lat, 0.0)
-        shift = float(shift_m) / 0.3048
-    except Exception:  # noqa: BLE001
+    The previous body asked pyproj to transform between the NGVD29 and NAVD88 vertical datum codes. Those are not
+    height CRSs, so pyproj cannot build that transform, this helper always returned None, and the log printed a
+    placeholder instead of a number. The height CRSs are NGVD29 height and NAVD88 height; vertcon_conus reads that
+    shift from the bundled grid."""
+    from damit_desktop import vertcon_conus
+
+    shift_m = vertcon_conus.shift_m(lon, lat)
+    if shift_m is None:
         return None
+    shift = float(shift_m) / 0.3048
     return shift if math.isfinite(shift) and 0.01 <= abs(shift) <= 10 else None
 
 

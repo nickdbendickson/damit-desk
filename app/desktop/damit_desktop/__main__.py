@@ -1026,27 +1026,27 @@ class _Handler(SimpleHTTPRequestHandler):
         self._send(200, body, "application/octet-stream")
 
     def _send_vertcon(self, query: dict) -> None:
-        """NGVD29 → NAVD88 vertical offset for any CONUS point, via pyproj (ships with QGIS)."""
+        """NGVD29 → NAVD88 vertical offset for a point in the lower 48 states, from the VERTCON grid shipped with the
+        desk (vertcon_conus.py; no pyproj). 404 where the grid has no value (outside the lower 48, open sea).
+
+        This used to build a pyproj transform between the NGVD29 and NAVD88 vertical *datum* codes. Those are not
+        height CRSs, so pyproj cannot build it and the desk silently fell back to the North Dakota grid. The height
+        CRSs that actually transform are the NGVD29-height and NAVD88-height codes; the bundled grid is that shift."""
         try:
             lat = float((query.get("lat") or [""])[0])
             lon = float((query.get("lon") or [""])[0])
         except (ValueError, IndexError):
             self._send(400, b'{"error":"lat and lon required"}', "application/json")
             return
-        try:
-            from pyproj import Transformer
-            # NGVD29 (EPSG:5102) → NAVD88 (EPSG:5103); the shift is NAVD88 - NGVD29
-            t = Transformer.from_crs("EPSG:5102", "EPSG:5103", always_xy=True)
-            _, _, shift_m = t.transform(lon, lat, 0.0)
-            shift_ft = shift_m / 0.3048
-            self._send(200, json.dumps({"shift_ft": round(shift_ft, 5), "shift_m": round(shift_m, 5),
-                                        "source": "pyproj VERTCON (PROJ-data us_noaa_vertconc.tif)"}).encode(),
+        from damit_desktop import vertcon_conus
+
+        shift_m = vertcon_conus.shift_m(lon, lat)
+        if shift_m is None:
+            self._send(404, json.dumps({"error": "no VERTCON value at this point (the grid covers the lower 48 states)"}).encode(),
                        "application/json")
-        except ImportError:
-            self._send(501, json.dumps({"error": "pyproj not available; install QGIS or pyproj"}).encode(),
-                       "application/json")
-        except Exception as exc:
-            self._send(502, json.dumps({"error": str(exc)}).encode(), "application/json")
+            return
+        self._send(200, json.dumps({"shift_ft": round(shift_m / 0.3048, 5), "shift_m": round(shift_m, 5),
+                                    "source": vertcon_conus.SOURCE}).encode(), "application/json")
 
     def _send(self, code: int, body: bytes, content_type: str) -> None:
         self.send_response(code)
