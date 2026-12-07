@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **New study wizard and the accuracy dial (Boann complete-program review 2026-12-07).** *New study* in the header (and
+  the command palette) asks what you are modelling (sunny-day or PMF dam break; design storm and river flood are listed
+  as not yet runnable), which dam (click it on the map: the nearest listed dam within 1.5 km, else the clicked point;
+  or search), how sure it must be, shows what the desk loads, and runs the pre-run checks. The dial: **Screen** = Boann
+  ACC on 10 m, **Everyday** = ACC on 4 m, **Final** = FV1 on 4 m (DWR PR #658 presets). The run panel leads with the
+  same dial; engine, solver, purpose and cell size moved under *Advanced*. A wizard-made record gets a **Study** row in
+  the readiness list that disables Run while a check is red (storm/river, no or swapped location, dam point over
+  150 m off the dam line, DEM without a CRS, downstream area past the DEM, cells wider than the breach on Final).
+  Records keep the study (`study` in desk files). No result changes for existing records. See `app/docs/new-study.md`.
 - **Recommended Boann settings (2026-12-07 Boann settings review).** ND profile: Run the flood model starts on 4 m
   cells, the DWR Runner's own since 3.136.0 (Boann fast on 4 m is the everyday run); the DamIT profile keeps 10 m. The
   Final purpose now accepts Boann's shock-capturing solver (FV1) beside LISFLOOD-FP and the ANUGA tier. The retired

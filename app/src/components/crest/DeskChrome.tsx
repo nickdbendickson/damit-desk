@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Info, Moon, PanelLeftClose, PanelLeftOpen, Play, Search, Sun } from "lucide-react";
+import { Info, Moon, PanelLeftClose, PanelLeftOpen, Play, Plus, Search, Sun } from "lucide-react";
 
 import damitWordmark from "@/assets/damit-wordmark-light.png";
 import { currentDemSource, subscribeDemSource, type DemState } from "@/lib/crest/dem-source";
@@ -31,6 +31,7 @@ export function DeskHeader({
   batch,
   onBatch,
   onRun,
+  onNewStudy,
   settingsOpen,
   onSettings,
   field,
@@ -42,6 +43,8 @@ export function DeskHeader({
   batch: boolean;
   onBatch: () => void;
   onRun: () => void;
+  /** Opens the New study wizard (NewStudy.tsx). */
+  onNewStudy: () => void;
   settingsOpen: boolean;
   onSettings: () => void;
   field: boolean;
@@ -107,6 +110,10 @@ export function DeskHeader({
           >
             {field ? <Sun className="size-4" aria-hidden="true" /> : <Moon className="size-4" aria-hidden="true" />}
             <span className="sr-only sm:not-sr-only">Field mode</span>
+          </button>
+          <button type="button" className={plain} onClick={onNewStudy} title="Pick what you are modelling, the dam and how sure it must be; the desk sets up the run" data-testid="new-study-open">
+            <Plus className="size-4" aria-hidden="true" />
+            New study
           </button>
           <button type="button" className={settingsOpen ? on : plain} aria-expanded={settingsOpen} onClick={onSettings} data-testid="settings-toggle">
             Settings

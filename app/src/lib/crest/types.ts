@@ -2,6 +2,8 @@ import type { OutlineCache } from "./outline.ts";
 import type { Nd911Cache } from "./nd911.ts";
 import type { PlssCache } from "./plss.ts";
 import type { Warning } from "./warnings.ts";
+import type { StudyChoice } from "./study.ts";
+
 export type DatumName = "Local" | "NAVD88" | "NGVD29";
 export type FailureMode = "overtopping" | "piping";
 export type BreachMethod = "froehlich" | "macdonald" | "tr60";
@@ -210,6 +212,12 @@ export type DamRecord = {
   provenance?: Partial<Record<string, Provenance>>;
   /** Read-only NID reference values (not used by the engine). */
   nidRef?: NidRef;
+  /**
+   * The study the New study wizard set up (study.ts): its type (sunny-day or PMF dam break, design storm, river flood)
+   * and the accuracy dial (Screen, Everyday, Final). Absent on records made the classic way; the run panel then has no
+   * Study row. Not part of the dam record the plugins read.
+   */
+  study?: StudyChoice;
 };
 
 /** What damit:classify returned (qgis_run.run_classify), stored on the record by the Report step. */

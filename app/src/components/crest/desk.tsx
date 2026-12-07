@@ -14,6 +14,7 @@ import {
   FLOOD_MODELS,
   SCREEN_ENGINES,
   boannSolverValue,
+  defaultCellM,
   floodRoute,
   floodRunSummary,
   runSetting,
@@ -130,6 +131,8 @@ import { damChoice, screenAgainstChoice } from "@/lib/crest/jurisdiction";
 import { HydroChart, ValleyMap } from "./charts";
 import { useOnline } from "./use-online";
 import { AboutData, FieldTag, NidDamPicker, NidHazardLine, NidRecordPanel } from "./NidDamPicker";
+import { AccuracyDial, NewStudyWizard } from "./NewStudy";
+import { accuracyOf, accuracyPatch, studyRow, type Accuracy } from "@/lib/crest/study";
 import { useNidData } from "@/lib/crest/use-nid-data";
 import { NdDamPicker, NidRecordPanel as NdRecordPanel } from "./NdDamPicker";
 import { useDwrJoined } from "@/lib/crest/use-nd-data";
@@ -344,6 +347,7 @@ export function Desk() {
   const [view, setView] = useState<"desk" | "batch">("desk");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [studyOpen, setStudyOpen] = useState(false);
   const [field, toggleField] = useFieldMode();
   const [mapOpen, toggleMap] = useMapOpen();
   const [wide, toggleWide] = useWide();
@@ -524,6 +528,7 @@ export function Desk() {
         },
       },
       { id: "open", group: "Desk", label: "Open desk file or dam.json…", keywords: ["import", "load"], run: () => openDeskFilePicker(() => setView("desk")) },
+      { id: "new-study", group: "Desk", label: "New study…", hint: "dam break: pick the dam, how sure, checks", keywords: ["wizard", "study", "start"], run: () => setStudyOpen(true) },
       { id: "new", group: "Desk", label: "New dam", run: () => (setView("desk"), add()) },
       { id: "batch", group: "Desk", label: "Batch…", hint: "screen many dams", run: () => setView("batch") },
       { id: "settings", group: "Desk", label: "Settings", hint: "shared starting values", keywords: ["defaults", "preferences"], run: () => setSettingsOpen(true) },
@@ -565,6 +570,7 @@ export function Desk() {
         batch={view === "batch"}
         onBatch={() => setView((v) => (v === "batch" ? "desk" : "batch"))}
         onRun={openRun}
+        onNewStudy={() => setStudyOpen(true)}
         settingsOpen={settingsOpen}
         onSettings={() => setSettingsOpen((o) => !o)}
         field={field}
@@ -572,6 +578,16 @@ export function Desk() {
       />
       <DeskTabs tab={tab} onTab={goTab} reviewFlags={reviewFlags} wide={wide} onWide={toggleWide} />
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={commands} />
+      {studyOpen ? (
+        <NewStudyWizard
+          onClose={() => setStudyOpen(false)}
+          onDone={() => {
+            setStudyOpen(false);
+            setView("desk");
+            openRun();
+          }}
+        />
+      ) : null}
       {settingsOpen ? <SettingsPanel onClose={() => setSettingsOpen(false)} /> : null}
 
       {view === "batch" ? (
@@ -1140,6 +1156,7 @@ function BreachStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof
               ["overtopping", "Overtopping"],
             ]}
             onChange={(failureMode) => update({ failureMode: failureMode as FailureMode })}
+            fix="failureMode"
           />
           <div className="rounded-sm bg-sand px-3 py-2">
             <p className="text-xs tracking-wide text-muted uppercase">Formation</p>
@@ -2825,7 +2842,16 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
     modelRow({ state: modelState, dam, engines, demCheck, terrain, crestFt }),
     outputRow({ work: workCheck, typed: work, windows, server }),
     ...(rastersRow(foreign) ? [rastersRow(foreign)!] : []),
+    // The New study wizard's pre-run checks (study.ts), only on a record made by the wizard.
+    ...(dam.study ? [studyRow({ dam, study: dam.study, analysis: result, cellM: dam.lisflood?.cellSizeM ?? defaultCellM(profile, route), demCheck, aoi })] : []),
   ];
+  const dial = accuracyOf(f, dam.lisflood?.cellSizeM, defaultCellM(profile, route));
+  /** The dial sets engine, solver, purpose and cell size together, and the study's dial position with them. */
+  const setAccuracy = (a: Accuracy) => {
+    const p = accuracyPatch(a);
+    set(p.fields);
+    update({ lisflood: { ...dam.lisflood, cellSizeM: p.cellM }, ...(dam.study ? { study: { ...dam.study, accuracy: a } } : {}) });
+  };
   const blockedBy = runDisabledReason(rows);
   const floodProblem = modelOptionProblem({ value: f.model, engines, method: dam.method });
   const note = migrationNote(f);
@@ -2868,6 +2894,10 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
       case "clear-rasters":
         setRunFields(dam.id, clearPatch(foreign));
         return setForeignRasters(dam.id, {});
+      case "accuracy":
+        return setAccuracy(a.accuracy);
+      case "cell":
+        return update({ lisflood: { ...dam.lisflood, cellSizeM: a.cellM } });
     }
   };
   const doneFix = fixButton(handoff.done?.fix);
@@ -3046,6 +3076,11 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
             </button>
           </p>
         ) : null}
+        <div className="mt-2">
+          <AccuracyDial value={dial} onChange={setAccuracy} name={`accuracy-${dam.id}`} />
+        </div>
+        <details className="mt-3" data-testid="run-advanced" open={dial === "custom" || f.model !== "boann"}>
+          <summary className="cursor-pointer text-sm text-water">Advanced: engine, solver, cell size</summary>
         <div className="mt-2 grid gap-3 sm:grid-cols-2">
           <label className="text-xs text-muted">
             Flood model (engine)
@@ -3130,6 +3165,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
             onChange={(pointY) => update({ lisflood: { ...dam.lisflood, pointY } })}
           />
         </div>
+        </details>
         <p className="mt-2 text-xs text-muted">
           Terrain: {terrain.kind === "local" ? terrain.path : terrain.kind === "3dep" ? "USGS 3DEP online" : "not available"} · Units: {unitLabel(demUnits)} (applies to all dams){" "}
           <button type="button" className="text-water underline" onClick={() => onFix({ label: "Change…", action: { kind: "change-terrain" } })} data-testid="run-change-terrain">
