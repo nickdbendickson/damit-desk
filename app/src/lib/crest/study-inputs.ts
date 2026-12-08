@@ -82,6 +82,69 @@ export function parseRainfall(v: unknown): StudyRainfall | undefined {
   };
 }
 
+/** USGS StreamStats peak flows at the dam (desktop/damit_desktop/streamstats.py), for a river study's peak. */
+export type StudyStreamStats = {
+  source: string;
+  state: string;
+  drainageMi2?: number;
+  regions: { name: string; percent?: number }[];
+  /** Floods by annual exceedance probability, most frequent first. */
+  peaks: { aepPercent: number; ari: number; cfs: number; sePercent?: number }[];
+  /** Basin characteristics outside an equation's range (the estimate is less reliable). */
+  outOfRange: string[];
+  citation?: string;
+  citationUrl?: string;
+  fetchedUtc?: string;
+  lat?: number;
+  lon?: number;
+};
+
+export function parseStreamStats(v: unknown): StudyStreamStats | undefined {
+  if (!isObj(v) || v.ok === false) return undefined;
+  const peaks = (Array.isArray(v.peaks) ? v.peaks : [])
+    .filter(isObj)
+    .map((p) => ({ aepPercent: Number(p.aepPercent), ari: Number(p.ari), cfs: Number(p.cfs), sePercent: num(p.sePercent) }))
+    .filter((p) => Number.isFinite(p.aepPercent) && p.aepPercent > 0 && Number.isFinite(p.ari) && p.ari > 0 && Number.isFinite(p.cfs) && p.cfs >= 0)
+    .slice(0, 20)
+    .map((p) => (p.sePercent === undefined ? { aepPercent: p.aepPercent, ari: p.ari, cfs: p.cfs } : p));
+  if (!peaks.length) return undefined;
+  const regions = (Array.isArray(v.regions) ? v.regions : [])
+    .filter(isObj)
+    .map((r) => ({ name: str(r.name, 120) ?? "", ...(num(r.percent) !== undefined ? { percent: num(r.percent) } : {}) }))
+    .filter((r) => r.name)
+    .slice(0, 10);
+  const cit = Array.isArray(v.citations) ? v.citations.find(isObj) : undefined;
+  const area = num(v.drainageMi2);
+  const lat = num(v.lat);
+  const lon = num(v.lon);
+  return {
+    source: str(v.source) ?? "USGS StreamStats",
+    state: str(v.state, 4) ?? "",
+    ...(area !== undefined ? { drainageMi2: area } : {}),
+    regions,
+    peaks,
+    outOfRange: (Array.isArray(v.outOfRange) ? v.outOfRange : []).filter((x): x is string => typeof x === "string").slice(0, 20),
+    ...(cit && str(cit.title, 400) ? { citation: `${str(cit.author, 200) ?? ""} ${str(cit.title, 400)}`.trim() } : {}),
+    ...(cit && str(cit.url, 400) ? { citationUrl: str(cit.url, 400) } : {}),
+    ...(str(v.fetchedUtc, 40) ? { fetchedUtc: str(v.fetchedUtc, 40) } : {}),
+    ...(lat !== undefined ? { lat } : {}),
+    ...(lon !== undefined ? { lon } : {}),
+  };
+}
+
+/** "100-year (1% AEP)" for a peak row. */
+export function aepWords(p: { aepPercent: number; ari: number }): string {
+  const ari = p.ari >= 10 ? Math.round(p.ari) : Math.round(p.ari * 10) / 10;
+  return `${ari}-year (${p.aepPercent}% AEP)`;
+}
+
+/** The state StreamStats is asked for: ND on the ND desk, else the NID ID's two letters (ND00199 -> ND). */
+export function streamStatsState(profile: string, nid: string | undefined): string | null {
+  if (profile === "nd") return "ND";
+  const m = /^([A-Z]{2})\d/.exec((nid ?? "").trim().toUpperCase());
+  return m ? m[1] : null;
+}
+
 /** Depth (in) for a duration label and ARI, or null when the table has neither. */
 export function rainDepth(r: StudyRainfall, duration: string, ari: number): number | null {
   const i = r.durations.indexOf(duration);

@@ -103,8 +103,15 @@ They add to the run panel's own rows (engines, dam inputs, terrain, datum and DE
 - Run starts the `river` job (`POST /api/river`, `storm.run_river`), with the same helper as the storm study
   (`storm_case.py`, `"kind": "river"`); outputs in `<work>/dams/<id>/river/` under the Runner's names, for *Import this
   run*. Cloud check: 3,000 cfs at 2 h on 20 m cells, inflow volume in Boann's mass file within 0.1 % of the hydrograph.
-- Not yet: a peak from StreamStats regressions, the reservoir routed through the spillway (level-pool), inflow at the
-  DEM's upstream edge.
+- *Peak flows from USGS StreamStats* (river settings): the desk runs USGS's own StreamStats workflow at the dam
+  (`desktop/damit_desktop/streamstats.py`, `GET /api/streamstats`, cached): delineate the basin (ss-delineate), the
+  regression regions (NSS), the peak-flow scenario and the basin characteristics it needs (ss-hydro), then the
+  estimates (NSS, area-weighted where the basin spans regions). The 50 % to 0.2 % AEP floods are listed with their
+  standard errors; *Use* sets the peak (the whole flow, so the flood above base is the StreamStats peak less the base
+  flow) and the peak's source, which the report names. Characteristics outside an equation's range are flagged. They
+  are estimates for an unregulated site, not a design flow. The state is ND on the ND desk, else the NID ID's letters.
+  Swan Buffalo 12 (ND00199): basin 16.6 mi², 100-year 847 cfs (±55 %), ND Peak Region C (SIR 2015-5096).
+- Not yet: the reservoir routed through the spillway (level-pool), inflow at the DEM's upstream edge.
 
 Still to do in phase 2: crossings with sizes sent by the desk (the ND Runner already reads the pack's SARP / USGS
 crossings itself), cell vs channel-width and missing-culvert checks (NHD).

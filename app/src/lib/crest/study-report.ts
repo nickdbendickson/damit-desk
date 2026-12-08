@@ -9,7 +9,7 @@
  */
 import { buildPdf, type PdfImage, type PdfPage, type PdfText, wrap } from "./pdf.ts";
 import { roughnessOf } from "./routing.ts";
-import { RAIN_ARI, rainDepth, rainRows, rainSourceText } from "./study-inputs.ts";
+import { aepWords, RAIN_ARI, rainDepth, rainRows, rainSourceText } from "./study-inputs.ts";
 import { ACCURACY_PRESETS, riverText, STUDY_TEMPLATES, stormText, type StudyCheck, type StudyChoice } from "./study.ts";
 import type { Analysis, DamRecord, HazardResult, ResultsOfRecord } from "./types.ts";
 
@@ -218,9 +218,17 @@ export function studyReportPages(o: ReportInput): PdfPage[] {
       ["Flood model roughness", dam.landcover?.use ? "by land-cover class (Runner's NLCD table)" : `one n, ${o.modelN ?? 0.05}`, dam.landcover?.use ? `${dam.landcover.source}${dam.landcover.fetchedUtc ? `, fetched ${dam.landcover.fetchedUtc.slice(0, 10)}` : ""}` : "Settings"],
       ["Rainfall, 24 h 100-yr", dam.rainfall ? n0(rainDepth(dam.rainfall, "24-hr", 100), 2, " in") : "not loaded", dam.rainfall ? rainSourceText(dam.rainfall) : "—"],
       ...(o.study?.type === "storm" && o.study.storm ? [["Design storm", stormText(o.study.storm, dam.rainfall), "study (rain on the whole DEM)"]] : []),
-      ...(o.study?.type === "river" && o.study.river ? [["River flood", riverText(o.study.river), "study (in at the dam, no breach)"]] : []),
+      ...(o.study?.type === "river" && o.study.river ? [["River flood", riverText(o.study.river), `${o.study.river.peakSource ?? "peak entered"}; in at the dam, no breach`]] : []),
     ],
   );
+  if (o.study?.type === "river" && dam.streamstats) {
+    const ss = dam.streamstats;
+    L.para(
+      `Peak flows at the dam, ${ss.source}${ss.drainageMi2 != null ? `, basin ${ss.drainageMi2} mi²` : ""}${ss.fetchedUtc ? `, fetched ${ss.fetchedUtc.slice(0, 10)}` : ""}: ` +
+        ss.peaks.map((p) => `${aepWords(p)} ${Math.round(p.cfs).toLocaleString("en-US")} cfs${p.sePercent != null ? ` (±${p.sePercent}%)` : ""}`).join("; ") +
+        `. Regional regression estimates for an unregulated site${ss.citation ? `: ${ss.citation.replace(/\.$/, "")}` : ""}.${ss.outOfRange.length ? ` Outside the equations' range: ${ss.outOfRange.join(", ")}.` : ""}`,
+    );
+  }
   if (dam.rainfall) {
     const rows = rainRows(dam.rainfall);
     L.para(`Rainfall at the dam, ${rainSourceText(dam.rainfall)} (partial-duration series, inches)${dam.rainfall.fetchedUtc ? `, fetched ${dam.rainfall.fetchedUtc.slice(0, 10)}` : ""}:`);

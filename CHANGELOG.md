@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **StreamStats peak flows for river studies.** *Peak flows from USGS StreamStats* in the river settings delineates
+  the basin at the dam and lists the regional-regression floods (2-year to 500-year, with standard errors); *Use*
+  sets the study's peak and records where it came from for the study report. Out-of-range basin characteristics are
+  flagged. Records keep `streamstats`.
 - **River-flood studies (New study phase 2, river type).** *River flood (inflow hydrograph)* is no longer "Not yet":
   enter the peak flow, time to peak and base flow; Run sends a flood with the NRCS unit-hydrograph shape in at the
   lowest ground within 150 m of the dam (the outlet channel, no breach) and runs it down the valley with Boann (ACC,

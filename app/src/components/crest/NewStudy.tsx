@@ -261,7 +261,7 @@ export function NewStudyWizard({ onClose, onDone }: { onClose: () => void; onDon
               <StudyInputs dam={dam} />
               {type === "storm" || type === "river" ? (
                 <>
-                  {type === "storm" ? <StormSettings dam={dam} value={storm} onChange={setStorm} /> : <RiverSettings value={river} onChange={setRiver} />}
+                  {type === "storm" ? <StormSettings dam={dam} value={storm} onChange={setStorm} /> : <RiverSettings dam={dam} value={river} onChange={setRiver} />}
                   <p>
                     <b>Engine:</b> Boann {ACCURACY_PRESETS[accuracy].solver === "shock" ? "FV1" : "ACC"} at {ACCURACY_PRESETS[accuracy].cellM} m, {type === "storm" ? "rain on the grid" : "the flood in at the dam"}, no breach.
                   </p>

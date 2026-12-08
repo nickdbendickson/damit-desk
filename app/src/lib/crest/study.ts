@@ -155,6 +155,8 @@ export type RiverChoice = {
   tpHr: number;
   /** Steady flow under the flood, cfs. */
   baseCfs: number;
+  /** Where the peak came from, e.g. "USGS StreamStats 100-year (1% AEP)"; absent = entered. */
+  peakSource?: string;
 };
 export const DEFAULT_RIVER: RiverChoice = { peakCfs: 0, tpHr: 6, baseCfs: 0 };
 /** The hydrograph's shape exponent (storm.py RIVER_SHAPE_M: the gamma form of the NRCS unit hydrograph). */
@@ -164,7 +166,9 @@ export function parseRiver(v: unknown): RiverChoice | undefined {
   if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
   const o = v as Record<string, unknown>;
   const num = (x: unknown, lo: number, hi: number, d: number) => (typeof x === "number" && Number.isFinite(x) && x >= lo && x <= hi ? x : d);
-  return { peakCfs: num(o.peakCfs, 0, 5e7, 0), tpHr: num(o.tpHr, 0.1, 240, DEFAULT_RIVER.tpHr), baseCfs: num(o.baseCfs, 0, 5e7, 0) };
+  const out: RiverChoice = { peakCfs: num(o.peakCfs, 0, 5e7, 0), tpHr: num(o.tpHr, 0.1, 240, DEFAULT_RIVER.tpHr), baseCfs: num(o.baseCfs, 0, 5e7, 0) };
+  if (typeof o.peakSource === "string" && o.peakSource.trim()) out.peakSource = o.peakSource.slice(0, 200);
+  return out;
 }
 
 /** The hydrograph's length (to 1 % of the peak) and flood volume above base flow, ac-ft (storm.py river_hydrograph). */
