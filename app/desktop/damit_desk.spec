@@ -17,7 +17,7 @@ a = Analysis(
     pathex=["."],
     binaries=[],
     # DamIT Catalog's NID-ID rule: damit_desktop/nid_rule.py loads this file (no copy of the rule in the desk).
-    datas=[("damit_desktop/web", "damit_desktop/web"), ("damit_desktop/icon.png", "damit_desktop"), ("damit_desktop/vertcon_conus.bin", "damit_desktop"), ("../../docs/img/damit-wordmark-light.png", "docs/img"), ("../../damit_catalog/handoff.py", "damit_catalog")],
+    datas=[("damit_desktop/web", "damit_desktop/web"), ("damit_desktop/icon.png", "damit_desktop"), ("damit_desktop/vertcon_conus.bin", "damit_desktop"), ("damit_desktop/storm_case.py", "damit_desktop"), ("../../docs/img/damit-wordmark-light.png", "docs/img"), ("../../damit_catalog/handoff.py", "damit_catalog")],
     hiddenimports=[
         "damit_desktop",
         "damit_desktop.__main__",
@@ -32,6 +32,7 @@ a = Analysis(
         "damit_desktop.jobtimes",
         "damit_desktop.landcover",
         "damit_desktop.rainfall",
+        "damit_desktop.storm",
     ],
     hookspath=[],
     hooksconfig={},

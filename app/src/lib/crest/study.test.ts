@@ -10,12 +10,16 @@ import { SAMPLE_DAMS } from "./samples.ts";
 import {
   ACCURACY_PRESETS,
   accuracyOf,
+  boxAreaMi2,
+  DEFAULT_STORM,
   accuracyPatch,
   damsInView,
   distanceToLineM,
   nearestDam,
+  parseStorm,
   parseStudy,
   STUDY_TEMPLATES,
+  stormText,
   studyChecks,
   studyRecordPatch,
   studyRow,
@@ -37,6 +41,18 @@ const CHECK = (o: Partial<DemCheck> = {}): DemCheck => ({
   problem: "",
   ...o,
 });
+const RAIN = {
+  source: "NOAA Atlas 14",
+  durations: ["6-hr", "12-hr", "24-hr", "2-day", "3-day"],
+  ari: [10, 25, 50, 100],
+  depthIn: [
+    [2, 2.5, 2.9, 3.3],
+    [2.3, 2.8, 3.3, 3.8],
+    [2.6, 3.2, 3.8, 4.3],
+    [2.9, 3.6, 4.2, 4.8],
+    [3.1, 3.8, 4.4, 5.0],
+  ],
+};
 const SUNNY: StudyChoice = { type: "sunny", accuracy: "everyday" };
 const checks = (dam: DamRecord, o: Partial<Parameters<typeof studyChecks>[0]> = {}) =>
   studyChecks({ dam, study: SUNNY, analysis: analyze(dam), cellM: 4, demCheck: CHECK(), aoi: null, ...o });
@@ -101,13 +117,47 @@ describe("pre-run checks", () => {
     assert.equal(row.tone, "green");
     assert.match(row.text, /Dam break, sunny day · Everyday: pre-run checks passed/);
   });
-  it("storm and river studies stop: the desk cannot run them yet", () => {
-    for (const type of ["storm", "river"] as const) {
-      const c = checks(sample(), { study: { type, accuracy: "everyday" } });
-      assert.equal(c[0].id, "type");
-      assert.equal(c[0].tone, "red");
-      assert.equal(c[0].text, STUDY_TEMPLATES[type].notYet);
-    }
+  it("river studies stop: the desk cannot run them yet", () => {
+    const c = checks(sample(), { study: { type: "river", accuracy: "everyday" } });
+    assert.equal(c[0].id, "type");
+    assert.equal(c[0].tone, "red");
+    assert.equal(c[0].text, STUDY_TEMPLATES.river.notYet);
+  });
+  it("a storm study needs Atlas 14 rain at the dam and a DEM; then it warns on drainage area and land cover", () => {
+    const storm = { type: "storm" as const, accuracy: "everyday" as const, storm: { ...DEFAULT_STORM } };
+    const bare = checks(sample(), { study: storm });
+    assert.equal(bare.find((c) => c.id === "storm-rain")?.tone, "red");
+    assert.equal(bare.find((c) => c.id === "breach-cells"), undefined);
+    const rained = { ...sample(), rainfall: RAIN, drainageMi2: 50000 };
+    const c = checks(rained, { study: storm });
+    assert.equal(c.filter((x) => x.tone === "red").length, 0);
+    assert.match(c.find((x) => x.id === "storm-drainage")!.text, /Rain falls only on the DEM/);
+    assert.match(c.find((x) => x.id === "storm-landcover")!.text, /one curve number \(80\)/);
+    const none = checks(rained, { study: { ...storm, storm: { ...DEFAULT_STORM, losses: "none" } } });
+    assert.equal(none.find((x) => x.id === "storm-losses")?.tone, "amber");
+    const noDem = checks(rained, { study: storm, demCheck: CHECK({ ok: false }) });
+    assert.equal(noDem.find((x) => x.id === "storm-dem")?.tone, "red");
+    const missing = checks(rained, { study: { ...storm, storm: { ...DEFAULT_STORM, ari: 1000 } } });
+    assert.match(missing.find((x) => x.id === "storm-rain")!.text, /no 1000-year 24-hr depth/);
+  });
+  it("the storm choice reads back with defaults and rides on the record only for storm studies", () => {
+    assert.deepEqual(parseStorm({ duration: "6-hr", ari: 25, losses: "none", hsg: "B", cn: 70 }), { duration: "6-hr", ari: 25, losses: "none", hsg: "B", cn: 70 });
+    assert.deepEqual(parseStorm({ duration: "9-hr", ari: 7, hsg: "Z", cn: 5 }), DEFAULT_STORM);
+    assert.equal(parseStorm(null), undefined);
+    assert.deepEqual(parseStudy({ type: "storm", accuracy: "screen" })?.storm, DEFAULT_STORM);
+    assert.equal(parseStudy({ type: "sunny", accuracy: "screen", storm: DEFAULT_STORM })?.storm, undefined);
+    assert.deepEqual(studyRecordPatch(sample(), { type: "storm", accuracy: "screen" }).study?.storm, DEFAULT_STORM);
+    assert.equal(studyRecordPatch(sample(), { type: "sunny", accuracy: "screen", storm: DEFAULT_STORM }).study?.storm, undefined);
+  });
+  it("the storm in words", () => {
+    assert.equal(stormText(DEFAULT_STORM, RAIN), "100-year, 24-hour storm: 4.30 in (NOAA Atlas 14); curve-number losses, soil group C");
+    assert.equal(stormText({ ...DEFAULT_STORM, duration: "3-day", losses: "none" }, undefined), "100-year, 3-day storm: depth not loaded yet; no losses (all rain runs off)");
+  });
+  it("box area in square miles", () => {
+    const a = boxAreaMi2([-97.5, 46.5, -97, 47])!;
+    assert.ok(a > 800 && a < 835, String(a));
+    assert.equal(boxAreaMi2([1, 1, 0, 2]), null);
+    assert.equal(boxAreaMi2(null), null);
   });
   it("no location or a swapped one stops", () => {
     const d = { ...sample(), lat: undefined, lon: undefined };
@@ -154,9 +204,9 @@ describe("pre-run checks", () => {
     assert.equal(c?.tone, "amber");
   });
   it("a red check disables Run through the Study row", () => {
-    const row = studyRow({ dam: sample(), study: { type: "storm", accuracy: "everyday" }, analysis: analyze(sample()), cellM: 4, demCheck: CHECK(), aoi: null });
+    const row = studyRow({ dam: sample(), study: { type: "river", accuracy: "everyday" }, analysis: analyze(sample()), cellM: 4, demCheck: CHECK(), aoi: null });
     assert.equal(row.tone, "red");
-    assert.match(runDisabledReason([row])!, /^Study: Design storm/);
+    assert.match(runDisabledReason([row])!, /^Study: River flood/);
   });
 });
 
@@ -182,7 +232,8 @@ describe("click the dam", () => {
   it("the wizard's Next rules", () => {
     assert.match(wizardNextBlocked("type", { type: null, dam: null })!, /Pick what/);
     assert.equal(wizardNextBlocked("type", { type: "sunny", dam: null }), null);
-    assert.equal(wizardNextBlocked("type", { type: "storm", dam: null }), STUDY_TEMPLATES.storm.notYet);
+    assert.equal(wizardNextBlocked("type", { type: "storm", dam: null }), null);
+    assert.equal(wizardNextBlocked("type", { type: "river", dam: null }), STUDY_TEMPLATES.river.notYet);
     assert.match(wizardNextBlocked("dam", { type: "sunny", dam: { lat: undefined, lon: undefined } })!, /click it on the map/);
     assert.equal(wizardNextBlocked("dam", { type: "sunny", dam: { lat: 46.9, lon: -97.4 } }), null);
   });
