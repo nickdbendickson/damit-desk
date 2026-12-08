@@ -1,0 +1,62 @@
+# New study wizard and the accuracy dial
+
+From the Boann complete-program review (2026-12-07), section "Making it usable by novices". PierreD's answers the same
+day: Desk wizard and a separate Boann app; users are ND staff and consultants **and** the public and other states, so
+the guard rails are strict; new physics follows the clean-room rule.
+
+A novice answers plain questions and the desk picks the engine, solver and grid. Solver names stay under **Advanced**
+in the run panel.
+
+## What is built (phase 1)
+
+**New study** (header button, or the command palette's *New study…*) opens a five-step wizard:
+
+1. **What are you modelling?** Dam break, sunny day (piping); dam break, flood / PMF (overtopping); design storm;
+   river flood. The last two are listed with *Not yet* and cannot be picked past this step (see phase 2).
+2. **Which dam?** Click it on the map: from zoom 10 the listed dams show as dots (NID, plus DWR dams in the North
+   Dakota profile); a click picks the nearest listed dam within 1.5 km, else the clicked point becomes a new dam's
+   location. *Search by name or NID ID* opens the usual picker. The study is a new record from here on; Cancel removes
+   it again.
+3. **How sure must it be?** The accuracy dial:
+
+   | Position | Engine | Cells | Purpose |
+   |---|---|---|---|
+   | Screen | Boann ACC (local inertial) | 10 m | screening |
+   | Everyday | Boann ACC | 4 m | screening |
+   | Final | Boann FV1 (shock-capturing) | 4 m (2 m where it fits) | final |
+
+   The same presets as `boann init --preset` (DWR_Plugins PR #658) and the desk's recommended settings (PR #43).
+4. **Inputs.** What the desk loads for the study: terrain (your DEM or 3DEP), buildings (ND 911 or NSI), Manning's n,
+   crossings, the breach, the engine. Said plainly where an input is not automatic yet.
+5. **Checks.** The pre-run checks, then **Create study**: the record gets the study, the template's failure mode and
+   the dial's engine, solver and cell size, and the run panel opens.
+
+**The run panel** leads with the same dial; the engine, solver, purpose, cell size and the rest moved under
+*Advanced* (open by itself when the settings match no dial position: *Custom*). A record made by the wizard gets a
+**Study** row in the readiness list; while it is red, Run is disabled.
+
+**Pre-run checks** (`src/lib/crest/study.ts`, red stops Run, amber warns):
+
+| Check | Tone |
+|---|---|
+| Study type the desk cannot run yet (storm, river) | red |
+| No location, or latitude and longitude swapped | red |
+| Dam point more than 150 m from the drawn dam line | red |
+| DEM with no coordinate system | red |
+| Drawn downstream area runs past the DEM | red |
+| Cells wider than the breach bottom | amber; red on Final (offers a finer cell) |
+| Over 50 million cells in the drawn downstream area | amber (offers Screen) |
+| Failure mode changed away from the study template | amber |
+
+They add to the run panel's own rows (engines, dam inputs, terrain, datum and DEM units for Final, work folder).
+
+## Phases
+
+| Phase | Contents | Done when |
+|---|---|---|
+| 1 (this PR) | Wizard, accuracy dial, Study checks that stop Run | A new user sets up Absaraka or Soukup without opening Advanced |
+| 2 | Inputs loaded for the user: DEM download for the study area without the dialog, NLCD land cover → Manning's n raster, NBI / SARP / USGS crossings sent to the run (with sizes where NBI has them), Atlas 14 rainfall at the dam; storm and river study types wired to the Runner / Boann (rain grid with losses, inflow hydrograph); run-time estimate from past jobs on this computer (jobtimes.py); cell vs main-channel-width check from NHD flowlines; missing-culvert-at-road-fill check | A design-storm study and a river study run end to end from the wizard |
+| 3 | One-click PDF report: inputs, assumptions, checks passed, maps, affected structures and roads, mass balance, the validation summary | A reviewer gets one PDF per study |
+
+Phase 2 depends on engine work in DWR_Plugins / boann (infiltration losses, inflow boundary on the desk's run route);
+those are their own PRs and follow the clean-room rule.

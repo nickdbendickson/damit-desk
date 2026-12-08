@@ -40,11 +40,15 @@ export type FixAction =
   | { kind: "retry" }
   /** A typed raster path from another dam's folder: keep it for this dam, or clear it (run-jobs.ts foreignRasters). */
   | { kind: "keep-rasters" }
-  | { kind: "clear-rasters" };
+  | { kind: "clear-rasters" }
+  /** The accuracy dial (study.ts): Screen, Everyday or Final. */
+  | { kind: "accuracy"; accuracy: "screen" | "everyday" | "final" }
+  /** The flood model's cell size in metres (study.ts breach-cells check). */
+  | { kind: "cell"; cellM: number };
 export type Fix = { label: string; action: FixAction };
 export type RowLine = { tone: Tone | "muted"; text: string };
 export type ReadyRow = {
-  key: "qgis" | "engines" | "dam" | "terrain" | "model" | "output" | "rasters";
+  key: "qgis" | "engines" | "dam" | "terrain" | "model" | "output" | "rasters" | "study";
   label: string;
   tone: Tone;
   /** One line, beside the label. */

@@ -15,6 +15,7 @@
  * with a note, and nothing in it is run or rendered as markup.
  */
 import { blankDam } from "./samples.ts";
+import { parseStudy } from "./study.ts";
 import type { BreachMethod, DamRecord, DatumName, EngineName, FailureMode } from "./types.ts";
 import { CREST_VERSION } from "./version.ts";
 
@@ -145,6 +146,7 @@ const READ: { [K in keyof Required<DamRecord>]: (v: unknown) => unknown } = {
   outline: obj,
   judgmentAsProbable: bool,
   habitableRule: oneOf(["legacy", "reviewed"] as const),
+  study: parseStudy,
   receptorSource: oneOf(["nd911", "nsi"] as const),
   nd911AutoAdded: bool,
   nidId: longText,

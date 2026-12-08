@@ -1,0 +1,352 @@
+/**
+ * New study (Boann complete-program review, 2026-12-07, "Making it usable by novices"; PierreD's answers the same day:
+ * Desk wizard and a separate Boann app, users = ND staff and consultants AND the public / other states, so the guard
+ * rails are strict). A novice answers plain questions (what are you modelling, which dam, how sure must it be) and the
+ * desk picks the engine, solver and grid for them. Pure parts only; the view is src/components/crest/NewStudy.tsx.
+ *
+ * - Study types: sunny-day dam break, PMF dam break, design storm, river flood. Only the two dam breaks run from the
+ *   desk today; the other two are listed so the choice is visible and say plainly why they cannot run yet.
+ * - The accuracy dial: Screen = Boann ACC on 10 m cells, Everyday = Boann ACC on 4 m, Final = Boann FV1
+ *   (shock-capturing) on 4 m, 2 m where it fits. The same presets as `boann init --preset` (DWR_Plugins PR #658) and the
+ *   desk's recommended settings (damit-desk PR #43: ND 4 m everyday, FV1 counts as Final). Solver names stay under
+ *   Advanced in the run panel.
+ * - Study checks: the pre-run checks that stop a bad setup (a "Study" row in the run panel's readiness list, so Run is
+ *   disabled while one is red), each with the fix it offers.
+ */
+import { distanceM } from "./dam-search.ts";
+import { locationProblem } from "./guided.ts";
+import { aoiPastDem, demEstimate, LARGE_DEM_CELLS, type DemCheck, type Fix, type ReadyRow, type RowLine, type RunFields, type Tone } from "./run-setup.ts";
+import type { Analysis, DamRecord, FailureMode } from "./types.ts";
+
+// ---- study types -----------------------------------------------------------------------------------------------
+
+export type StudyType = "sunny" | "pmf" | "storm" | "river";
+export const STUDY_TYPES: readonly StudyType[] = ["sunny", "pmf", "storm", "river"];
+
+export type StudyTemplate = {
+  type: StudyType;
+  label: string;
+  /** One plain sentence under the label. */
+  plain: string;
+  /** The failure mode the template sets on the record (dam breaks only). */
+  failureMode?: FailureMode;
+  /** null when the desk can run it; else why not, in words. */
+  notYet: string | null;
+};
+
+export const STUDY_TEMPLATES: Record<StudyType, StudyTemplate> = {
+  sunny: {
+    type: "sunny",
+    label: "Dam break, sunny day",
+    plain: "The dam fails on a normal day with the reservoir full (piping through the embankment). The usual hazard-classification run.",
+    failureMode: "piping",
+    notYet: null,
+  },
+  pmf: {
+    type: "pmf",
+    label: "Dam break, flood (PMF)",
+    plain: "The dam is overtopped and fails during the largest flood. For spillway and emergency action plan studies.",
+    failureMode: "overtopping",
+    notYet: null,
+  },
+  storm: {
+    type: "storm",
+    label: "Design storm (rain on the grid)",
+    plain: "Rain falls on the whole area (Atlas 14 or PMP) and runs off over the terrain.",
+    notYet:
+      "The desk cannot run a design storm yet: rain on the grid needs infiltration losses and the rainfall hook-up first. Use a dam-break study for now.",
+  },
+  river: {
+    type: "river",
+    label: "River flood (inflow hydrograph)",
+    plain: "A flood hydrograph enters at the upstream edge and flows down the valley.",
+    notYet: "The desk cannot run a river flood yet: the inflow-hydrograph hook-up is still to come. Use a dam-break study for now.",
+  },
+};
+
+export const isStudyType = (v: unknown): v is StudyType => STUDY_TYPES.includes(v as StudyType);
+
+// ---- the accuracy dial -----------------------------------------------------------------------------------------
+
+export type Accuracy = "screen" | "everyday" | "final";
+export const ACCURACIES: readonly Accuracy[] = ["screen", "everyday", "final"];
+export const isAccuracy = (v: unknown): v is Accuracy => ACCURACIES.includes(v as Accuracy);
+
+export type AccuracyPreset = {
+  accuracy: Accuracy;
+  label: string;
+  plain: string;
+  /** Under Advanced: what it runs. */
+  detail: string;
+  model: "boann";
+  /** flood-engines.ts BOANN_SOLVERS value. */
+  solver: "fast" | "shock";
+  cellM: number;
+  purpose: RunFields["purpose"];
+};
+
+export const ACCURACY_PRESETS: Record<Accuracy, AccuracyPreset> = {
+  screen: {
+    accuracy: "screen",
+    label: "Screen",
+    plain: "Quick look: is anyone downstream at all? Minutes.",
+    detail: "Boann ACC (local inertial) on 10 m cells",
+    model: "boann",
+    solver: "fast",
+    cellM: 10,
+    purpose: "screening",
+  },
+  everyday: {
+    accuracy: "everyday",
+    label: "Everyday",
+    plain: "The normal run for a hazard class. Finer cells, still fast.",
+    detail: "Boann ACC (local inertial) on 4 m cells",
+    model: "boann",
+    solver: "fast",
+    cellM: 4,
+    purpose: "screening",
+  },
+  final: {
+    accuracy: "final",
+    label: "Final",
+    plain: "For an emergency action plan or a contested class. Full shallow-water physics; slower.",
+    detail: "Boann FV1 (shock-capturing, full shallow water) on 4 m cells; 2 m where it fits",
+    model: "boann",
+    solver: "shock",
+    cellM: 4,
+    purpose: "final",
+  },
+};
+
+/** The run fields and cell size a dial position sets (the Purpose goes with it: Final checks datum and units). */
+export function accuracyPatch(a: Accuracy): { fields: Partial<RunFields>; cellM: number } {
+  const p = ACCURACY_PRESETS[a];
+  return { fields: { model: p.model, boannSolver: p.solver, purpose: p.purpose, migratedFrom: undefined }, cellM: p.cellM };
+}
+
+/**
+ * Which dial position the run panel's settings match, or "custom" when an Advanced choice moved off every preset. A
+ * blank cell size is the Runner's own default (4 m ND, 10 m DamIT: flood-engines.ts defaultCellM), passed in as
+ * `defaultCell`. Final at 2 m is still Final (the doc's "2 m where it fits").
+ */
+export function accuracyOf(f: Pick<RunFields, "model" | "boannSolver" | "purpose">, cellM: number | undefined, defaultCell: number): Accuracy | "custom" {
+  const cell = cellM != null && cellM > 0 ? cellM : defaultCell;
+  if (f.model !== "boann") return "custom";
+  if (f.boannSolver === "shock" && f.purpose === "final" && (cell === 4 || cell === 2)) return "final";
+  if (f.boannSolver === "fast" && f.purpose === "screening") {
+    if (cell === 10) return "screen";
+    if (cell === 4) return "everyday";
+  }
+  return "custom";
+}
+
+// ---- the study on the record -----------------------------------------------------------------------------------
+
+/** What the wizard writes on the record (DamRecord.study). */
+export type StudyChoice = { type: StudyType; accuracy: Accuracy; createdUtc?: string };
+
+/** A saved study read back (desk files, old browsers): unknown values dropped. */
+export function parseStudy(v: unknown): StudyChoice | undefined {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
+  const o = v as Record<string, unknown>;
+  if (!isStudyType(o.type) || !isAccuracy(o.accuracy)) return undefined;
+  const out: StudyChoice = { type: o.type, accuracy: o.accuracy };
+  if (typeof o.createdUtc === "string" && o.createdUtc.length <= 40) out.createdUtc = o.createdUtc;
+  return out;
+}
+
+/** The record patch "Create study" applies: the study, the template's failure mode and the dial's cell size. */
+export function studyRecordPatch(dam: DamRecord, s: StudyChoice): Partial<DamRecord> {
+  const t = STUDY_TEMPLATES[s.type];
+  const patch: Partial<DamRecord> = { study: { ...s }, lisflood: { ...dam.lisflood, cellSizeM: ACCURACY_PRESETS[s.accuracy].cellM } };
+  if (t.failureMode) patch.failureMode = t.failureMode;
+  return patch;
+}
+
+// ---- pre-run checks ----------------------------------------------------------------------------------------------
+
+export type StudyCheck = { id: string; tone: Tone; text: string; fixes: Fix[] };
+
+/** Metres from a point to a GeoJSON LineString's coordinates (lon/lat), or null without a usable line. */
+export function distanceToLineM(lat: number, lon: number, coords: unknown): number | null {
+  if (!Array.isArray(coords)) return null;
+  const pts = coords.filter((c): c is number[] => Array.isArray(c) && typeof c[0] === "number" && typeof c[1] === "number");
+  if (!pts.length) return null;
+  if (pts.length === 1) return distanceM(lat, lon, pts[0][1], pts[0][0]);
+  // Local flat metres around the point (dams are short; the error is far below the 150 m limit).
+  const kx = 111_320 * Math.cos((lat * Math.PI) / 180);
+  const ky = 110_574;
+  let best = Infinity;
+  for (let i = 1; i < pts.length; i++) {
+    const ax = (pts[i - 1][0] - lon) * kx;
+    const ay = (pts[i - 1][1] - lat) * ky;
+    const bx = (pts[i][0] - lon) * kx;
+    const by = (pts[i][1] - lat) * ky;
+    const dx = bx - ax;
+    const dy = by - ay;
+    const len2 = dx * dx + dy * dy;
+    const t = len2 > 0 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len2)) : 0;
+    best = Math.min(best, Math.hypot(ax + t * dx, ay + t * dy));
+  }
+  return best;
+}
+
+/** How far the dam point may sit from the drawn dam line before the study stops (an embankment is rarely wider). */
+export const DAM_POINT_OFF_LINE_M = 150;
+const FT_M = 0.3048;
+const fmt = (n: number, d = 0) => n.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+
+/**
+ * The study's pre-run checks, worst first. Red stops Run (the run panel's Study row). They add to the run panel's
+ * own rows (Dam, Terrain, Model: datum, DEM units, engine), which still apply.
+ */
+export function studyChecks(o: {
+  dam: DamRecord;
+  study: StudyChoice;
+  analysis: Pick<Analysis, "breach"> | null;
+  cellM: number;
+  demCheck: DemCheck | null;
+  aoi: readonly number[] | null;
+}): StudyCheck[] {
+  const { dam, study } = o;
+  const out: StudyCheck[] = [];
+  const t = STUDY_TEMPLATES[study.type];
+  const final = study.accuracy === "final";
+  if (t.notYet) out.push({ id: "type", tone: "red", text: t.notYet, fixes: [] });
+
+  const loc = locationProblem(dam);
+  if (loc) out.push({ id: "location", tone: "red", text: loc, fixes: [{ label: "Fix: location", action: { kind: "focus", step: "record", target: '[data-fix="lat"]' } }] });
+
+  const line = dam.geometry?.damLine?.geometry;
+  if (!loc && line?.type === "LineString") {
+    const d = distanceToLineM(dam.lat!, dam.lon!, line.coordinates);
+    if (d != null && d > DAM_POINT_OFF_LINE_M)
+      out.push({
+        id: "dam-point",
+        tone: "red",
+        text: `The dam point is ${fmt(d)} m from the drawn dam line: it should sit on the embankment. Move the point or redraw the line.`,
+        fixes: [{ label: "Fix: dam point", action: { kind: "focus", step: "flood", target: '[data-fix="map"]' } }],
+      });
+  }
+
+  const c = o.demCheck;
+  if (c?.ok && !c.crs)
+    out.push({
+      id: "crs",
+      tone: "red",
+      text: "The DEM has no coordinate system, so the flood cannot be placed on the map. Use a DEM with a stated CRS.",
+      fixes: [{ label: "Change…", action: { kind: "change-terrain" } }, { label: "Download DEM…", action: { kind: "download-dem" } }],
+    });
+  if (c?.ok && aoiPastDem(o.aoi, c.extent_lonlat))
+    out.push({
+      id: "edge",
+      tone: "red",
+      text: "The downstream area runs past the DEM: the flood would be cut off at its edge. Download a DEM that covers it.",
+      fixes: [{ label: "Download DEM…", action: { kind: "download-dem" } }],
+    });
+
+  // The breach must span at least one cell, or the model cannot carry the breach flow (the cell is wider than the gap).
+  const bw = o.analysis?.breach?.bottomWidthFt;
+  if (bw != null && Number.isFinite(bw) && bw > 0 && o.cellM > bw * FT_M) {
+    const bwM = bw * FT_M;
+    const finer = o.cellM > 4 && bwM >= 4 ? 4 : 2;
+    const fixes: Fix[] = [];
+    if (finer < o.cellM) fixes.push({ label: `Use ${finer} m cells`, action: { kind: "cell", cellM: finer } });
+    out.push({
+      id: "breach-cells",
+      tone: final ? "red" : "amber",
+      text: `${fmt(o.cellM)} m cells are wider than the breach (${fmt(bw)} ft = ${fmt(bwM, 1)} m at the bottom): the breach flow is smeared over a wider gap.${final ? " A final study needs the breach at least one cell wide." : ""}`,
+      fixes,
+    });
+  }
+
+  // Only for a drawn downstream area: without one the Runner sizes the domain itself (it grows it until the flood fits).
+  if (o.aoi && dam.lat != null && dam.lon != null && !loc) {
+    const est = demEstimate({ area: { kind: "auto" }, cellM: o.cellM, lat: dam.lat, lon: dam.lon, aoi: o.aoi });
+    if (est.cells > LARGE_DEM_CELLS)
+      out.push({
+        id: "size",
+        tone: "amber",
+        text: `About ${fmt(est.cells / 1e6)} million cells at ${fmt(o.cellM)} m over ${est.areaText}: a long run. Screen first, or draw a smaller downstream area.`,
+        fixes: study.accuracy === "screen" ? [] : [{ label: "Use Screen", action: { kind: "accuracy", accuracy: "screen" } }],
+      });
+  }
+
+  if (t.failureMode && dam.failureMode !== t.failureMode)
+    out.push({
+      id: "failure-mode",
+      tone: "amber",
+      text: `A "${t.label}" study normally uses ${t.failureMode} failure; this record says ${dam.failureMode}.`,
+      fixes: [{ label: "Fix: failure mode", action: { kind: "focus", step: "breach", target: '[data-fix="failureMode"]' } }],
+    });
+
+  const rank: Record<Tone, number> = { red: 0, amber: 1, green: 2 };
+  return out.sort((a, b) => rank[a.tone] - rank[b.tone]);
+}
+
+/** The run panel's Study row: red while any check is red, the study and dial position in words when all pass. */
+export function studyRow(o: Parameters<typeof studyChecks>[0]): ReadyRow {
+  const checks = studyChecks(o);
+  const t = STUDY_TEMPLATES[o.study.type];
+  const p = ACCURACY_PRESETS[o.study.accuracy];
+  const label = "Study";
+  const name = `${t.label} · ${p.label}`;
+  if (!checks.length) return { key: "study", label, tone: "green", text: `${name}: pre-run checks passed`, lines: [], fixes: [] };
+  const first = checks[0];
+  const lines: RowLine[] = checks.slice(1).map((c) => ({ tone: c.tone, text: c.text }));
+  const fixes = checks.flatMap((c) => c.fixes);
+  return { key: "study", label, tone: first.tone, text: `${name}: ${first.text}`, lines, fixes };
+}
+
+// ---- "click the dam" -------------------------------------------------------------------------------------------
+
+/** How far from a map click an inventory dam is still offered as "this dam" (a click near the embankment). */
+export const CLICK_PICK_M = 1500;
+
+/** The inventory dam nearest a map click, within `maxM`, with its distance; null when none is that close. */
+export function nearestDam<T extends { lat: number | null; lon: number | null }>(dams: readonly T[], lat: number, lon: number, maxM = CLICK_PICK_M): { dam: T; distanceM: number } | null {
+  let best: { dam: T; distanceM: number } | null = null;
+  for (const d of dams) {
+    if (d.lat == null || d.lon == null) continue;
+    // Cheap reject before the haversine: 0.05 deg is over 3.5 km at North Dakota's latitude.
+    if (Math.abs(d.lat - lat) > 0.05 || Math.abs(d.lon - lon) > 0.1) continue;
+    const m = distanceM(lat, lon, d.lat, d.lon);
+    if (m <= maxM && (!best || m < best.distanceM)) best = { dam: d, distanceM: m };
+  }
+  return best;
+}
+
+/** The dams inside a lon/lat box [west, south, east, north], at most `max` (for the click map's markers). */
+export function damsInView<T extends { lat: number | null; lon: number | null }>(dams: readonly T[], box: readonly [number, number, number, number], max = 400): T[] {
+  const [w, s, e, n] = box;
+  const out: T[] = [];
+  for (const d of dams) {
+    if (d.lat == null || d.lon == null) continue;
+    if (d.lon >= w && d.lon <= e && d.lat >= s && d.lat <= n) {
+      out.push(d);
+      if (out.length >= max) break;
+    }
+  }
+  return out;
+}
+
+// ---- wizard steps ----------------------------------------------------------------------------------------------
+
+export type WizardStep = "type" | "dam" | "accuracy" | "inputs" | "checks";
+export const WIZARD_STEPS: readonly { key: WizardStep; label: string }[] = [
+  { key: "type", label: "What" },
+  { key: "dam", label: "Which dam" },
+  { key: "accuracy", label: "How sure" },
+  { key: "inputs", label: "Inputs" },
+  { key: "checks", label: "Checks" },
+];
+
+/** Why Next is not offered on a wizard step yet, or null. */
+export function wizardNextBlocked(step: WizardStep, o: { type: StudyType | null; dam: Pick<DamRecord, "lat" | "lon"> | null }): string | null {
+  if (step === "type") {
+    if (!o.type) return "Pick what you are modelling";
+    return STUDY_TEMPLATES[o.type].notYet;
+  }
+  if (step === "dam") return o.dam && !locationProblem(o.dam) ? null : "Pick a dam from the list or click it on the map";
+  return null;
+}
