@@ -114,7 +114,7 @@ class DownloadTests(unittest.TestCase):
                                       fetch_bytes=fetch, sleep=lambda s: None)
         self.assertTrue(r["ok"], self.lines)
         self.assertTrue(Path(r["landcover"]).is_file())
-        self.assertIn(str(self.root / "landcover" / "ND00199"), r["landcover"])
+        self.assertEqual(Path(r["landcover"]).resolve().parent, (self.root / "landcover" / "ND00199").resolve())
         self.assertTrue(any("the DEM's area" in ln for ln in self.lines))
         # The same box again: reused, no second request.
         qr.run_download_landcover(dam, {"extent": [-97.40, 46.85, -97.33, 46.90]}, str(self.root), self.lines.append,
@@ -153,7 +153,7 @@ class RunnerTests(nd.NdFloodBase):
         fake = nd.FAKE_QGIS.replace('"DAM_LINES"],', '"DAM_LINES", "NLCD_RASTER"],')
         write_exe(self.qgis, fake)
         run = self.rundam({**nd.ABSARAKA, **self.landcover()})
-        self.assertIn("--NLCD_RASTER=" + str(self.root / "lc.tif"), run)
+        self.assertIn("--NLCD_RASTER=" + str((self.root / "lc.tif").resolve()), run)
 
     def test_rundam_without_the_parameter_warns(self):
         run = self.rundam({**nd.ABSARAKA, **self.landcover()})
