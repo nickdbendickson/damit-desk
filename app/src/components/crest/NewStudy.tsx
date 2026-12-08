@@ -10,6 +10,7 @@ import { X } from "lucide-react";
 
 import { NdDamPicker } from "./NdDamPicker";
 import { NidDamPicker } from "./NidDamPicker";
+import { RunEstimateLine, StudyInputs } from "./StudyInputs";
 import { useDemCheck, useDemSource } from "./use-run-setup";
 import { runBlockers } from "@/lib/crest/checklist";
 import { analyze } from "@/lib/crest/engine";
@@ -247,18 +248,10 @@ export function NewStudyWizard({ onClose, onDone }: { onClose: () => void; onDon
           {step === "inputs" && dam && type ? (
             <div className="grid gap-2 text-sm" data-testid="study-inputs">
               <p className="font-medium">What the desk loads for you</p>
+              <StudyInputs dam={dam} />
               <ul className="grid gap-1.5">
                 <li>
-                  <b>Terrain:</b>{" "}
-                  {demState?.kind === "local"
-                    ? `your DEM (${demState.path}); the run panel checks it covers the flood`
-                    : "USGS 3DEP; the run panel offers Download DEM… for the flood model"}
-                </li>
-                <li>
                   <b>Buildings and roads:</b> {nd ? "ND 911 address points in the flood strip, added automatically" : "USACE National Structure Inventory in the flood strip, added automatically"}
-                </li>
-                <li>
-                  <b>Roughness:</b> Manning&apos;s n {String(sharedNow().values.manning_n ?? 0.05)} everywhere (from Settings). Land-cover roughness is still to come.
                 </li>
                 <li>
                   <b>Road crossings:</b> {nd ? "the DWR Runner reads the SARP and USGS stream crossings it carries (no culvert sizes)" : "not loaded yet"}.
@@ -300,6 +293,12 @@ export function NewStudyWizard({ onClose, onDone }: { onClose: () => void; onDon
                   </ul>
                 </div>
               ) : null}
+              <RunEstimateLine
+                damKey={dam.nid || dam.id}
+                model={ACCURACY_PRESETS[accuracy].model}
+                solver={ACCURACY_PRESETS[accuracy].solver}
+                cellM={ACCURACY_PRESETS[accuracy].cellM}
+              />
               <p className="text-xs text-muted">
                 Red items stop Run until they are fixed. The run panel shows them again as the Study row, beside its own checks (engines, terrain, datum, work folder).
               </p>

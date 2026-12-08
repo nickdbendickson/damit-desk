@@ -30,6 +30,8 @@ a = Analysis(
         "damit_desktop.dem_fetch",
         "damit_desktop.progress",
         "damit_desktop.jobtimes",
+        "damit_desktop.landcover",
+        "damit_desktop.rainfall",
     ],
     hookspath=[],
     hooksconfig={},

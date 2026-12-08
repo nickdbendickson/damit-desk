@@ -66,6 +66,22 @@ describe("study report", () => {
     assert.match(t, /Dam height/);
     assert.match(t, /entered|NID|DWR/);
   });
+  it("names the flood model roughness and Atlas 14 rainfall when loaded", () => {
+    const plain = allText(input());
+    assert.match(plain, /one n, 0\.05/);
+    assert.match(plain, /Rainfall, 24 h 100-yr/);
+    assert.match(plain, /land-cover roughness not switched on/);
+    const durations = ["60-min", "6-hr", "24-hr", "3-day"];
+    const ari = [10, 25, 50, 100, 500, 1000];
+    const rainfall = { source: "x", volume: "8", version: "2", region: "Midwestern States", durations, ari, depthIn: durations.map((_, i) => ari.map((_, j) => 1 + i + j / 10)) };
+    const t = allText(input({ dam: { ...sample(), rainfall, landcover: { path: "/w/lc.tif", use: true, source: "NLCD 2021 Land Cover (CONUS)" } } }));
+    assert.match(t, /by land-cover class/);
+    assert.match(t, /NLCD 2021 Land Cover/);
+    assert.match(t, /NOAA Atlas 14 Volume 8 version 2, Midwestern States/);
+    assert.match(t, /24 hours/);
+    assert.match(t, /3\.30 in/);
+  });
+
   it("lists checks that did not pass, and says when all passed", () => {
     const d = sample();
     assert.match(allText(input()), /All study checks passed/);

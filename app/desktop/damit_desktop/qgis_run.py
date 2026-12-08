@@ -2129,6 +2129,16 @@ def run_model(
         elif line:
             config_json["dam"]["dam_line"] = str(line)
         warnings += _cli_run_settings(config_json, dam, cfg.profile, log)
+        nlcd = landcover_raster(dam)
+        if nlcd and cfg.profile == "nd":
+            config_json["manning"] = {"nlcd": nlcd}
+            log(f"Manning's n from land cover: manning.nlcd = {Path(nlcd).name} (the Runner's NLCD table).")
+        elif nlcd:
+            log("Land-cover roughness is not sent to a DamIT runner CLI (no published key); the run uses one n.")
+        elif isinstance(dam.get("landcover"), dict) and dam["landcover"].get("use"):
+            warnings.append("Land-cover roughness is on, but its file is gone; the run uses one Manning's n. "
+                            "Download the land cover again.")
+            log("WARNING: " + warnings[-1])
         if not engine and lisflood_py:
             # Field test 2026-12-01: the LISFLOOD-FP the engine gate checked (the desk's Locate / Install, the
             # environment, the Runner's own settings, the suite's bin folder) goes to the runner CLI by path.
@@ -2260,6 +2270,8 @@ def run_model(
                        if crest_datum and "ELEV_DATUM" in accepted else None),
         "DEM_Z": (enum_match(exe, rundam, "DEM_Z", lambda t: t == DEM_UNITS[units])
                   if units != "auto" and "DEM_Z" in accepted else None),
+        # New study phase 2: NLCD class codes for Manning's n (the Runner's own NLCD table), only where rundam has it.
+        "NLCD_RASTER": nlcd if (nlcd := landcover_raster(dam)) and "NLCD_RASTER" in accepted else None,
     }
     if "OUTPUT_FOLDER" in accepted:
         (root / "runs").mkdir(exist_ok=True)
@@ -2272,6 +2284,15 @@ def run_model(
         log(f"Top of dam {values['TOP_FT']:g} ft sent with ELEV_DATUM {crest_datum}." if values["ELEV_DATUM"] else
             "The datum of the top of dam was not sent, so the Runner applies its own rule (NGVD29 when not stated)"
             + ("; see the warning above." if not crest_datum else f": this {rundam} has no {crest_datum} option."))
+    if values["NLCD_RASTER"]:
+        log(f"Manning's n from land cover: NLCD_RASTER = {Path(values['NLCD_RASTER']).name} (the Runner's NLCD table).")
+    elif landcover_raster(dam):
+        warnings.append(f"Land-cover roughness is on, but this {rundam} has no NLCD_RASTER; the run uses one n.")
+        log("WARNING: " + warnings[-1])
+    elif isinstance(dam.get("landcover"), dict) and dam["landcover"].get("use"):
+        warnings.append("Land-cover roughness is on, but its file is gone; the run uses one Manning's n. Download the "
+                        "land cover again.")
+        log("WARNING: " + warnings[-1])
     if "DEM_Z" in accepted:
         log(f"DEM elevation units: {DEM_UNITS[units]}" + (
             " (DEM_Z not sent; the Runner reads the raster's unit tag)." if units == "auto" else
@@ -3448,6 +3469,85 @@ def run_download_dem(dam: dict, options: dict, work: str | None, log, cancel: th
         localdem.write_dem_path(DESK_SETTINGS_FILE, result["dem"])
         log(f"This DEM is now the desk's terrain (all dams): {result['dem']}")
     return result
+
+
+def landcover_area(dam: dict, options: dict, log) -> dict | None:
+    """The study area for the land cover, as an EPSG:5070 box (landcover.to_5070, no GDAL): the lon/lat box the page
+    sends (the DEM's extent), else the drawn downstream area and the dam plus AUTO_MARGIN_M, else bufferMi (default
+    DEFAULT_DEM_BUFFER_MI) round the dam. {"extent", "how"}, or None after a log line when there is no location."""
+    from damit_desktop import landcover
+    from damit_desktop.layers import _nums
+
+    box = options.get("extent")
+    if isinstance(box, list) and len(box) == 4:
+        w, s_, e, n = (float(v) for v in box)
+        if -180 <= w < e <= 180 and -90 <= s_ < n <= 90:
+            return {"extent": landcover.extent_of_lonlat(w, s_, e, n), "how": "the DEM's area"}
+    point = _crest_lonlat(dam) or _lonlat(dam)
+    if point is None:
+        log("No dam location (latitude and longitude, a breach point or a dam line), so no land cover was downloaded.")
+        return None
+    geom = dam.get("geometry") if isinstance(dam.get("geometry"), dict) else {}
+    aoi = geom.get("aoi") if isinstance(geom.get("aoi"), dict) else {}
+    coords = _nums((aoi.get("geometry") or {}).get("coordinates") if isinstance(aoi.get("geometry"), dict) else None)
+    if len(coords) >= 6:
+        lons = [coords[i] for i in range(0, len(coords) - 1, 2)] + [point[0]]
+        lats = [coords[i + 1] for i in range(0, len(coords) - 1, 2)] + [point[1]]
+        return {"extent": landcover.extent_of_lonlat(min(lons), min(lats), max(lons), max(lats), AUTO_MARGIN_M),
+                "how": f"the drawn downstream area and the dam, plus {AUTO_MARGIN_M:g} m"}
+    buf = min(max(_num_opt(options.get("bufferMi"), DEFAULT_DEM_BUFFER_MI), 0.5), 100.0)
+    x, y = landcover.to_5070(point[0], point[1])
+    b = buf * 1609.344
+    return {"extent": (x - b, y - b, x + b, y + b), "how": f"{buf:g} mi around the dam (no downstream area drawn)"}
+
+
+def run_download_landcover(dam: dict, options: dict, work: str | None, log, cancel: threading.Event | None = None,
+                           fetch_bytes=None, sleep=time.sleep) -> dict:
+    """The "download_landcover" job (New study phase 2): NLCD 2021 for the study area into <work>/landcover/<dam>/.
+    Result: {"ok", "landcover" (path), "source", "cells", "extent5070", "fetchedUtc"}. The page keeps the path on the
+    dam (landcover.path); run_model sends it to the Runner when landcover.use is on."""
+    import datetime
+
+    from damit_desktop import landcover
+
+    dam = dam or {}
+    root = work_dir(work)
+    area = landcover_area(dam, options, log)
+    if area is None:
+        return {"ok": False, "stopped": True, "work": str(root), "folder": ""}
+    dam_id = safe_name(str(dam.get("nid") or dam.get("id") or "dam"))
+    box = landcover.snap(area["extent"])
+    tag = "_".join(f"{v:.0f}" for v in box).replace("-", "m")
+    out = root / "landcover" / dam_id / f"{dam_id}_nlcd2021_{tag}.tif"
+    log(f"Land cover: {landcover.SOURCE}; area {area['how']}; about {landcover.cells_of(box) / 1e6:.2f} M cells.")
+    if out.is_file() and out.with_name(out.stem + "_landcover.txt").is_file():
+        log(f"Reusing {out} (the same area was downloaded before).")
+        result = {"path": str(out), "extent5070": list(box), "cells": landcover.cells_of(box),
+                  "source": landcover.SOURCE}
+    else:
+        try:
+            result = landcover.download_nlcd(area["extent"], out, log, cancel=cancel, fetch_bytes=fetch_bytes,
+                                             sleep=sleep)
+        except landcover.Cancelled:
+            log("Download land cover was cancelled.")
+            return {"ok": False, "stopped": True, "cancelled": True, "work": str(root), "folder": ""}
+        except landcover.LandcoverError as exc:
+            log(f"Download land cover stopped: {exc}")
+            return {"ok": False, "stopped": True, "work": str(root), "folder": ""}
+    log(f"Land cover written: {result['path']}. The Runner turns its classes into Manning's n with its NLCD table "
+        "(open water 0.035, forest 0.10 and so on) when the study uses land-cover roughness.")
+    return {"ok": True, "landcover": result["path"], "source": result["source"], "cells": result["cells"],
+            "extent5070": result["extent5070"],
+            "fetchedUtc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "work": str(root), "folder": ""}
+
+
+def landcover_raster(dam: dict) -> str | None:
+    """The study's land-cover file when it is switched on (dam.landcover {path, use}) and still on disk, else None."""
+    box = dam.get("landcover") if isinstance(dam.get("landcover"), dict) else {}
+    if not box.get("use"):
+        return None
+    return _raster(box.get("path"))
 
 
 def work_check(requested) -> dict:

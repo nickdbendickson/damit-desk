@@ -3,6 +3,7 @@ import type { Nd911Cache } from "./nd911.ts";
 import type { PlssCache } from "./plss.ts";
 import type { Warning } from "./warnings.ts";
 import type { StudyChoice } from "./study.ts";
+import type { StudyLandcover, StudyRainfall } from "./study-inputs.ts";
 
 export type DatumName = "Local" | "NAVD88" | "NGVD29";
 export type FailureMode = "overtopping" | "piping";
@@ -218,6 +219,10 @@ export type DamRecord = {
    * Study row. Not part of the dam record the plugins read.
    */
   study?: StudyChoice;
+  /** New study phase 2: NLCD land cover for the study area; `use` sends it to the Runner as land-cover roughness. */
+  landcover?: StudyLandcover;
+  /** New study phase 2: NOAA Atlas 14 rainfall at the dam, for the inputs and the study report. */
+  rainfall?: StudyRainfall;
 };
 
 /** What damit:classify returned (qgis_run.run_classify), stored on the record by the Report step. */

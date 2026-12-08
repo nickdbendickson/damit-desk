@@ -42,12 +42,16 @@ def _read(path: Path) -> list[dict]:
     return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
 
 
-def record(path: Path | None, kind: str, profile: str, dam: str, secs: float, when: float | None = None) -> None:
-    """Add one finished job. Never raises: a time record never fails a job."""
+def record(path: Path | None, kind: str, profile: str, dam: str, secs: float, when: float | None = None,
+           variant: str | None = None) -> None:
+    """Add one finished job. Never raises: a time record never fails a job. variant: the run's setting where it sets
+    the time (model_variant: a Boann run's solver and cell size), so a 10 m screen and a 4 m final are not mixed."""
     if path is None or kind not in TIMED or not (secs > 0):
         return
     row = {"kind": kind, "profile": profile, "dam": dam or "", "secs": round(float(secs), 1),
            "at": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(when or time.time()))}
+    if variant:
+        row["variant"] = variant
     with _lock:
         try:
             rows = (_read(path) + [row])[-MAX_ROWS:]
@@ -59,8 +63,22 @@ def record(path: Path | None, kind: str, profile: str, dam: str, secs: float, wh
             pass
 
 
-def estimate(path: Path | None, kind: str, profile: str, dam: str) -> dict | None:
-    """{"secs", "basis"} from earlier runs on this computer, or None when there are none."""
+def model_variant(solver: str | None, cell_m) -> str | None:
+    """A Boann flood run's setting for its time row: "<solver>-<cell>m" (New study phase 2: the accuracy dial moves a
+    run from 10 m ACC to 4 m FV1, minutes to hours), or None when neither is known."""
+    word = str(solver or "").strip().lower()
+    try:
+        cell = float(cell_m)
+    except (TypeError, ValueError):
+        cell = 0.0
+    if not word and not cell > 0:
+        return None
+    return f"{word or 'auto'}-{cell:g}m" if cell > 0 else word
+
+
+def estimate(path: Path | None, kind: str, profile: str, dam: str, variant: str | None = None) -> dict | None:
+    """{"secs", "basis"} from earlier runs on this computer, or None when there are none. With a variant, runs of
+    that setting first; runs of other settings only when there are none, and the basis says so."""
     if path is None or kind not in TIMED:
         return None
     with _lock:
@@ -68,6 +86,16 @@ def estimate(path: Path | None, kind: str, profile: str, dam: str) -> dict | Non
                 and isinstance(r.get("secs"), (int, float)) and r["secs"] > 0]
     if not rows:
         return None
+    if variant:
+        alike = [r for r in rows if r.get("variant") == variant]
+        if alike:
+            rows = alike
+        else:
+            got = estimate(path, kind, profile, dam)
+            if got:
+                got["basis"] += "; none at this setting yet, so other settings"
+                got["otherSetting"] = True
+            return got
     same = [r for r in rows if dam and r.get("dam") == dam]
     if same:
         n = len(same)

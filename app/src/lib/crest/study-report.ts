@@ -9,6 +9,7 @@
  */
 import { buildPdf, type PdfImage, type PdfPage, type PdfText, wrap } from "./pdf.ts";
 import { roughnessOf } from "./routing.ts";
+import { RAIN_ARI, rainDepth, rainRows, rainSourceText } from "./study-inputs.ts";
 import { ACCURACY_PRESETS, STUDY_TEMPLATES, type StudyCheck, type StudyChoice } from "./study.ts";
 import type { Analysis, DamRecord, HazardResult, ResultsOfRecord } from "./types.ts";
 
@@ -41,6 +42,8 @@ export type ReportInput = {
   /** Run panel settings: what will run or ran. */
   run: { engine: string; cellM: number; purpose: "screening" | "final" };
   sourceLabel: string;
+  /** The one Manning's n the flood model uses without land cover (Settings), default 0.05. */
+  modelN?: number;
   ref?: ResultsOfRecord | null;
   hazard?: HazardResult | null;
   map?: { jpeg: Uint8Array; width: number; height: number; note?: string } | null;
@@ -212,8 +215,19 @@ export function studyReportPages(o: ReportInput): PdfPage[] {
       ["Breach method", result.breach.label, "desk"],
       ["Manning's n", `${n0(roughnessOf(dam.roughness).nFloodplain, 3)} floodplain, ${n0(roughnessOf(dam.roughness).nChannel, 3)} channel`, dam.roughness ? "record" : "desk default"],
       ["Structures", `${dam.receptors.length.toLocaleString("en-US")} on the record`, dam.receptorSource === "nd911" ? "ND 911 address points" : dam.receptorSource === "nsi" ? "USACE NSI" : "entered"],
+      ["Flood model roughness", dam.landcover?.use ? "by land-cover class (Runner's NLCD table)" : `one n, ${o.modelN ?? 0.05}`, dam.landcover?.use ? `${dam.landcover.source}${dam.landcover.fetchedUtc ? `, fetched ${dam.landcover.fetchedUtc.slice(0, 10)}` : ""}` : "Settings"],
+      ["Rainfall, 24 h 100-yr", dam.rainfall ? n0(rainDepth(dam.rainfall, "24-hr", 100), 2, " in") : "not loaded", dam.rainfall ? rainSourceText(dam.rainfall) : "—"],
     ],
   );
+  if (dam.rainfall) {
+    const rows = rainRows(dam.rainfall);
+    L.para(`Rainfall at the dam, ${rainSourceText(dam.rainfall)} (partial-duration series, inches)${dam.rainfall.fetchedUtc ? `, fetched ${dam.rainfall.fetchedUtc.slice(0, 10)}` : ""}:`);
+    L.table(
+      ["Duration", ...RAIN_ARI.map((a) => `${a}-yr`)],
+      [90, ...RAIN_ARI.map(() => (BODY_W - 90) / RAIN_ARI.length)],
+      rows.map((r) => [r.label, ...r.depths.map((d) => (d == null ? "–" : d.toFixed(2)))]),
+    );
+  }
 
   // 3 Assumptions.
   L.heading("3. Assumptions");
@@ -223,7 +237,9 @@ export function studyReportPages(o: ReportInput): PdfPage[] {
     `Starting pool: ${b.startPoolLabel} (${n0(b.startPoolNavdFt, 2, " ft NAVD 88")}); head on the breach ${n0(b.headFt, 1, " ft")}; released volume ${n0(b.volumeAcFt, 0, " ac-ft")}.`,
     `Peak breach outflow ${n0(b.peakCfs, 0, " cfs")} (routed); Froehlich regression check ${n0(b.empiricalPeakCfs, 0, " cfs")}.`,
     `Datum: ${result.datum.rule}.`,
-    "One Manning's n over the whole grid (no land-cover roughness yet). Culverts and bridges only where the run's engine reads them; none are drawn by the desk.",
+    dam.landcover?.use
+      ? "Flood model roughness by land-cover class (NLCD), with the Runner's own n for each class; the desk's quick estimate keeps one n. Culverts and bridges only where the run's engine reads them; none are drawn by the desk."
+      : "One Manning's n over the whole flood model grid (land-cover roughness not switched on). Culverts and bridges only where the run's engine reads them; none are drawn by the desk.",
     ...b.notes,
   ]);
 
