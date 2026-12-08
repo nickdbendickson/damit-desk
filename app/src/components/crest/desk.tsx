@@ -132,6 +132,7 @@ import { HydroChart, ValleyMap } from "./charts";
 import { useOnline } from "./use-online";
 import { AboutData, FieldTag, NidDamPicker, NidHazardLine, NidRecordPanel } from "./NidDamPicker";
 import { AccuracyDial, NewStudyWizard } from "./NewStudy";
+import { StudyReportButton } from "./StudyReport";
 import { accuracyOf, accuracyPatch, studyRow, type Accuracy } from "@/lib/crest/study";
 import { useNidData } from "@/lib/crest/use-nid-data";
 import { NdDamPicker, NidRecordPanel as NdRecordPanel } from "./NdDamPicker";
@@ -2164,7 +2165,10 @@ function ReportStep({ dam, result: deskResult }: { dam: DamRecord; result: Retur
             </ul>
           ) : null}
         </div>
-        <ViewExport target={view} kind="report" dam={dam} result={result} />
+        <div className="flex flex-col items-end gap-2">
+          <StudyReportButton dam={dam} result={result} sourceLabel={label} runOfRecord={ref} />
+          <ViewExport target={view} kind="report" dam={dam} result={result} />
+        </div>
       </div>
       <HazardLead dam={dam} result={result} />
       <AoiNote flood={result.flood} />

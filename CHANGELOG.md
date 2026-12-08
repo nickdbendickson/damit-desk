@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **One-click study report (PDF).** *Study report (PDF)* on the Report step writes `<nid>_study_report.pdf` (Letter
+  portrait, the desk's own PDF writer, works offline): the study and dial position, every input with where it came
+  from (NID, ND DWR, DEM, entered, edited), the breach and datum assumptions, the pre-run checks, a map (the first map
+  on screen, else a location sketch of the dam, its downstream area and the structures by depth), the results of
+  record, the wet structures and roads (deepest first, first 40) and what set the class, mass balance (water at the
+  grid edge; the run's volume error is not in the imported rasters yet, and the report says so), and the engine's
+  validation summary. Every page carries the "not an official class" line. See `app/docs/new-study.md`.
 - **New study wizard and the accuracy dial (Boann complete-program review 2026-12-07).** *New study* in the header (and
   the command palette) asks what you are modelling (sunny-day or PMF dam break; design storm and river flood are listed
   as not yet runnable), which dam (click it on the map: the nearest listed dam within 1.5 km, else the clicked point;
