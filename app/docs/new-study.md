@@ -56,7 +56,26 @@ They add to the run panel's own rows (engines, dam inputs, terrain, datum and DE
 |---|---|---|
 | 1 (this PR) | Wizard, accuracy dial, Study checks that stop Run | A new user sets up Absaraka or Soukup without opening Advanced |
 | 2 | Inputs loaded for the user: DEM download for the study area without the dialog, NLCD land cover → Manning's n raster, NBI / SARP / USGS crossings sent to the run (with sizes where NBI has them), Atlas 14 rainfall at the dam; storm and river study types wired to the Runner / Boann (rain grid with losses, inflow hydrograph); run-time estimate from past jobs on this computer (jobtimes.py); cell vs main-channel-width check from NHD flowlines; missing-culvert-at-road-fill check | A design-storm study and a river study run end to end from the wizard |
-| 3 | One-click PDF report: inputs, assumptions, checks passed, maps, affected structures and roads, mass balance, the validation summary | A reviewer gets one PDF per study |
+| 3 (built) | One-click PDF report: inputs, assumptions, checks passed, maps, affected structures and roads, mass balance, the validation summary | A reviewer gets one PDF per study |
 
 Phase 2 depends on engine work in DWR_Plugins / boann (infiltration losses, inflow boundary on the desk's run route);
 those are their own PRs and follow the clean-room rule.
+
+## Study report (phase 3)
+
+*Study report (PDF)* on the Report step (`src/components/crest/StudyReport.tsx`, layout in
+`src/lib/crest/study-report.ts`) writes one Letter-portrait PDF:
+
+1. Study: type, dial position, run settings, location.
+2. Inputs and where each came from (NID, ND DWR, DEM, entered, edited).
+3. Assumptions: breach geometry and timing, starting pool and head, peak outflow and the Froehlich check, datum rule,
+   one Manning's n, the breach notes.
+4. Pre-run checks (passed, warnings, not passed) and the desk's review flags.
+5. Map: the first Leaflet map on screen, captured like *Save view as PDF*; else a plain location sketch (dam, dam
+   line, downstream area, structures and roads with a mapped point, wet ones by depth with the deepest ten named);
+   else a line saying there is none.
+6. Results of record (the imported run, or the desk estimate, said so).
+7. Wet structures and roads, deepest first (first 40), what set the suggested class, items needing an engineer's call.
+8. Mass balance: whether water reached the grid edge. The run's own volume error is not in the rasters the desk
+   imports; reading the Runner's run report is a follow-up.
+9. The engine's validation summary (benchmark checks, not a guarantee for the dam).
