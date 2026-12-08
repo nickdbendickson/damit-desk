@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **New study inputs the desk loads for you (New study phase 2, first part).** The wizard's Inputs step, and a new
+  *Inputs* section in the run panel, now load the inputs: **Download DEM…** for the study area (the existing dialog);
+  **land cover** (NLCD 2021, 30 m, from MRLC, for the DEM's area, else the drawn downstream area, else 15 mi round the
+  dam), which the Runner turns into Manning's n with its own NLCD table when *Use land-cover roughness* is on
+  (`manning.nlcd` on the runner CLI, `NLCD_RASTER` on ndbreach:rundam; off or missing = one n, as before, with a
+  warning when the file is gone); and **NOAA Atlas 14 rainfall** at the dam (1 h to 3 days, 10 to 1000 yr, cached).
+  The Checks step and the run panel show a **run-time estimate** from past runs on this computer, kept apart by
+  Boann solver and cell size so a 10 m screen and a 4 m final are not mixed. The study report lists the flood model's
+  roughness and the rainfall table. Records keep `landcover` and `rainfall`. No result changes unless land-cover
+  roughness is switched on.
 - **One-click study report (PDF).** *Study report (PDF)* on the Report step writes `<nid>_study_report.pdf` (Letter
   portrait, the desk's own PDF writer, works offline): the study and dial position, every input with where it came
   from (NID, ND DWR, DEM, entered, edited), the breach and datum assumptions, the pre-run checks, a map (the first map

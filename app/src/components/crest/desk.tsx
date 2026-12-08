@@ -132,6 +132,7 @@ import { HydroChart, ValleyMap } from "./charts";
 import { useOnline } from "./use-online";
 import { AboutData, FieldTag, NidDamPicker, NidHazardLine, NidRecordPanel } from "./NidDamPicker";
 import { AccuracyDial, NewStudyWizard } from "./NewStudy";
+import { RunEstimateLine, StudyInputs } from "./StudyInputs";
 import { StudyReportButton } from "./StudyReport";
 import { accuracyOf, accuracyPatch, studyRow, type Accuracy } from "@/lib/crest/study";
 import { useNidData } from "@/lib/crest/use-nid-data";
@@ -2850,6 +2851,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
     ...(dam.study ? [studyRow({ dam, study: dam.study, analysis: result, cellM: dam.lisflood?.cellSizeM ?? defaultCellM(profile, route), demCheck, aoi })] : []),
   ];
   const dial = accuracyOf(f, dam.lisflood?.cellSizeM, defaultCellM(profile, route));
+  const [inputsOpen, setInputsOpen] = useState(false);
   /** The dial sets engine, solver, purpose and cell size together, and the study's dial position with them. */
   const setAccuracy = (a: Accuracy) => {
     const p = accuracyPatch(a);
@@ -3083,6 +3085,19 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
         <div className="mt-2">
           <AccuracyDial value={dial} onChange={setAccuracy} name={`accuracy-${dam.id}`} />
         </div>
+        <div className="mt-1">
+          <RunEstimateLine damKey={dam.nid || dam.id} model={f.model} solver={f.model === "boann" ? f.boannSolver : undefined} cellM={dam.lisflood?.cellSizeM} />
+        </div>
+        <details className="mt-3" data-testid="run-inputs" onToggle={(e) => setInputsOpen((e.currentTarget as HTMLDetailsElement).open)}>
+          <summary className="cursor-pointer text-sm text-water">
+            Inputs: terrain, land cover{dam.landcover?.use ? " (on)" : ""}, rainfall
+          </summary>
+          {inputsOpen ? (
+            <div className="mt-2">
+              <StudyInputs dam={dam} compact />
+            </div>
+          ) : null}
+        </details>
         <details className="mt-3" data-testid="run-advanced" open={dial === "custom" || f.model !== "boann"}>
           <summary className="cursor-pointer text-sm text-water">Advanced: engine, solver, cell size</summary>
         <div className="mt-2 grid gap-3 sm:grid-cols-2">

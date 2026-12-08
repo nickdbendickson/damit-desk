@@ -37,6 +37,7 @@ from damit_desktop import localdem
 from damit_desktop import nid
 from damit_desktop import profile as desk_profile
 from damit_desktop import qgis_run
+from damit_desktop import rainfall
 from damit_desktop import rerun
 from damit_desktop import run_files
 from damit_desktop.layers import screen_engine_choice
@@ -236,6 +237,33 @@ def _job_log(job: dict, line: str) -> None:
         job["log"] += ("" if job["log"].endswith("\n") or not job["log"] else "\n") + str(line) + "\n"
 
 
+def job_variant(timed: str, dam: dict | None) -> str | None:
+    """The setting a Boann flood run is timed under (jobtimes.model_variant): its solver and cell size."""
+    if timed != "model-boann":
+        return None
+    box = (dam or {}).get("lisflood") if isinstance((dam or {}).get("lisflood"), dict) else {}
+    return jobtimes.model_variant(qgis_run.boann_solver(dam), box.get("cellSizeM"))
+
+
+def estimate_reply(q: dict) -> dict:
+    """GET /api/estimate: what a job of this kind took on this computer before, for the study's pre-run line.
+    kind, model (the flood engine), screenEngine, profile, dam (NID or desk id), solver and cell (a Boann run's)."""
+    def one(name: str) -> str:
+        return str((q.get(name) or [""])[0])
+
+    profile = desk_profile.normalize(one("profile"))
+    timed = jobtimes.timed_kind(one("kind") or "model", one("model") or "boann", one("screenEngine") or "boann")
+    variant = jobtimes.model_variant(one("solver"), one("cell")) if timed == "model-boann" else None
+    est = jobtimes.estimate(job_times_path(), timed, profile, one("dam"), variant)
+    return {"ok": True, "kind": timed, "variant": variant, "estimate": est}
+
+
+def rainfall_reply(q: dict) -> dict:
+    """GET /api/rainfall: NOAA Atlas 14 depths at the dam (rainfall.at_point), cached in the settings folder."""
+    cache = SETTINGS_FILE.parent / "rainfall_cache" if SETTINGS_FILE is not None else None
+    return rainfall.at_point((q.get("lat") or [""])[0], (q.get("lon") or [""])[0], cache)
+
+
 def job_times_path() -> Path | None:
     """job_times.json in the settings folder (main() sets SETTINGS_FILE); None in tests that set no settings file."""
     return SETTINGS_FILE.parent / "job_times.json" if SETTINGS_FILE is not None else None
@@ -295,7 +323,8 @@ def start_job(
     dam_key = str((dam or {}).get("nid") or (dam or {}).get("id") or "")
     started = time.time()
     timed = jobtimes.timed_kind(kind, model, screen_engine)
-    est = jobtimes.estimate(times, timed, desk_profile.normalize(profile), dam_key)
+    variant = job_variant(timed, dam)
+    est = jobtimes.estimate(times, timed, desk_profile.normalize(profile), dam_key, variant)
     if est:
         job["estimate"] = est
     job["startedAt"] = started
@@ -328,6 +357,9 @@ def start_job(
                 # Run setup's Download DEM dialog (qgis_run.run_download_dem: downloaddem in the ND profile, else the
                 # desk's own tiled 3DEP fetch).
                 result = qgis_run.run_download_dem(dam or {}, options or {}, work, log, cancel=cancel)
+            elif kind == "download_landcover":
+                # New study phase 2: NLCD land cover for the study area (landcover.py), for Manning's n.
+                result = qgis_run.run_download_landcover(dam or {}, options or {}, work, log, cancel=cancel)
             elif kind == "layers":
                 result = run_layers(dam or {}, work, source, log)
             elif kind == "folder":
@@ -390,6 +422,11 @@ def start_job(
                         job[key] = str(result[key])
                 if isinstance(result.get("warnings"), list):
                     job["warnings"] = [str(w) for w in result["warnings"]]
+                if kind == "download_landcover" and result.get("landcover"):
+                    # The land-cover file, its source words and its EPSG:5070 box (the study keeps them).
+                    for key in ("landcover", "source", "cells", "extent5070", "fetchedUtc"):
+                        if result.get(key) is not None:
+                            job[key] = result[key]
                 if kind == "download_dem" and result.get("dem"):
                     # The DEM written, its lon/lat box (the Flood step's map outline), grid and units.
                     for key in ("dem", "extent", "cell", "units", "via"):
@@ -410,7 +447,8 @@ def start_job(
                 _cancels.pop(job_id, None)
                 counted = job["ok"] and not job.get("cancelled") and not job.get("partial")
             if counted:
-                jobtimes.record(times, timed, desk_profile.normalize(profile), dam_key, time.time() - started)
+                jobtimes.record(times, timed, desk_profile.normalize(profile), dam_key, time.time() - started,
+                                variant=variant)
 
     threading.Thread(target=work_job, daemon=True).start()
     return {"id": job_id}
@@ -421,6 +459,7 @@ KIND_WORDS = {
     "screen": "screening", "rerun_from": "screening re-run", "model": "flood model", "folder": "write folder",
     "layers": "get layers", "classify": "classify", "review": "structure review", "data": "download layers",
     "pmp": "Atlas 14", "finder": "find fills", "check": "Check QGIS hand-off", "download_dem": "Download DEM",
+    "download_landcover": "Download land cover",
     "locate_lisflood": "Locate LISFLOOD-FP", "install_lisflood": "Install LISFLOOD-FP",
     "locate_anuga": "Locate ANUGA", "install_anuga": "Install ANUGA",
 }
@@ -428,7 +467,7 @@ KIND_WORDS = {
 
 def side_job(kind: str) -> bool:
     """Engine Install / Locate and Download DEM run no QGIS / CLI dam job: they may run beside one."""
-    return kind in ENGINE_JOBS or kind == "download_dem"
+    return kind in ENGINE_JOBS or kind in ("download_dem", "download_landcover")
 
 
 def job_conflict_locked(kind: str) -> str | None:
@@ -736,6 +775,16 @@ class _Handler(SimpleHTTPRequestHandler):
             q = parse_qs(parsed.query)
             self._reply(lambda: dem_check_reply(q))
             return
+        if parsed.path == "/api/estimate":
+            # New study phase 2: the run-time line before Run (what the same kind of run took here before).
+            q = parse_qs(parsed.query)
+            self._reply(lambda: estimate_reply(q))
+            return
+        if parsed.path == "/api/rainfall":
+            # New study phase 2: Atlas 14 rainfall at the dam (network once, then the cache).
+            q = parse_qs(parsed.query)
+            self._reply(lambda: rainfall_reply(q))
+            return
         if parsed.path == "/api/work/check":
             # Run setup's Output row: the work folder a job would use, writable or not, and Windows path warnings.
             self._reply(lambda: qgis_run.work_check((parse_qs(parsed.query).get("path") or [""])[0]))
@@ -794,6 +843,7 @@ class _Handler(SimpleHTTPRequestHandler):
             "/api/review": "review",
             **{path: job for job, path in ENGINE_JOBS.items()},
             "/api/dem/download": "download_dem",
+            "/api/landcover/download": "download_landcover",
             "/api/rerun_from": "rerun_from",
         }
         kind = kinds.get(parsed.path)
@@ -915,6 +965,14 @@ class _Handler(SimpleHTTPRequestHandler):
             except rerun.RerunError as exc:
                 self._send(400, json.dumps({"error": str(exc)}).encode(), "application/json")
                 return
+        if kind == "download_landcover":
+            # New study phase 2: the study area as a lon/lat box (the DEM's, when the page knows it), else the
+            # drawn downstream area, else a buffer round the dam (qgis_run.landcover_area).
+            raw = payload.get("landcover") if isinstance(payload.get("landcover"), dict) else {}
+            options = {k: raw[k] for k in ("bufferMi",) if isinstance(raw.get(k), (int, float))}
+            box = raw.get("extent")
+            if isinstance(box, list) and len(box) == 4 and all(isinstance(v, (int, float)) for v in box):
+                options["extent"] = [float(v) for v in box]
         if kind == "download_dem":
             # The Download DEM dialog: area ("auto" | "buffer"), bufferMi, bearing, cell (10, 5, 3, 1), use.
             raw = payload.get("download") if isinstance(payload.get("download"), dict) else {}

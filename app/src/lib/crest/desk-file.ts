@@ -16,6 +16,7 @@
  */
 import { blankDam } from "./samples.ts";
 import { parseStudy } from "./study.ts";
+import { parseLandcover, parseRainfall } from "./study-inputs.ts";
 import type { BreachMethod, DamRecord, DatumName, EngineName, FailureMode } from "./types.ts";
 import { CREST_VERSION } from "./version.ts";
 
@@ -147,6 +148,8 @@ const READ: { [K in keyof Required<DamRecord>]: (v: unknown) => unknown } = {
   judgmentAsProbable: bool,
   habitableRule: oneOf(["legacy", "reviewed"] as const),
   study: parseStudy,
+  landcover: parseLandcover,
+  rainfall: parseRainfall,
   receptorSource: oneOf(["nd911", "nsi"] as const),
   nd911AutoAdded: bool,
   nidId: longText,

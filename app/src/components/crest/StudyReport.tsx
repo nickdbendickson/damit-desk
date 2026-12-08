@@ -8,6 +8,7 @@ import { boannSolverValue, defaultCellM, floodRoute, FLOOD_MODELS } from "@/lib/
 import { useProfile } from "@/lib/crest/profile";
 import { aoiBox, DEFAULT_RUN_FIELDS } from "@/lib/crest/run-setup";
 import { useRunStore } from "@/lib/crest/run-store";
+import { sharedNow } from "@/lib/crest/settings-store";
 import { saveBytes } from "@/lib/crest/save";
 import { studyChecks } from "@/lib/crest/study";
 import { sketchPlan, studyReportName, studyReportPdf, type SketchPlan } from "@/lib/crest/study-report";
@@ -137,6 +138,7 @@ export function StudyReportButton({ dam, result, sourceLabel, runOfRecord }: { d
         checks,
         run: { engine, cellM, purpose: f.purpose },
         sourceLabel,
+        modelN: Number(sharedNow().values.manning_n ?? 0.05),
         ref: runOfRecord,
         hazard: dam.hazardResult ?? null,
         map,

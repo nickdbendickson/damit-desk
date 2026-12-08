@@ -58,6 +58,19 @@ They add to the run panel's own rows (engines, dam inputs, terrain, datum and DE
 | 2 | Inputs loaded for the user: DEM download for the study area without the dialog, NLCD land cover → Manning's n raster, NBI / SARP / USGS crossings sent to the run (with sizes where NBI has them), Atlas 14 rainfall at the dam; storm and river study types wired to the Runner / Boann (rain grid with losses, inflow hydrograph); run-time estimate from past jobs on this computer (jobtimes.py); cell vs main-channel-width check from NHD flowlines; missing-culvert-at-road-fill check | A design-storm study and a river study run end to end from the wizard |
 | 3 (built) | One-click PDF report: inputs, assumptions, checks passed, maps, affected structures and roads, mass balance, the validation summary | A reviewer gets one PDF per study |
 
+### Phase 2, first part (built)
+
+- *Inputs* (wizard step 4 and the run panel): Download DEM… for the study area; land cover (NLCD 2021 from the MRLC
+  WCS in its own EPSG:5070 30 m grid, `desktop/damit_desktop/landcover.py`, job `POST /api/landcover/download`) with a
+  *Use land-cover roughness* switch that sends it to the Runner (`manning.nlcd` / `NLCD_RASTER`; the Runner's NLCD
+  table gives the n); NOAA Atlas 14 at the dam (`rainfall.py`, `GET /api/rainfall`, cached in the settings folder).
+- Run-time estimate (`GET /api/estimate`, `jobtimes.py`): what the same kind of run took on this computer, by Boann
+  solver and cell size (`variant`), else other settings and it says so; nothing is guessed from the dam's size.
+- Study report: flood model roughness and the rainfall table in *Inputs*.
+
+Still to do in phase 2: crossings with sizes sent by the desk (the ND Runner already reads the pack's SARP / USGS
+crossings itself), cell vs channel-width and missing-culvert checks (NHD), storm and river study types.
+
 Phase 2 depends on engine work in DWR_Plugins / boann (infiltration losses, inflow boundary on the desk's run route);
 those are their own PRs and follow the clean-room rule.
 

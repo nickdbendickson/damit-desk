@@ -1,0 +1,95 @@
+// New study phase 2 inputs (study-inputs.ts): land cover and Atlas 14 rainfall on the record, read back from a file,
+// worded for the wizard and the report; the run-time estimate.
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import { recordFromFile } from "./desk-file.ts";
+import { emptyDam } from "./samples.ts";
+import {
+  durationWords,
+  parseEstimate,
+  parseLandcover,
+  parseRainfall,
+  rainDepth,
+  rainRows,
+  rainSourceText,
+  RAIN_ARI,
+  roughnessText,
+} from "./study-inputs.ts";
+
+const DUR = ["5-min", "10-min", "15-min", "30-min", "60-min", "2-hr", "3-hr", "6-hr", "12-hr", "24-hr", "2-day", "3-day", "4-day", "7-day", "10-day", "20-day", "30-day", "45-day", "60-day"];
+const ARI = [1, 2, 5, 10, 25, 50, 100, 200, 500, 1000];
+const TABLE = {
+  ok: true,
+  source: "NOAA Atlas 14 (NWS Precipitation Frequency Data Server), partial-duration series",
+  region: "Midwestern States",
+  volume: "8",
+  version: "2",
+  lat: "46.8800",
+  lon: "-97.3600",
+  durations: DUR,
+  ari: ARI,
+  depthIn: DUR.map((_, i) => ARI.map((_, j) => 0.3 + i * 0.5 + j * 0.1)),
+};
+
+describe("rainfall", () => {
+  it("keeps a whole table and reads the shown cells", () => {
+    const r = parseRainfall(TABLE)!;
+    assert.equal(r.depthIn.length, 19);
+    assert.equal(r.lat, 46.88);
+    assert.equal(rainDepth(r, "24-hr", 100), 0.3 + 9 * 0.5 + 6 * 0.1);
+    assert.equal(rainDepth(r, "99-hr", 100), null);
+    const rows = rainRows(r);
+    assert.deepEqual(rows.map((x) => x.label), ["1 hour", "6 hours", "24 hours", "3 days"]);
+    assert.equal(rows[2].depths.length, RAIN_ARI.length);
+    assert.equal(rainSourceText(r), "NOAA Atlas 14 Volume 8 version 2, Midwestern States");
+  });
+
+  it("drops a ragged or non-numeric table", () => {
+    assert.equal(parseRainfall({ ...TABLE, depthIn: TABLE.depthIn.slice(1) }), undefined);
+    assert.equal(parseRainfall({ ...TABLE, depthIn: [["x"], ...TABLE.depthIn.slice(1)] }), undefined);
+    assert.equal(parseRainfall({ ok: false, error: "Atlas 14 does not cover this location" }), undefined);
+    assert.equal(parseRainfall(null), undefined);
+  });
+});
+
+describe("land cover", () => {
+  it("needs a path, and use is only a true true", () => {
+    assert.equal(parseLandcover({ use: true }), undefined);
+    assert.deepEqual(parseLandcover({ path: "/w/lc.tif", use: "yes", source: "NLCD 2021" }), { path: "/w/lc.tif", use: false, source: "NLCD 2021" });
+  });
+
+  it("words the roughness", () => {
+    assert.equal(roughnessText(undefined, 0.05), "Manning's n 0.05 everywhere");
+    assert.match(roughnessText({ path: "x", use: true, source: "NLCD 2021" }, 0.05), /from land cover \(NLCD 2021\)/);
+    assert.equal(roughnessText({ path: "x", use: false, source: "NLCD 2021" }, 0.05), "Manning's n 0.05 everywhere");
+  });
+});
+
+describe("desk file", () => {
+  it("round-trips both inputs", () => {
+    const d = { ...emptyDam(), landcover: { path: "/w/lc.tif", use: true, source: "NLCD 2021", cells: 42 }, rainfall: parseRainfall(TABLE) };
+    const r = recordFromFile(JSON.parse(JSON.stringify(d)))!;
+    assert.deepEqual(r.landcover, d.landcover);
+    assert.deepEqual(r.rainfall, d.rainfall);
+    const bad = recordFromFile(JSON.parse(JSON.stringify({ ...d, landcover: { use: true }, rainfall: { durations: [] } })))!;
+    assert.equal(bad.landcover, undefined);
+    assert.equal(bad.rainfall, undefined);
+  });
+});
+
+describe("run-time estimate", () => {
+  it("words a time", () => {
+    assert.equal(durationWords(40), "about 40 s");
+    assert.equal(durationWords(12 * 60), "about 12 min");
+    assert.equal(durationWords(3 * 3600 + 600), "about 3 h 10 min");
+    assert.equal(durationWords(2 * 3600), "about 2 h");
+    assert.equal(durationWords(0), "unknown");
+  });
+
+  it("reads the server's answer", () => {
+    assert.deepEqual(parseEstimate({ ok: true, estimate: { secs: 90, basis: "b", otherSetting: true } }), { secs: 90, basis: "b", otherSetting: true });
+    assert.equal(parseEstimate({ ok: true, estimate: null }), null);
+    assert.equal(parseEstimate({ estimate: { secs: -1 } }), null);
+  });
+});
