@@ -10,7 +10,7 @@
 import { buildPdf, type PdfImage, type PdfPage, type PdfText, wrap } from "./pdf.ts";
 import { roughnessOf } from "./routing.ts";
 import { RAIN_ARI, rainDepth, rainRows, rainSourceText } from "./study-inputs.ts";
-import { ACCURACY_PRESETS, STUDY_TEMPLATES, stormText, type StudyCheck, type StudyChoice } from "./study.ts";
+import { ACCURACY_PRESETS, riverText, STUDY_TEMPLATES, stormText, type StudyCheck, type StudyChoice } from "./study.ts";
 import type { Analysis, DamRecord, HazardResult, ResultsOfRecord } from "./types.ts";
 
 export const LETTER_PORTRAIT = { w: 612, h: 792 };
@@ -218,6 +218,7 @@ export function studyReportPages(o: ReportInput): PdfPage[] {
       ["Flood model roughness", dam.landcover?.use ? "by land-cover class (Runner's NLCD table)" : `one n, ${o.modelN ?? 0.05}`, dam.landcover?.use ? `${dam.landcover.source}${dam.landcover.fetchedUtc ? `, fetched ${dam.landcover.fetchedUtc.slice(0, 10)}` : ""}` : "Settings"],
       ["Rainfall, 24 h 100-yr", dam.rainfall ? n0(rainDepth(dam.rainfall, "24-hr", 100), 2, " in") : "not loaded", dam.rainfall ? rainSourceText(dam.rainfall) : "—"],
       ...(o.study?.type === "storm" && o.study.storm ? [["Design storm", stormText(o.study.storm, dam.rainfall), "study (rain on the whole DEM)"]] : []),
+      ...(o.study?.type === "river" && o.study.river ? [["River flood", riverText(o.study.river), "study (in at the dam, no breach)"]] : []),
     ],
   );
   if (dam.rainfall) {
@@ -250,7 +251,9 @@ export function studyReportPages(o: ReportInput): PdfPage[] {
     L.para(
       o.study?.type === "storm"
         ? "All study checks passed: location, DEM on this computer, coordinate system and coverage, Atlas 14 rainfall at the dam, the DEM against the drainage area, losses and land cover."
-        : "All study checks passed: location, dam point on the dam line, DEM coordinate system and coverage, cell size against the breach, domain size, failure mode.",
+        : o.study?.type === "river"
+          ? "All study checks passed: location, DEM on this computer, coordinate system and coverage, a peak flow."
+          : "All study checks passed: location, dam point on the dam line, DEM coordinate system and coverage, cell size against the breach, domain size, failure mode.",
     );
   else L.bullets(o.checks.map((c) => `${c.tone === "red" ? "NOT PASSED" : c.tone === "amber" ? "Warning" : "Passed"}: ${c.text}`));
   const flags = [...(result.datum.flags ?? []), ...(result.flood.flags ?? [])].map((f) => `${f.code}: ${f.text}`);

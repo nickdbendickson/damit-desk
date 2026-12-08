@@ -11,14 +11,17 @@ import {
   ACCURACY_PRESETS,
   accuracyOf,
   boxAreaMi2,
+  DEFAULT_RIVER,
   DEFAULT_STORM,
   accuracyPatch,
   damsInView,
   distanceToLineM,
   nearestDam,
+  parseRiver,
   parseStorm,
   parseStudy,
-  STUDY_TEMPLATES,
+  riverShape,
+  riverText,
   stormText,
   studyChecks,
   studyRecordPatch,
@@ -117,11 +120,26 @@ describe("pre-run checks", () => {
     assert.equal(row.tone, "green");
     assert.match(row.text, /Dam break, sunny day · Everyday: pre-run checks passed/);
   });
-  it("river studies stop: the desk cannot run them yet", () => {
-    const c = checks(sample(), { study: { type: "river", accuracy: "everyday" } });
-    assert.equal(c[0].id, "type");
-    assert.equal(c[0].tone, "red");
-    assert.equal(c[0].text, STUDY_TEMPLATES.river.notYet);
+  it("a river study needs a DEM and a peak flow, and skips the breach checks", () => {
+    const river = { type: "river" as const, accuracy: "final" as const, river: { ...DEFAULT_RIVER } };
+    const c = checks(sample(), { study: river, cellM: 1000 });
+    assert.equal(c.find((x) => x.id === "river-peak")?.tone, "red");
+    assert.equal(c.find((x) => x.id === "breach-cells"), undefined);
+    assert.deepEqual(checks(sample(), { study: { ...river, river: { peakCfs: 5000, tpHr: 6, baseCfs: 100 } } }), []);
+    const noDem = checks(sample(), { study: { ...river, river: { peakCfs: 5000, tpHr: 6, baseCfs: 0 } }, demCheck: CHECK({ ok: false }) });
+    assert.equal(noDem.find((x) => x.id === "river-dem")?.tone, "red");
+  });
+  it("the river hydrograph: its length and volume match the server's, and it reads back with defaults", () => {
+    // storm.py river_hydrograph(5000, 6, 0): 43 points to 21 h, then base flow at 21.5 h; 3,296.3 ac-ft above base
+    const s = riverShape({ peakCfs: 5000, tpHr: 6, baseCfs: 0 });
+    assert.equal(s.hours, 21.5);
+    assert.ok(Math.abs(s.volumeAcFt - 3296.33) < 0.01, String(s.volumeAcFt));
+    assert.equal(riverText({ peakCfs: 5000, tpHr: 6, baseCfs: 100 }), `Peak 5,100 cfs at 6 h (base 100 cfs), 22 h long, ${Math.round(s.volumeAcFt).toLocaleString("en-US")} ac-ft above base`);
+    assert.equal(riverText(DEFAULT_RIVER), "Peak flow not set yet");
+    assert.deepEqual(parseRiver({ peakCfs: 800, tpHr: 3, baseCfs: 20 }), { peakCfs: 800, tpHr: 3, baseCfs: 20 });
+    assert.deepEqual(parseRiver({ peakCfs: -1, tpHr: 0, baseCfs: "x" }), DEFAULT_RIVER);
+    assert.deepEqual(parseStudy({ type: "river", accuracy: "screen" })?.river, DEFAULT_RIVER);
+    assert.equal(studyRecordPatch(sample(), { type: "sunny", accuracy: "screen", river: DEFAULT_RIVER }).study?.river, undefined);
   });
   it("a storm study needs Atlas 14 rain at the dam and a DEM; then it warns on drainage area and land cover", () => {
     const storm = { type: "storm" as const, accuracy: "everyday" as const, storm: { ...DEFAULT_STORM } };
@@ -207,6 +225,7 @@ describe("pre-run checks", () => {
     const row = studyRow({ dam: sample(), study: { type: "river", accuracy: "everyday" }, analysis: analyze(sample()), cellM: 4, demCheck: CHECK(), aoi: null });
     assert.equal(row.tone, "red");
     assert.match(runDisabledReason([row])!, /^Study: River flood/);
+    assert.match(runDisabledReason([row])!, /peak flow/);
   });
 });
 
@@ -233,7 +252,7 @@ describe("click the dam", () => {
     assert.match(wizardNextBlocked("type", { type: null, dam: null })!, /Pick what/);
     assert.equal(wizardNextBlocked("type", { type: "sunny", dam: null }), null);
     assert.equal(wizardNextBlocked("type", { type: "storm", dam: null }), null);
-    assert.equal(wizardNextBlocked("type", { type: "river", dam: null }), STUDY_TEMPLATES.river.notYet);
+    assert.equal(wizardNextBlocked("type", { type: "river", dam: null }), null);
     assert.match(wizardNextBlocked("dam", { type: "sunny", dam: { lat: undefined, lon: undefined } })!, /click it on the map/);
     assert.equal(wizardNextBlocked("dam", { type: "sunny", dam: { lat: 46.9, lon: -97.4 } }), null);
   });

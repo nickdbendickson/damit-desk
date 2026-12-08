@@ -1,5 +1,8 @@
-"""Build and run a design-storm Boann case (DamIT Desk storm study, storm.py). Runs in the QGIS Python (numpy, GDAL),
-not in the desk's own: `python storm_case.py storm_case.json`.
+"""Build and run a design-storm or river-flood Boann case (DamIT Desk storm and river studies, storm.py). Runs in the
+QGIS Python (numpy, GDAL), not in the desk's own: `python storm_case.py storm_case.json`.
+
+A river case ("kind": "river") has no rain and no losses: an inflow hydrograph (run.bdy, written by storm.py) enters
+at one point, the lowest ground within `inflowRadiusM` of the dam (the channel at the toe, below the reservoir).
 
 From the case JSON storm.py writes:
 1. the DEM onto a metric UTM grid at the study's cell size over the study area (bilinear; feet -> metres) -> dem.asc;
@@ -108,6 +111,34 @@ def _boann(case, args):
         raise SystemExit("Boann stopped (exit {}).".format(proc.returncode))
 
 
+def _inflow_cell(gdal, osr, case, wkt, z, bounds, cell):
+    """The inflow cell: the lowest ground within the radius of the point (lon, lat), as (x, y) of its centre."""
+    import numpy as np
+
+    utm = osr.SpatialReference(wkt=wkt)
+    utm.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    ll = osr.SpatialReference()
+    ll.ImportFromEPSG(4326)
+    ll.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    x0, y0 = osr.CoordinateTransformation(ll, utm).TransformPoint(*case["point"])[:2]
+    ny, nx = z.shape
+    xs = bounds[0] + (np.arange(nx) + 0.5) * cell
+    ys = bounds[3] - (np.arange(ny) + 0.5) * cell
+    gx, gy = np.meshgrid(xs, ys)
+    r = max(float(case.get("inflowRadiusM") or 150.0), 2.0 * cell)
+    near = ((gx - x0) ** 2 + (gy - y0) ** 2 <= r * r) & np.isfinite(z)
+    # keep off the grid's outer ring, so the water does not leave by a free edge at once
+    near[[0, -1], :] = False
+    near[:, [0, -1]] = False
+    if not near.any():
+        raise SystemExit("The dam is not inside the model grid (or the DEM has no ground there), so the inflow cannot "
+                         "be placed. Choose a DEM that covers the dam and the valley below it.")
+    i, j = np.unravel_index(int(np.argmin(np.where(near, z, np.inf))), z.shape)
+    d = ((xs[j] - x0) ** 2 + (ys[i] - y0) ** 2) ** 0.5
+    say("Inflow at the lowest ground within {:.0f} m of the dam: {:.1f} m away, ground {:.2f} m.".format(r, d, z[i, j]))
+    return float(xs[j]), float(ys[i])
+
+
 def main(path):
     import numpy as np
     from osgeo import gdal, osr
@@ -141,11 +172,19 @@ def main(path):
         say("Warning: {:,} cells have no ground; they are left out of the run.".format(holes))
     _write_asc(os.path.join(out, "dem.asc"), z, bounds, cell, fmt="%.3f")
     os.remove(tmp)
-    sources = {"rain": case["rain"], "bci": "run.bci"}
+    river = case.get("kind") == "river"
+    sources = {"bci": "run.bci"}
+    if case.get("rain"):
+        sources["rain"] = case["rain"]
+    if river:
+        sources["bdy"] = case["bdy"]
     with open(os.path.join(out, "run.bci"), "w") as f:
-        # free outflow on every edge: rain that reaches the edge leaves
+        # free outflow on every edge: water that reaches the edge leaves
         f.write("N {0:.3f} {1:.3f} FREE\nS {0:.3f} {1:.3f} FREE\n".format(bounds[0], bounds[2]))
         f.write("E {0:.3f} {1:.3f} FREE\nW {0:.3f} {1:.3f} FREE\n".format(bounds[1], bounds[3]))
+        if river:
+            x, y = _inflow_cell(gdal, osr, case, wkt, z, bounds, cell)
+            f.write("P {:.3f} {:.3f} QVAR inflow\n".format(x, y))
     domain = ['dem = "dem.asc"', "roughness = {:g}".format(case["manningN"]), "arrival_depth = 0.0305",
               'crs = "EPSG:{}"'.format(case["epsg"])]
     nlcd = None
@@ -163,23 +202,25 @@ def main(path):
             domain.append('roughness_file = "n.asc"')
             say("Manning's n from land cover (DamSafety Runner NLCD table).")
     losses = []
-    if case["losses"] == "scs":
+    if case.get("losses") == "scs" and not river:
         losses = ['method = "scs"', "interval = 60.0", "cn = {:g}".format(case["cn"])]
         if nlcd is not None:
             _write_asc(os.path.join(out, "hsg.asc"), np.full(nlcd.shape, float(case["hsg"])), bounds, cell, fmt="%.0f")
             _boann(case, ["losses", "cn", "--landcover", "nlcd.asc", "--hsg", "hsg.asc", "--out", "cn.asc"])
             losses.append('cn_file = "cn.asc"')
-    toml = ["# " + case["about"], "# Written by DamIT Desk (storm study). Units: metres, seconds.", "", "[domain]",
+    resroot = "river" if river else "storm"
+    toml = ["# " + case["about"], "# Written by DamIT Desk ({} study). Units: metres, seconds.".format(resroot), "",
+            "[domain]",
             *domain, "", "[time]", "sim_time = {:.0f}".format(case["simHours"] * 3600.0), "initial_tstep = 1.0",
             "massint = 300.0", "", "[sources]", *['{} = "{}"'.format(k, v) for k, v in sources.items()], "",
-            "[output]", 'dirroot = "results"', 'resroot = "storm"', "saveint = 3600.0", 'outputs = "tif,csv"', "",
+            "[output]", 'dirroot = "results"', 'resroot = "{}"'.format(resroot), "saveint = 3600.0", 'outputs = "tif,csv"', "",
             "[solver]", 'name = "{}"'.format(case["solver"])]
     if losses:
         toml += ["", "[losses]", *losses]
     with open(os.path.join(out, "case.toml"), "w") as f:
         f.write("\n".join(toml) + "\n")
     _boann(case, ["run", "case.toml", "--progress"])
-    res = os.path.join(out, "results", "storm")
+    res = os.path.join(out, "results", resroot)
     conv = (("peak_depth", "Depth (Max).tif", 1 / FT, "ft"), ("peak_speed", "Velocity (Max).tif", 1 / FT, "ft/s"),
             ("peak_wse", "WSE (Max).tif", 1 / FT, "ft"), ("arrival_time", "Arrival Time.tif", 1.0, "hours"))
     for name, target, scale, unit in conv:

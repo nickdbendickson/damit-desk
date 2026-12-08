@@ -89,7 +89,10 @@ describe("study report", () => {
     const d = sample();
     assert.match(allText(input()), /All study checks passed/);
     const checks = studyChecks({ dam: d, study: { type: "river", accuracy: "everyday" }, analysis: analyze(d), cellM: 4, demCheck: null, aoi: null });
-    assert.match(allText(input({ checks })), /NOT PASSED: The desk cannot run a river flood yet/);
+    assert.match(allText(input({ checks })), /NOT PASSED: Enter the flood's peak flow/);
+    const rv = allText(input({ study: { type: "river", accuracy: "everyday", river: { peakCfs: 5000, tpHr: 6, baseCfs: 0 } } }));
+    assert.match(rv, /River flood/);
+    assert.match(rv, /Peak 5,000 cfs at 6 h/);
   });
   it("mass balance: desk estimate, a run with water at the edge, a run without", () => {
     assert.match(massBalanceLines(null)[0], /No model run/);

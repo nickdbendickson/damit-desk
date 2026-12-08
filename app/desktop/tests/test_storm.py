@@ -187,10 +187,70 @@ def storm_rasters():
     return run_files.RUN_RASTERS
 
 
+class RiverTests(unittest.TestCase):
+    def test_hydrograph_shape_volume_and_end(self):
+        h = storm.river_hydrograph(5000, 6, 100)
+        self.assertEqual(h[0], (0.0, 100.0))
+        self.assertEqual(max(q for _, q in h), 5100.0)
+        self.assertEqual(max(h, key=lambda p: p[1])[0], 6.0)
+        self.assertEqual(h[-1], (21.5, 100.0))
+        # the NRCS unit hydrograph holds about 1.33 x peak x time to peak
+        self.assertAlmostEqual(storm.flood_volume_acft(h, 100) / (5000 * 6 * 3600 / 43560), 1.33, delta=0.01)
+        with self.assertRaises(storm.StormError):
+            storm.river_hydrograph(0, 6)
+        with self.assertRaises(storm.StormError):
+            storm.river_hydrograph(100, 0)
+
+    def test_bdy_is_per_unit_width_in_hours(self):
+        text = storm.bdy_text([(0.0, 1000.0), (1.0, 2000.0)], 10.0, "x")
+        lines = text.strip().splitlines()
+        self.assertEqual(lines[1:3], ["inflow", "2 hours"])
+        q, t = map(float, lines[3].split())
+        self.assertAlmostEqual(q * 10.0, 1000 * storm.CFS_M3S, places=5)
+        self.assertEqual(t, 0.0)
+
+
+class RiverJobTests(StormJobTests):
+    def test_writes_the_case_with_the_inflow_and_no_rain(self):
+        cmds = []
+
+        def runner(cmd):
+            cmds.append(cmd)
+            case = json.loads(Path(cmd[2]).read_text(encoding="utf-8"))
+            for name in storm_rasters():
+                (Path(case["out"]) / name).write_bytes(b"x")
+            return 0, ""
+
+        dam = {k: v for k, v in self.dam.items() if k != "rainfall"}
+        r = storm.run_river(dam, {"dem": str(self.dem), "peakCfs": 3000, "tpHr": 2, "baseCfs": 50, "cell": 20,
+                                  "solver": "fv"}, str(self.root / "work"), self.lines.append, runner=runner)
+        self.assertTrue(r["ok"], self.lines)
+        out = Path(r["folder"])
+        self.assertEqual(out.name, "river")
+        case = json.loads((out / "river_case.json").read_text(encoding="utf-8"))
+        self.assertEqual(case["kind"], "river")
+        self.assertEqual(case["losses"], "none")
+        self.assertNotIn("rain", case)
+        self.assertEqual(case["bdy"], "river.bdy")
+        self.assertEqual(case["inflowRadiusM"], 150.0)
+        self.assertAlmostEqual(case["simHours"], 7 + 2 / 12 + 6, places=6)
+        self.assertTrue((out / "river.bdy").read_text(encoding="utf-8").splitlines()[1] == "inflow")
+        self.assertTrue(any("peak 3,050 cfs" in ln for ln in self.lines), self.lines)
+        self.assertEqual(Path(r["depthRaster"]).name, "Depth (Max).tif")
+
+    def test_stops_without_a_peak(self):
+        r = storm.run_river(self.dam, {"dem": str(self.dem)}, str(self.root / "work"), self.lines.append,
+                            runner=lambda c: (0, ""))
+        self.assertFalse(r["ok"])
+        self.assertTrue(any("peak flow must be above zero" in ln for ln in self.lines))
+
+
 class ServerTests(unittest.TestCase):
     def test_storm_is_a_timed_job_with_a_label(self):
         self.assertIn("storm", jobtimes.TIMED)
+        self.assertIn("river", jobtimes.TIMED)
         self.assertEqual(m.KIND_WORDS["storm"], "storm study")
+        self.assertEqual(m.KIND_WORDS["river"], "river study")
 
     def test_helper_ships_in_the_bundle(self):
         spec = (DESKTOP / "damit_desk.spec").read_text(encoding="utf-8")

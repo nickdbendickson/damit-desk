@@ -59,8 +59,8 @@ export const STUDY_TEMPLATES: Record<StudyType, StudyTemplate> = {
   river: {
     type: "river",
     label: "River flood (inflow hydrograph)",
-    plain: "A flood hydrograph enters at the upstream edge and flows down the valley.",
-    notYet: "The desk cannot run a river flood yet: the inflow-hydrograph hook-up is still to come. Use a dam-break study for now.",
+    plain: "A flood hydrograph (peak flow, time to peak) leaves the dam with no breach and flows down the valley. Boann runs it directly.",
+    notYet: null,
   },
 };
 
@@ -143,7 +143,55 @@ export function accuracyOf(f: Pick<RunFields, "model" | "boannSolver" | "purpose
 // ---- the study on the record -----------------------------------------------------------------------------------
 
 /** What the wizard writes on the record (DamRecord.study). */
-export type StudyChoice = { type: StudyType; accuracy: Accuracy; createdUtc?: string; storm?: StormChoice };
+export type StudyChoice = { type: StudyType; accuracy: Accuracy; createdUtc?: string; storm?: StormChoice; river?: RiverChoice };
+
+// ---- the river flood -------------------------------------------------------------------------------------------
+
+/** A river study's inflow hydrograph at the dam (desktop/damit_desktop/storm.py run_river). */
+export type RiverChoice = {
+  /** Peak flow above base flow, cfs; 0 = not set yet (a red check). */
+  peakCfs: number;
+  /** Hours from the start to the peak. */
+  tpHr: number;
+  /** Steady flow under the flood, cfs. */
+  baseCfs: number;
+};
+export const DEFAULT_RIVER: RiverChoice = { peakCfs: 0, tpHr: 6, baseCfs: 0 };
+/** The hydrograph's shape exponent (storm.py RIVER_SHAPE_M: the gamma form of the NRCS unit hydrograph). */
+export const RIVER_SHAPE_M = 3.7;
+
+export function parseRiver(v: unknown): RiverChoice | undefined {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
+  const o = v as Record<string, unknown>;
+  const num = (x: unknown, lo: number, hi: number, d: number) => (typeof x === "number" && Number.isFinite(x) && x >= lo && x <= hi ? x : d);
+  return { peakCfs: num(o.peakCfs, 0, 5e7, 0), tpHr: num(o.tpHr, 0.1, 240, DEFAULT_RIVER.tpHr), baseCfs: num(o.baseCfs, 0, 5e7, 0) };
+}
+
+/** The hydrograph's length (to 1 % of the peak) and flood volume above base flow, ac-ft (storm.py river_hydrograph). */
+export function riverShape(r: RiverChoice): { hours: number; volumeAcFt: number } {
+  const m = RIVER_SHAPE_M;
+  const dt = r.tpHr / 12;
+  let k = 0;
+  let v = 0;
+  let prev = 0;
+  for (;;) {
+    const x = (k * dt) / r.tpHr;
+    const f = x > 0 ? (x * Math.exp(1 - x)) ** m : 0;
+    if (k > 0) v += ((prev + f) / 2) * r.peakCfs * dt * 3600;
+    prev = f;
+    if (x > 1 && f < 0.01) break;
+    k += 1;
+  }
+  v += (prev / 2) * r.peakCfs * dt * 3600;
+  return { hours: (k + 1) * dt, volumeAcFt: v / 43560 };
+}
+
+/** The flood in one line: "Peak 5,000 cfs at 6 h (base 100 cfs), 32 h long, 3,300 ac-ft". */
+export function riverText(r: RiverChoice): string {
+  if (!(r.peakCfs > 0)) return "Peak flow not set yet";
+  const s = riverShape(r);
+  return `Peak ${fmt(r.peakCfs + r.baseCfs)} cfs at ${fmt(r.tpHr, r.tpHr % 1 ? 1 : 0)} h${r.baseCfs > 0 ? ` (base ${fmt(r.baseCfs)} cfs)` : ""}, ${fmt(s.hours, 0)} h long, ${fmt(s.volumeAcFt)} ac-ft above base`;
+}
 
 // ---- the design storm ------------------------------------------------------------------------------------------
 
@@ -210,6 +258,7 @@ export function parseStudy(v: unknown): StudyChoice | undefined {
   const out: StudyChoice = { type: o.type, accuracy: o.accuracy };
   if (typeof o.createdUtc === "string" && o.createdUtc.length <= 40) out.createdUtc = o.createdUtc;
   if (o.type === "storm") out.storm = parseStorm(o.storm) ?? { ...DEFAULT_STORM };
+  if (o.type === "river") out.river = parseRiver(o.river) ?? { ...DEFAULT_RIVER };
   return out;
 }
 
@@ -219,6 +268,8 @@ export function studyRecordPatch(dam: DamRecord, s: StudyChoice): Partial<DamRec
   const study: StudyChoice = { ...s };
   if (s.type === "storm") study.storm = { ...(s.storm ?? DEFAULT_STORM) };
   else delete study.storm;
+  if (s.type === "river") study.river = { ...(s.river ?? DEFAULT_RIVER) };
+  else delete study.river;
   const patch: Partial<DamRecord> = { study, lisflood: { ...dam.lisflood, cellSizeM: ACCURACY_PRESETS[s.accuracy].cellM } };
   if (t.failureMode) patch.failureMode = t.failureMode;
   return patch;
@@ -306,8 +357,8 @@ export function studyChecks(o: {
       fixes: [{ label: "Download DEM…", action: { kind: "download-dem" } }],
     });
 
-  if (study.type === "storm") {
-    out.push(...stormChecks(o));
+  if (study.type === "storm" || study.type === "river") {
+    out.push(...(study.type === "storm" ? stormChecks(o) : riverChecks(o)));
     const rank: Record<Tone, number> = { red: 0, amber: 1, green: 2 };
     return out.sort((a, b) => rank[a.tone] - rank[b.tone]);
   }
@@ -381,6 +432,27 @@ function stormChecks(o: Parameters<typeof studyChecks>[0]): StudyCheck[] {
     out.push({ id: "storm-losses", tone: "amber", text: "No losses: every drop runs off. That overstates the flood except on frozen or paved ground.", fixes: [] });
   else if (!dam.landcover?.path)
     out.push({ id: "storm-landcover", tone: "amber", text: `No land cover downloaded, so one curve number (${st.cn}) is used everywhere. Download the land cover in Inputs for curve numbers by cover and soil.`, fixes: [] });
+  return out;
+}
+
+/** A river study's own checks: terrain on this computer and a peak flow. */
+function riverChecks(o: Parameters<typeof studyChecks>[0]): StudyCheck[] {
+  const out: StudyCheck[] = [];
+  const r = o.study.river ?? DEFAULT_RIVER;
+  if (!o.demCheck?.ok)
+    out.push({
+      id: "river-dem",
+      tone: "red",
+      text: "A river study runs on a DEM on this computer that covers the dam and the valley below it. Download one for the area, or choose one.",
+      fixes: [{ label: "Download DEM…", action: { kind: "download-dem" } }, { label: "Change…", action: { kind: "change-terrain" } }],
+    });
+  if (!(r.peakCfs > 0))
+    out.push({
+      id: "river-peak",
+      tone: "red",
+      text: "Enter the flood's peak flow (cfs): for example the spillway design flow, or a StreamStats peak at the dam.",
+      fixes: [],
+    });
   return out;
 }
 
