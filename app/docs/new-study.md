@@ -90,8 +90,24 @@ They add to the run panel's own rows (engines, dam inputs, terrain, datum and DE
 - Not yet: Green-Ampt losses, soil groups from SSURGO, PMP storms, inflow from upstream of the DEM, classify on a storm
   result.
 
+### Phase 2, river-flood studies (built)
+
+- *River flood (inflow hydrograph)* is runnable. The wizard's Inputs step (and the run panel) asks for the peak flow
+  above base (cfs), the time to peak (h) and a base flow. The hydrograph has the gamma-function shape of the NRCS
+  dimensionless unit hydrograph, q/qp = (t/tp · e^(1 − t/tp))^3.7 (NEH 630 ch. 16), until it is under 1 % of its peak,
+  then base flow. Its volume is about 1.33 × peak × time to peak.
+- The flood goes in at one point: the lowest ground within 150 m of the dam point (the outlet channel at the toe, not
+  the reservoir surface), as a Boann `P x y QVAR inflow` line with a `.bdy` series in m²/s over the cell width. The dam
+  does not breach: this is the non-breach (or spillway) flood down the valley. The run goes on 6 h after the flood.
+- Checks: a DEM on this computer and a peak flow (red); the dam-break record gaps do not stop it.
+- Run starts the `river` job (`POST /api/river`, `storm.run_river`), with the same helper as the storm study
+  (`storm_case.py`, `"kind": "river"`); outputs in `<work>/dams/<id>/river/` under the Runner's names, for *Import this
+  run*. Cloud check: 3,000 cfs at 2 h on 20 m cells, inflow volume in Boann's mass file within 0.1 % of the hydrograph.
+- Not yet: a peak from StreamStats regressions, the reservoir routed through the spillway (level-pool), inflow at the
+  DEM's upstream edge.
+
 Still to do in phase 2: crossings with sizes sent by the desk (the ND Runner already reads the pack's SARP / USGS
-crossings itself), cell vs channel-width and missing-culvert checks (NHD), river study type.
+crossings itself), cell vs channel-width and missing-culvert checks (NHD).
 
 Phase 2 depends on engine work in DWR_Plugins / boann (infiltration losses, inflow boundary on the desk's run route);
 those are their own PRs and follow the clean-room rule.

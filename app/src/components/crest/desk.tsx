@@ -132,10 +132,11 @@ import { HydroChart, ValleyMap } from "./charts";
 import { useOnline } from "./use-online";
 import { AboutData, FieldTag, NidDamPicker, NidHazardLine, NidRecordPanel } from "./NidDamPicker";
 import { AccuracyDial, NewStudyWizard } from "./NewStudy";
+import { RiverSettings } from "./RiverSettings";
 import { StormSettings } from "./StormSettings";
 import { RunEstimateLine, StudyInputs } from "./StudyInputs";
 import { StudyReportButton } from "./StudyReport";
-import { accuracyOf, accuracyPatch, DEFAULT_STORM, stormText, studyRow, type Accuracy } from "@/lib/crest/study";
+import { accuracyOf, accuracyPatch, DEFAULT_RIVER, DEFAULT_STORM, riverText, stormText, studyRow, type Accuracy } from "@/lib/crest/study";
 import { useNidData } from "@/lib/crest/use-nid-data";
 import { NdDamPicker, NidRecordPanel as NdRecordPanel } from "./NdDamPicker";
 import { useDwrJoined } from "@/lib/crest/use-nd-data";
@@ -2477,6 +2478,7 @@ type JobPath =
   | "/api/rerun_from"
   | "/api/model"
   | "/api/storm"
+  | "/api/river"
   | "/api/folder"
   | "/api/layers"
   | "/api/classify"
@@ -2743,7 +2745,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
                 boannSolver: path === "/api/model" && fields.model === "boann" ? boannSolverValue(fields.boannSolver) : undefined,
                 run: path === "/api/model" ? { maxRuns: runSetting(fields.maxRuns), durationMaxHr: runSetting(fields.durationMaxHr) } : undefined,
                 source: fields.source,
-                files: path === "/api/layers" || path === "/api/check" || path === "/api/storm" || path.startsWith("/api/engines/") ? undefined : files,
+                files: path === "/api/layers" || path === "/api/check" || path === "/api/storm" || path === "/api/river" || path.startsWith("/api/engines/") ? undefined : files,
                 ...extra,
               }),
             });
@@ -2841,9 +2843,9 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
     profile,
   };
   const aoi = useMemo(() => aoiBox(dam), [dam]);
-  // A design-storm study needs no breach inputs (crest, streambed, datum) and runs Boann itself: QGIS's Python, the
+  // A design-storm or river study needs no breach inputs (crest, streambed, datum) and runs Boann itself: QGIS's Python, the
   // work folder and the study's own checks (DEM, Atlas 14 rainfall, location) decide whether it can run.
-  const stormRows = dam.study?.type === "storm";
+  const stormRows = dam.study?.type === "storm" || dam.study?.type === "river";
   const rows: ReadyRow[] = stormRows
     ? [
         qgisRow({ server, check, profile }),
@@ -2874,16 +2876,18 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
   const note = migrationNote(f);
   const chain = handoff.chain?.damId === dam.id ? handoff.chain : null;
   // A design-storm study (New study, storm type): Run starts the Boann rain-on-grid job instead of the dam-break chain.
+  // A river study the same, with the flood hydrograph at the dam.
   const storm = dam.study?.type === "storm" ? (dam.study.storm ?? DEFAULT_STORM) : null;
+  const river = dam.study?.type === "river" ? (dam.study.river ?? DEFAULT_RIVER) : null;
+  const solverWord = f.boannSolver === "shock" ? "FV1" : "ACC";
   const runStorm = () => {
-    if (!storm || handoff.busy) return;
+    if ((!storm && !river) || handoff.busy) return;
     const ext = demCheck?.ok ? demCheck.extent_lonlat : undefined;
     // The DEM's elevation units: the Terrain row's choice, else the file's tag, else the guess from the ground at the dam.
     const units = demUnits !== "auto" ? demUnits : ((demCheck?.ok ? (demCheck.units ?? demCheck.guess) : null) ?? "auto");
-    void start("/api/storm", {
-      demUnits: units,
-      storm: { ...storm, cell: dam.lisflood?.cellSizeM ?? defaultCellM(profile, route), solver: f.boannSolver === "shock" ? "fv" : "acc", extent: ext ?? undefined },
-    });
+    const common = { cell: dam.lisflood?.cellSizeM ?? defaultCellM(profile, route), solver: f.boannSolver === "shock" ? "fv" : "acc", extent: ext ?? undefined };
+    if (river) void start("/api/river", { demUnits: units, river: { ...river, ...common } });
+    else void start("/api/storm", { demUnits: units, storm: { ...storm, ...common } });
   };
   const fromStep = from && from !== "report" ? STEPS.find((s) => s.id === from) : null;
 
@@ -3126,6 +3130,11 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
             <StormSettings dam={dam} value={storm} onChange={(st) => dam.study && update({ study: { ...dam.study, storm: st } })} />
           </div>
         ) : null}
+        {river ? (
+          <div className="mt-3">
+            <RiverSettings value={river} onChange={(rv) => dam.study && update({ study: { ...dam.study, river: rv } })} />
+          </div>
+        ) : null}
         <details className="mt-3" data-testid="run-advanced" open={dial === "custom" || f.model !== "boann"}>
           <summary className="cursor-pointer text-sm text-water">Advanced: engine, solver, cell size</summary>
         <div className="mt-2 grid gap-3 sm:grid-cols-2">
@@ -3243,16 +3252,18 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
 
       <p className="mt-3 text-sm" data-testid="handoff-run-summary">
         {storm
-          ? `Design storm · ${stormText(storm, dam.rainfall)} · Boann ${f.boannSolver === "shock" ? "FV1" : "ACC"}, ${dam.lisflood?.cellSizeM ?? defaultCellM(profile, route)} m cells, rain on the whole DEM.`
-          : `${f.purpose === "final" ? "Final" : "Screening"} · ${floodRunSummary({ model: f.model, solver: f.boannSolver, cellM: dam.lisflood?.cellSizeM, maxRuns: runSetting(f.maxRuns), maxHr: runSetting(f.durationMaxHr), route, profile })}.`}
+          ? `Design storm · ${stormText(storm, dam.rainfall)} · Boann ${solverWord}, ${dam.lisflood?.cellSizeM ?? defaultCellM(profile, route)} m cells, rain on the whole DEM.`
+          : river
+            ? `River flood · ${riverText(river)} · Boann ${solverWord}, ${dam.lisflood?.cellSizeM ?? defaultCellM(profile, route)} m cells, in at the dam, no breach.`
+            : `${f.purpose === "final" ? "Final" : "Screening"} · ${floodRunSummary({ model: f.model, solver: f.boannSolver, cellM: dam.lisflood?.cellSizeM, maxRuns: runSetting(f.maxRuns), maxHr: runSetting(f.durationMaxHr), route, profile })}.`}
       </p>
       <div className="mt-2 flex flex-wrap items-center gap-3">
         <button
           type="button"
           className="inline-flex h-11 items-center rounded-sm border border-water bg-water px-6 text-base font-semibold text-card disabled:cursor-not-allowed disabled:opacity-50"
           disabled={handoff.busy || Boolean(blockedBy)}
-          title={blockedBy ?? (storm ? "Run the design storm on the DEM with Boann" : "Write the dam folder, screen, run the flood model, classify")}
-          onClick={() => (storm ? runStorm() : void runAll())}
+          title={blockedBy ?? (storm ? "Run the design storm on the DEM with Boann" : river ? "Run the river flood from the dam with Boann" : "Write the dam folder, screen, run the flood model, classify")}
+          onClick={() => (storm || river ? runStorm() : void runAll())}
           data-testid="run-all"
           data-fix="classify"
         >
@@ -3529,9 +3540,9 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
                   ) : null}
                 </p>
               ) : null}
-              {server && handoff.done.folder && (handoff.done.path === "/api/model" || handoff.done.path === "/api/storm" || handoff.done.path === "/api/classify") ? (
+              {server && handoff.done.folder && (handoff.done.path === "/api/model" || handoff.done.path === "/api/storm" || handoff.done.path === "/api/river" || handoff.done.path === "/api/classify") ? (
                 <p className="flex flex-wrap gap-2">
-                  {(handoff.done.path === "/api/model" || handoff.done.path === "/api/storm") && handoff.done.ok ? (
+                  {(handoff.done.path === "/api/model" || handoff.done.path === "/api/storm" || handoff.done.path === "/api/river") && handoff.done.ok ? (
                     <button type="button" className={btn2} data-testid="import-this-run" onClick={() => void importThisRun(handoff.done!.folder, handoff.done!.damId)}>
                       Import this run
                     </button>

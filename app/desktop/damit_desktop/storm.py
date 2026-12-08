@@ -1,4 +1,5 @@
-"""Design-storm studies (New study phase 2): rain on the grid with rainfall losses, run by Boann directly.
+"""Design-storm and river-flood studies (New study phase 2), run by Boann directly. Design storm: rain on the grid
+with rainfall losses. River flood: an inflow hydrograph at the dam (see run_river).
 
 The DWR and DamIT Runners route a breach hydrograph; neither takes rain on the grid. Boann does (its TOML case:
 [sources] rain, [losses] scs, Boann 11.2.0), so a storm study builds a Boann case and runs it through Boann's own
@@ -226,4 +227,126 @@ def run_storm(dam: dict, options: dict, work: str | None, log, cancel: threading
         if code == 0 and (out / name).is_file():
             result[key] = str(out / name)
     log("Storm run finished." if code == 0 else "The storm run failed (see above).")
+    return result
+
+
+# ---- river-flood studies ------------------------------------------------------------------------------------------
+
+#: The hydrograph's shape exponent: q/qp = (t/tp * exp(1 - t/tp))**m, the gamma-function form of the NRCS
+#: dimensionless unit hydrograph (NEH 630 ch. 16; m = 3.7 gives its 484 peak rate factor).
+RIVER_SHAPE_M = 3.7
+DEFAULT_TP_HR = 6.0
+#: Hours simulated after the hydrograph ends.
+DEFAULT_RIVER_AFTER_HR = 6.0
+#: The inflow goes in at the lowest ground within this distance of the dam (the outlet channel below it).
+DEFAULT_INFLOW_RADIUS_M = 150.0
+CFS_M3S = 0.028316846592
+
+
+def river_hydrograph(peak_cfs: float, tp_hr: float, base_cfs: float = 0.0, steps_to_peak: int = 12,
+                     m: float = RIVER_SHAPE_M) -> list[tuple[float, float]]:
+    """[(hour, cfs)]: base flow plus the gamma-shaped flood rising to `peak_cfs` above base at `tp_hr`, run on until
+    the flood is under 1 % of its peak, then base flow."""
+    if not (peak_cfs > 0 and math.isfinite(peak_cfs)):
+        raise StormError("the peak flow must be above zero")
+    if not (tp_hr > 0 and math.isfinite(tp_hr)):
+        raise StormError("the time to peak must be above zero")
+    base = max(0.0, float(base_cfs or 0.0))
+    dt = tp_hr / steps_to_peak
+    out, k = [], 0
+    while True:
+        t = k * dt
+        r = t / tp_hr
+        f = (r * math.exp(1.0 - r)) ** m if r > 0 else 0.0
+        out.append((t, base + peak_cfs * f))
+        if r > 1.0 and f < 0.01:
+            break
+        k += 1
+    # then base flow: one step down to it (the engine holds the last value past the end of a series)
+    out.append(((k + 1) * dt, base))
+    return out
+
+
+def flood_volume_acft(series: list[tuple[float, float]], base_cfs: float = 0.0) -> float:
+    """The flood volume above base flow, acre-feet (trapezoids)."""
+    v = sum((t1 - t0) * 3600.0 * ((q0 + q1) / 2 - base_cfs) for (t0, q0), (t1, q1) in zip(series, series[1:]))
+    return v / 43560.0
+
+
+def bdy_text(series: list[tuple[float, float]], cell_m: float, label: str) -> str:
+    """Boann's .bdy for one point inflow called "inflow": QVAR values per unit width (m2/s, the flow over the cell
+    width), times in hours."""
+    rows = "\n".join(f"{q * CFS_M3S / cell_m:.6f} {t:.6f}" for t, q in series)
+    return f"{label}\ninflow\n{len(series)} hours\n{rows}\n"
+
+
+def run_river(dam: dict, options: dict, work: str | None, log, cancel: threading.Event | None = None,
+              runner=None) -> dict:
+    """The "river" job: an inflow hydrograph at the dam (peak flow, time to peak, base flow) run down the valley by
+    Boann. options: peakCfs, tpHr, baseCfs, afterHr, cell, solver, extent, dem, demUnits, radiusM. The water goes in
+    at the lowest ground within radiusM of the dam: the outlet channel at the toe, not the reservoir."""
+    from damit_desktop import qgis_run as q
+
+    dam = dam or {}
+    root = q.work_dir(work)
+    dam_id = q.safe_name(str(dam.get("nid") or dam.get("id") or "dam"))
+    folder = root / "dams" / dam_id
+    out = folder / "river"
+    fail = {"ok": False, "stopped": True, "work": str(root), "folder": str(folder)}
+    try:
+        peak = float(options.get("peakCfs") or 0)
+        tp = float(options.get("tpHr") or DEFAULT_TP_HR)
+        base = float(options.get("baseCfs") or 0)
+        series = river_hydrograph(peak, tp, base)
+    except (StormError, ValueError, TypeError) as exc:
+        log(f"The inflow hydrograph could not be built: {exc}")
+        return fail
+    dem = q._raster(options.get("dem")) or q._raster(dam.get("demPath")) or q.localdem.read_dem_path(q.DESK_SETTINGS_FILE)
+    if not dem:
+        log("No DEM: a river study needs terrain on the computer. Use Download DEM… in the study's Inputs.")
+        return fail
+    point = q._crest_lonlat(dam) or q._lonlat(dam)
+    if point is None:
+        log("No dam location, so the inflow cannot be placed.")
+        return fail
+    boann_root = find_boann_root(q._profile_dir(), "nd" if q.desk_profile.is_nd() else "us")
+    if boann_root is None:
+        log("Boann's code was not found in the plugins (boann/hydro/cli.py under DamSafety_Core or damit_runner), so "
+            "the river flood was not run. Update the plugins, or set DAMIT_BOANN_HOME to a Boann folder.")
+        return {**fail, "engineProblem": "Boann was not found in the plugins"}
+    after = float(options.get("afterHr") or DEFAULT_RIVER_AFTER_HR)
+    hours = series[-1][0] + after
+    cell = float(options.get("cell") or (dam.get("lisflood") or {}).get("cellSizeM") or 10.0)
+    box = options.get("extent") if isinstance(options.get("extent"), list) and len(options["extent"]) == 4 else None
+    lc = dam.get("landcover") if isinstance(dam.get("landcover"), dict) else {}
+    nlcd = q._raster(lc.get("path"))
+    out.mkdir(parents=True, exist_ok=True)
+    vol = flood_volume_acft(series, base)
+    about = f"{dam.get('name') or dam_id}: river flood, peak {peak + base:,.0f} cfs at {tp:g} h"
+    (out / "river.bdy").write_text(bdy_text(series, cell, about), encoding="utf-8")
+    case = {
+        "kind": "river", "dem": dem, "demUnits": str(options.get("demUnits") or dam.get("demUnits") or "auto"),
+        "extent": box, "point": list(point), "epsg": utm_epsg(point[0], point[1]), "cell": cell,
+        "nlcd": nlcd if lc.get("use") else None, "useLandcover": bool(lc.get("use") and nlcd),
+        "manningN": float(options.get("manningN") or 0.05), "losses": "none", "bdy": "river.bdy",
+        "inflowRadiusM": float(options.get("radiusM") or DEFAULT_INFLOW_RADIUS_M), "simHours": hours,
+        "solver": str(options.get("solver") or "acc"), "boannRoot": str(boann_root), "out": str(out), "about": about,
+    }
+    (out / "river_case.json").write_text(json.dumps(case, indent=1), encoding="utf-8")
+    log(f"River flood: peak {peak + base:,.0f} cfs ({peak:,.0f} above a base of {base:,.0f}) at {tp:g} h, "
+        f"{series[-1][0]:.1f} h long, {vol:,.0f} ac-ft above base; {after:g} h after it.")
+    py = q._python_for("")
+    helper = Path(__file__).with_name("storm_case.py")
+    cmd = [py, str(helper), str(out / "river_case.json")]
+    run = runner or (lambda c: q._run_logged(c, log, timeout=None, cancel=cancel))
+    code, _text = run(cmd)
+    if cancel is not None and cancel.is_set():
+        log("The river run was cancelled.")
+        return {**fail, "cancelled": True}
+    result = {"ok": code == 0, "stopped": code != 0, "work": str(root), "folder": str(out), "runFolder": str(out)}
+    for key, name in (("depthRaster", "Depth (Max).tif"), ("velocityRaster", "Velocity (Max).tif"),
+                      ("wseRaster", "WSE (Max).tif"), ("arrivalRaster", "Arrival Time.tif")):
+        if code == 0 and (out / name).is_file():
+            result[key] = str(out / name)
+    log("River run finished." if code == 0 else "The river run failed (see above).")
     return result

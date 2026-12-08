@@ -25,6 +25,7 @@ export const KIND_PATH: Record<string, string> = {
   rerun_from: "/api/rerun_from",
   model: "/api/model",
   storm: "/api/storm",
+  river: "/api/river",
   folder: "/api/folder",
   layers: "/api/layers",
   classify: "/api/classify",

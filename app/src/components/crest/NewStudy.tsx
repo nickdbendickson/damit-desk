@@ -10,6 +10,7 @@ import { X } from "lucide-react";
 
 import { NdDamPicker } from "./NdDamPicker";
 import { NidDamPicker } from "./NidDamPicker";
+import { RiverSettings } from "./RiverSettings";
 import { StormSettings } from "./StormSettings";
 import { RunEstimateLine, StudyInputs } from "./StudyInputs";
 import { useDemCheck, useDemSource } from "./use-run-setup";
@@ -28,6 +29,7 @@ import {
   ACCURACIES,
   ACCURACY_PRESETS,
   accuracyPatch,
+  DEFAULT_RIVER,
   DEFAULT_STORM,
   nearestDam,
   STUDY_TEMPLATES,
@@ -37,6 +39,7 @@ import {
   WIZARD_STEPS,
   wizardNextBlocked,
   type Accuracy,
+  type RiverChoice,
   type StormChoice,
   type StudyChoice,
   type StudyType,
@@ -98,6 +101,7 @@ export function NewStudyWizard({ onClose, onDone }: { onClose: () => void; onDon
   const [type, setType] = useState<StudyType | null>(null);
   const [accuracy, setAccuracy] = useState<Accuracy>("everyday");
   const [storm, setStorm] = useState<StormChoice>(() => ({ ...DEFAULT_STORM }));
+  const [river, setRiver] = useState<RiverChoice>(() => ({ ...DEFAULT_RIVER }));
   const [draftId, setDraftId] = useState<string | null>(null);
   const [pickedNid, setPickedNid] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -164,7 +168,7 @@ export function NewStudyWizard({ onClose, onDone }: { onClose: () => void; onDon
 
   const finish = () => {
     if (!dam || !type) return;
-    const s: StudyChoice = { type, accuracy, createdUtc: new Date().toISOString(), ...(type === "storm" ? { storm } : {}) };
+    const s: StudyChoice = { type, accuracy, createdUtc: new Date().toISOString(), ...(type === "storm" ? { storm } : {}), ...(type === "river" ? { river } : {}) };
     updateDam(dam.id, studyRecordPatch(dam, s));
     setRunFields(dam.id, accuracyPatch(accuracy).fields);
     select(dam.id);
@@ -173,11 +177,11 @@ export function NewStudyWizard({ onClose, onDone }: { onClose: () => void; onDon
 
   const checks = useMemo(
     // Checked as Create study will leave the record: with the template's failure mode already on it.
-    () => (dam && type ? studyChecks({ dam: { ...dam, failureMode: STUDY_TEMPLATES[type].failureMode ?? dam.failureMode }, study: { type, accuracy, storm }, analysis, cellM: ACCURACY_PRESETS[accuracy].cellM, demCheck, aoi: aoiBox(dam) }) : []),
-    [dam, type, accuracy, storm, analysis, demCheck],
+    () => (dam && type ? studyChecks({ dam: { ...dam, failureMode: STUDY_TEMPLATES[type].failureMode ?? dam.failureMode }, study: { type, accuracy, storm, river }, analysis, cellM: ACCURACY_PRESETS[accuracy].cellM, demCheck, aoi: aoiBox(dam) }) : []),
+    [dam, type, accuracy, storm, river, analysis, demCheck],
   );
-  // A storm study has no breach, so the dam-break record gaps (crest, streambed, datum) do not stop it.
-  const recordGaps = useMemo(() => (dam && type !== "storm" ? runBlockers(dam) : []), [dam, type]);
+  // A storm or river study has no breach, so the dam-break record gaps (crest, streambed, datum) do not stop it.
+  const recordGaps = useMemo(() => (dam && type !== "storm" && type !== "river" ? runBlockers(dam) : []), [dam, type]);
   const at: [number, number] | null = dam?.lat != null && dam?.lon != null && Number.isFinite(dam.lat) && Number.isFinite(dam.lon) ? [dam.lat, dam.lon] : null;
 
   return (
@@ -255,11 +259,11 @@ export function NewStudyWizard({ onClose, onDone }: { onClose: () => void; onDon
             <div className="grid gap-2 text-sm" data-testid="study-inputs">
               <p className="font-medium">What the desk loads for you</p>
               <StudyInputs dam={dam} />
-              {type === "storm" ? (
+              {type === "storm" || type === "river" ? (
                 <>
-                  <StormSettings dam={dam} value={storm} onChange={setStorm} />
+                  {type === "storm" ? <StormSettings dam={dam} value={storm} onChange={setStorm} /> : <RiverSettings value={river} onChange={setRiver} />}
                   <p>
-                    <b>Engine:</b> Boann {ACCURACY_PRESETS[accuracy].solver === "shock" ? "FV1" : "ACC"} at {ACCURACY_PRESETS[accuracy].cellM} m, rain on the grid, no breach.
+                    <b>Engine:</b> Boann {ACCURACY_PRESETS[accuracy].solver === "shock" ? "FV1" : "ACC"} at {ACCURACY_PRESETS[accuracy].cellM} m, {type === "storm" ? "rain on the grid" : "the flood in at the dam"}, no breach.
                   </p>
                 </>
               ) : (

@@ -361,6 +361,9 @@ def start_job(
             elif kind == "storm":
                 # New study phase 2: a design-storm study, rain on the grid with losses, run by Boann (storm.py).
                 result = storm.run_storm(dam or {}, options or {}, work, log, cancel=cancel)
+            elif kind == "river":
+                # New study phase 2: a river-flood study, an inflow hydrograph at the dam run by Boann (storm.py).
+                result = storm.run_river(dam or {}, options or {}, work, log, cancel=cancel)
             elif kind == "download_landcover":
                 # New study phase 2: NLCD land cover for the study area (landcover.py), for Manning's n.
                 result = qgis_run.run_download_landcover(dam or {}, options or {}, work, log, cancel=cancel)
@@ -463,7 +466,7 @@ KIND_WORDS = {
     "screen": "screening", "rerun_from": "screening re-run", "model": "flood model", "folder": "write folder",
     "layers": "get layers", "classify": "classify", "review": "structure review", "data": "download layers",
     "pmp": "Atlas 14", "finder": "find fills", "check": "Check QGIS hand-off", "download_dem": "Download DEM",
-    "download_landcover": "Download land cover", "storm": "storm study",
+    "download_landcover": "Download land cover", "storm": "storm study", "river": "river study",
     "locate_lisflood": "Locate LISFLOOD-FP", "install_lisflood": "Install LISFLOOD-FP",
     "locate_anuga": "Locate ANUGA", "install_anuga": "Install ANUGA",
 }
@@ -849,6 +852,7 @@ class _Handler(SimpleHTTPRequestHandler):
             "/api/dem/download": "download_dem",
             "/api/landcover/download": "download_landcover",
             "/api/storm": "storm",
+            "/api/river": "river",
             "/api/rerun_from": "rerun_from",
         }
         kind = kinds.get(parsed.path)
@@ -975,6 +979,18 @@ class _Handler(SimpleHTTPRequestHandler):
             raw = payload.get("storm") if isinstance(payload.get("storm"), dict) else {}
             options = {k: raw[k] for k in ("duration", "ari", "hsg", "cn", "losses", "cell", "solver", "afterHr",
                                            "manningN", "stepMin")
+                       if isinstance(raw.get(k), (str, int, float)) and not isinstance(raw.get(k), bool)}
+            box = raw.get("extent")
+            if isinstance(box, list) and len(box) == 4 and all(isinstance(v, (int, float)) for v in box):
+                options["extent"] = [float(v) for v in box]
+            for k in ("dem", "demUnits"):
+                if isinstance(payload.get(k), str):
+                    options[k] = payload[k]
+        if kind == "river":
+            # New study phase 2: the inflow hydrograph (peak, time to peak, base flow), cell, solver; the terrain.
+            raw = payload.get("river") if isinstance(payload.get("river"), dict) else {}
+            options = {k: raw[k] for k in ("peakCfs", "tpHr", "baseCfs", "afterHr", "cell", "solver", "manningN",
+                                           "radiusM")
                        if isinstance(raw.get(k), (str, int, float)) and not isinstance(raw.get(k), bool)}
             box = raw.get("extent")
             if isinstance(box, list) and len(box) == 4 and all(isinstance(v, (int, float)) for v in box):

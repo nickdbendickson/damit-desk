@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **River-flood studies (New study phase 2, river type).** *River flood (inflow hydrograph)* is no longer "Not yet":
+  enter the peak flow, time to peak and base flow; Run sends a flood with the NRCS unit-hydrograph shape in at the
+  lowest ground within 150 m of the dam (the outlet channel, no breach) and runs it down the valley with Boann (ACC,
+  or FV1 on Final). The Runner's Depth / Velocity / WSE / Arrival rasters land in `<work>/dams/<id>/river/` for
+  *Import this run*. Checks: DEM and peak flow. The study report lists the flood. No result changes for other studies.
 - **Design-storm studies (New study phase 2, storm type).** *Design storm (rain on the grid)* is no longer "Not yet":
   pick the duration (6 h to 3 days), recurrence interval (10 to 1000 yr) and losses (SCS curve number from the land
   cover and one hydrologic soil group, or none). Run builds the Atlas 14 storm at the dam (alternating blocks), runs it
