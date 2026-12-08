@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Design-storm studies (New study phase 2, storm type).** *Design storm (rain on the grid)* is no longer "Not yet":
+  pick the duration (6 h to 3 days), recurrence interval (10 to 1000 yr) and losses (SCS curve number from the land
+  cover and one hydrologic soil group, or none). Run builds the Atlas 14 storm at the dam (alternating blocks), runs it
+  on the whole DEM with Boann (ACC, or FV1 on Final) with curve-number losses, and writes the Runner's Depth /
+  Velocity / WSE / Arrival rasters to `<work>/dams/<id>/storm/` for *Import this run*. New storm checks: DEM and Atlas
+  14 rainfall needed; warnings when the DEM is smaller than the drainage area, losses are off, or there is no land
+  cover. The study report lists the storm. Needs Boann 11.2.0 or later in the plugins (or `DAMIT_BOANN_HOME`). No
+  result changes for dam-break studies. See `app/docs/new-study.md`.
 - **New study inputs the desk loads for you (New study phase 2, first part).** The wizard's Inputs step, and a new
   *Inputs* section in the run panel, now load the inputs: **Download DEM…** for the study area (the existing dialog);
   **land cover** (NLCD 2021, 30 m, from MRLC, for the DEM's area, else the drawn downstream area, else 15 mi round the

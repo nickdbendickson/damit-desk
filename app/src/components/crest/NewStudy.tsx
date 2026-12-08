@@ -10,6 +10,7 @@ import { X } from "lucide-react";
 
 import { NdDamPicker } from "./NdDamPicker";
 import { NidDamPicker } from "./NidDamPicker";
+import { StormSettings } from "./StormSettings";
 import { RunEstimateLine, StudyInputs } from "./StudyInputs";
 import { useDemCheck, useDemSource } from "./use-run-setup";
 import { runBlockers } from "@/lib/crest/checklist";
@@ -27,6 +28,7 @@ import {
   ACCURACIES,
   ACCURACY_PRESETS,
   accuracyPatch,
+  DEFAULT_STORM,
   nearestDam,
   STUDY_TEMPLATES,
   STUDY_TYPES,
@@ -35,6 +37,8 @@ import {
   WIZARD_STEPS,
   wizardNextBlocked,
   type Accuracy,
+  type StormChoice,
+  type StudyChoice,
   type StudyType,
   type WizardStep,
 } from "@/lib/crest/study";
@@ -93,6 +97,7 @@ export function NewStudyWizard({ onClose, onDone }: { onClose: () => void; onDon
   const [step, setStep] = useState<WizardStep>("type");
   const [type, setType] = useState<StudyType | null>(null);
   const [accuracy, setAccuracy] = useState<Accuracy>("everyday");
+  const [storm, setStorm] = useState<StormChoice>(() => ({ ...DEFAULT_STORM }));
   const [draftId, setDraftId] = useState<string | null>(null);
   const [pickedNid, setPickedNid] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -159,7 +164,7 @@ export function NewStudyWizard({ onClose, onDone }: { onClose: () => void; onDon
 
   const finish = () => {
     if (!dam || !type) return;
-    const s = { type, accuracy, createdUtc: new Date().toISOString() };
+    const s: StudyChoice = { type, accuracy, createdUtc: new Date().toISOString(), ...(type === "storm" ? { storm } : {}) };
     updateDam(dam.id, studyRecordPatch(dam, s));
     setRunFields(dam.id, accuracyPatch(accuracy).fields);
     select(dam.id);
@@ -168,10 +173,11 @@ export function NewStudyWizard({ onClose, onDone }: { onClose: () => void; onDon
 
   const checks = useMemo(
     // Checked as Create study will leave the record: with the template's failure mode already on it.
-    () => (dam && type ? studyChecks({ dam: { ...dam, failureMode: STUDY_TEMPLATES[type].failureMode ?? dam.failureMode }, study: { type, accuracy }, analysis, cellM: ACCURACY_PRESETS[accuracy].cellM, demCheck, aoi: aoiBox(dam) }) : []),
-    [dam, type, accuracy, analysis, demCheck],
+    () => (dam && type ? studyChecks({ dam: { ...dam, failureMode: STUDY_TEMPLATES[type].failureMode ?? dam.failureMode }, study: { type, accuracy, storm }, analysis, cellM: ACCURACY_PRESETS[accuracy].cellM, demCheck, aoi: aoiBox(dam) }) : []),
+    [dam, type, accuracy, storm, analysis, demCheck],
   );
-  const recordGaps = useMemo(() => (dam ? runBlockers(dam) : []), [dam]);
+  // A storm study has no breach, so the dam-break record gaps (crest, streambed, datum) do not stop it.
+  const recordGaps = useMemo(() => (dam && type !== "storm" ? runBlockers(dam) : []), [dam, type]);
   const at: [number, number] | null = dam?.lat != null && dam?.lon != null && Number.isFinite(dam.lat) && Number.isFinite(dam.lon) ? [dam.lat, dam.lon] : null;
 
   return (
@@ -249,6 +255,14 @@ export function NewStudyWizard({ onClose, onDone }: { onClose: () => void; onDon
             <div className="grid gap-2 text-sm" data-testid="study-inputs">
               <p className="font-medium">What the desk loads for you</p>
               <StudyInputs dam={dam} />
+              {type === "storm" ? (
+                <>
+                  <StormSettings dam={dam} value={storm} onChange={setStorm} />
+                  <p>
+                    <b>Engine:</b> Boann {ACCURACY_PRESETS[accuracy].solver === "shock" ? "FV1" : "ACC"} at {ACCURACY_PRESETS[accuracy].cellM} m, rain on the grid, no breach.
+                  </p>
+                </>
+              ) : (
               <ul className="grid gap-1.5">
                 <li>
                   <b>Buildings and roads:</b> {nd ? "ND 911 address points in the flood strip, added automatically" : "USACE National Structure Inventory in the flood strip, added automatically"}
@@ -263,6 +277,7 @@ export function NewStudyWizard({ onClose, onDone }: { onClose: () => void; onDon
                   <b>Engine:</b> {ACCURACY_PRESETS[accuracy].detail}.
                 </li>
               </ul>
+              )}
             </div>
           ) : null}
 

@@ -68,8 +68,30 @@ They add to the run panel's own rows (engines, dam inputs, terrain, datum and DE
   solver and cell size (`variant`), else other settings and it says so; nothing is guessed from the dam's size.
 - Study report: flood model roughness and the rainfall table in *Inputs*.
 
+### Phase 2, design-storm studies (built)
+
+- *Design storm (rain on the grid)* is runnable. The wizard's Inputs step (and the run panel, for a storm study) asks
+  for the storm: duration (6 h to 3 days), recurrence interval (10 to 1000 yr, with the Atlas 14 depth shown), losses
+  (SCS curve number, or none) and one hydrologic soil group for the area; a curve number where no land cover is
+  downloaded (default 80).
+- Storm checks (red stops Run): a DEM on this computer, Atlas 14 rainfall at the dam with that duration and interval;
+  warnings when the DEM covers less than the dam's drainage area (rain falls only on the DEM, so upstream water is
+  missing), when losses are off, and when there is no land cover (one curve number everywhere).
+- Run starts the `storm` job (`POST /api/storm`, `desktop/damit_desktop/storm.py`) instead of the dam-break chain:
+  an alternating-block hyetograph from the Atlas 14 table (log-log between durations, 15 min blocks, peak in the
+  middle) written as a Boann `.rain` file; `storm_case.py` (run with the plugins' QGIS Python, which has GDAL) warps
+  the DEM to NAD83 / UTM at the study's cell size (feet → metres), sets free edges all round, warps NLCD for the curve
+  numbers (`boann losses cn`, TR-55 table) and land-cover n when switched on, writes `case.toml` and runs
+  `boann run` (ACC, or FV1 on Final) until 12 h after the rain stops. Outputs go to `<work>/dams/<id>/storm/` under the
+  Runner's names and units (`Depth (Max).tif` ft, `Velocity (Max).tif` ft/s, `WSE (Max).tif` ft, `Arrival Time.tif`
+  h), so *Import this run* loads them into Results. Boann is found in the plugins (DamSafety_Core / damit_runner), or
+  `DAMIT_BOANN_HOME`.
+- Study report: a *Design storm* row (the storm, its Atlas 14 depth and the losses).
+- Not yet: Green-Ampt losses, soil groups from SSURGO, PMP storms, inflow from upstream of the DEM, classify on a storm
+  result.
+
 Still to do in phase 2: crossings with sizes sent by the desk (the ND Runner already reads the pack's SARP / USGS
-crossings itself), cell vs channel-width and missing-culvert checks (NHD), storm and river study types.
+crossings itself), cell vs channel-width and missing-culvert checks (NHD), river study type.
 
 Phase 2 depends on engine work in DWR_Plugins / boann (infiltration losses, inflow boundary on the desk's run route);
 those are their own PRs and follow the clean-room rule.

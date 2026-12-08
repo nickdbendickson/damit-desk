@@ -20,7 +20,7 @@ MAX_ROWS = 300
 #: Job kinds worth an estimate (the quick ones, check and folder, are not). A screening or flood model on Boann is
 #: timed apart (timed_kind): install test 2026-11-30, Absaraka's screening took about 3 minutes on Boann and ran past
 #: 2 hours on the built-in engine, so one estimate for both would be wrong for either.
-TIMED = ("screen", "model", "classify", "data", "pmp", "finder", "layers", "screen-boann", "model-boann")
+TIMED = ("screen", "model", "classify", "data", "pmp", "finder", "layers", "screen-boann", "model-boann", "storm")
 _lock = threading.Lock()
 
 

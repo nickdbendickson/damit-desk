@@ -38,6 +38,7 @@ from damit_desktop import nid
 from damit_desktop import profile as desk_profile
 from damit_desktop import qgis_run
 from damit_desktop import rainfall
+from damit_desktop import storm
 from damit_desktop import rerun
 from damit_desktop import run_files
 from damit_desktop.layers import screen_engine_choice
@@ -357,6 +358,9 @@ def start_job(
                 # Run setup's Download DEM dialog (qgis_run.run_download_dem: downloaddem in the ND profile, else the
                 # desk's own tiled 3DEP fetch).
                 result = qgis_run.run_download_dem(dam or {}, options or {}, work, log, cancel=cancel)
+            elif kind == "storm":
+                # New study phase 2: a design-storm study, rain on the grid with losses, run by Boann (storm.py).
+                result = storm.run_storm(dam or {}, options or {}, work, log, cancel=cancel)
             elif kind == "download_landcover":
                 # New study phase 2: NLCD land cover for the study area (landcover.py), for Manning's n.
                 result = qgis_run.run_download_landcover(dam or {}, options or {}, work, log, cancel=cancel)
@@ -459,7 +463,7 @@ KIND_WORDS = {
     "screen": "screening", "rerun_from": "screening re-run", "model": "flood model", "folder": "write folder",
     "layers": "get layers", "classify": "classify", "review": "structure review", "data": "download layers",
     "pmp": "Atlas 14", "finder": "find fills", "check": "Check QGIS hand-off", "download_dem": "Download DEM",
-    "download_landcover": "Download land cover",
+    "download_landcover": "Download land cover", "storm": "storm study",
     "locate_lisflood": "Locate LISFLOOD-FP", "install_lisflood": "Install LISFLOOD-FP",
     "locate_anuga": "Locate ANUGA", "install_anuga": "Install ANUGA",
 }
@@ -844,6 +848,7 @@ class _Handler(SimpleHTTPRequestHandler):
             **{path: job for job, path in ENGINE_JOBS.items()},
             "/api/dem/download": "download_dem",
             "/api/landcover/download": "download_landcover",
+            "/api/storm": "storm",
             "/api/rerun_from": "rerun_from",
         }
         kind = kinds.get(parsed.path)
@@ -965,6 +970,18 @@ class _Handler(SimpleHTTPRequestHandler):
             except rerun.RerunError as exc:
                 self._send(400, json.dumps({"error": str(exc)}).encode(), "application/json")
                 return
+        if kind == "storm":
+            # New study phase 2: the storm's duration, ARI, losses, soil group, cell, solver; the terrain from the page.
+            raw = payload.get("storm") if isinstance(payload.get("storm"), dict) else {}
+            options = {k: raw[k] for k in ("duration", "ari", "hsg", "cn", "losses", "cell", "solver", "afterHr",
+                                           "manningN", "stepMin")
+                       if isinstance(raw.get(k), (str, int, float)) and not isinstance(raw.get(k), bool)}
+            box = raw.get("extent")
+            if isinstance(box, list) and len(box) == 4 and all(isinstance(v, (int, float)) for v in box):
+                options["extent"] = [float(v) for v in box]
+            for k in ("dem", "demUnits"):
+                if isinstance(payload.get(k), str):
+                    options[k] = payload[k]
         if kind == "download_landcover":
             # New study phase 2: the study area as a lon/lat box (the DEM's, when the page knows it), else the
             # drawn downstream area, else a buffer round the dam (qgis_run.landcover_area).

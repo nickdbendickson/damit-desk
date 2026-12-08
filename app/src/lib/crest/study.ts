@@ -16,6 +16,7 @@
 import { distanceM } from "./dam-search.ts";
 import { locationProblem } from "./guided.ts";
 import { aoiPastDem, demEstimate, LARGE_DEM_CELLS, type DemCheck, type Fix, type ReadyRow, type RowLine, type RunFields, type Tone } from "./run-setup.ts";
+import { rainDepth } from "./study-inputs.ts";
 import type { Analysis, DamRecord, FailureMode } from "./types.ts";
 
 // ---- study types -----------------------------------------------------------------------------------------------
@@ -52,9 +53,8 @@ export const STUDY_TEMPLATES: Record<StudyType, StudyTemplate> = {
   storm: {
     type: "storm",
     label: "Design storm (rain on the grid)",
-    plain: "Rain falls on the whole area (Atlas 14 or PMP) and runs off over the terrain.",
-    notYet:
-      "The desk cannot run a design storm yet: rain on the grid needs infiltration losses and the rainfall hook-up first. Use a dam-break study for now.",
+    plain: "An Atlas 14 storm at the dam falls on the whole DEM, less what soaks in (curve number), and runs off over the terrain. Boann runs it directly.",
+    notYet: null,
   },
   river: {
     type: "river",
@@ -143,7 +143,64 @@ export function accuracyOf(f: Pick<RunFields, "model" | "boannSolver" | "purpose
 // ---- the study on the record -----------------------------------------------------------------------------------
 
 /** What the wizard writes on the record (DamRecord.study). */
-export type StudyChoice = { type: StudyType; accuracy: Accuracy; createdUtc?: string };
+export type StudyChoice = { type: StudyType; accuracy: Accuracy; createdUtc?: string; storm?: StormChoice };
+
+// ---- the design storm ------------------------------------------------------------------------------------------
+
+/** A storm study's storm and losses (desktop/damit_desktop/storm.py builds and runs the Boann case from them). */
+export type StormChoice = {
+  /** An Atlas 14 duration label (storm.py STORM_DURATIONS). */
+  duration: StormDuration;
+  /** Recurrence interval, years. */
+  ari: number;
+  /** "scs": curve number (from land cover and the soil group, else `cn`); "none": all rain runs off. */
+  losses: "scs" | "none";
+  /** Hydrologic soil group for the whole area. */
+  hsg: "A" | "B" | "C" | "D";
+  /** The one curve number where there is no land cover. */
+  cn: number;
+};
+export const STORM_DURATIONS = ["6-hr", "12-hr", "24-hr", "2-day", "3-day"] as const;
+export type StormDuration = (typeof STORM_DURATIONS)[number];
+export const STORM_ARI = [10, 25, 50, 100, 200, 500, 1000] as const;
+export const STORM_DURATION_WORDS: Record<StormDuration, string> = { "6-hr": "6 hours", "12-hr": "12 hours", "24-hr": "24 hours", "2-day": "2 days", "3-day": "3 days" };
+export const HSG_WORDS: Record<StormChoice["hsg"], string> = {
+  A: "A: sand, gravel; soaks in fast",
+  B: "B: silt loam, loam",
+  C: "C: sandy clay loam; slow",
+  D: "D: clay, high water table; very slow",
+};
+export const DEFAULT_STORM: StormChoice = { duration: "24-hr", ari: 100, losses: "scs", hsg: "C", cn: 80 };
+
+export function parseStorm(v: unknown): StormChoice | undefined {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
+  const o = v as Record<string, unknown>;
+  const duration = (STORM_DURATIONS as readonly string[]).includes(o.duration as string) ? (o.duration as StormDuration) : DEFAULT_STORM.duration;
+  const ari = (STORM_ARI as readonly number[]).includes(o.ari as number) ? (o.ari as number) : DEFAULT_STORM.ari;
+  const losses = o.losses === "none" ? "none" : "scs";
+  const hsg = (["A", "B", "C", "D"] as const).find((h) => h === o.hsg) ?? DEFAULT_STORM.hsg;
+  const cn = typeof o.cn === "number" && o.cn >= 30 && o.cn <= 100 ? o.cn : DEFAULT_STORM.cn;
+  return { duration, ari, losses, hsg, cn };
+}
+
+/** The storm in one line: "100-year, 24-hour storm: 4.80 in (NOAA Atlas 14); curve-number losses, soil group C". */
+export function stormText(st: StormChoice, rainfall: DamRecord["rainfall"]): string {
+  const depth = rainfall ? rainDepth(rainfall, st.duration, st.ari) : null;
+  const head = `${st.ari}-year, ${st.duration.replace("-hr", "-hour")} storm`;
+  const rain = depth != null ? `${depth.toFixed(2)} in (${rainfall!.source.split(" (")[0]})` : "depth not loaded yet";
+  const loss = st.losses === "none" ? "no losses (all rain runs off)" : `curve-number losses, soil group ${st.hsg}`;
+  return `${head}: ${rain}; ${loss}`;
+}
+
+/** Square miles of a lon/lat box (spherical, good to a fraction of a percent at a county's size). */
+export function boxAreaMi2(box: readonly number[] | null | undefined): number | null {
+  if (!box || box.length !== 4) return null;
+  const [w, s, e, n] = box;
+  if (!(e > w && n > s)) return null;
+  const R = 3958.8;
+  const rad = Math.PI / 180;
+  return R * R * (e - w) * rad * Math.abs(Math.sin(n * rad) - Math.sin(s * rad));
+}
 
 /** A saved study read back (desk files, old browsers): unknown values dropped. */
 export function parseStudy(v: unknown): StudyChoice | undefined {
@@ -152,13 +209,17 @@ export function parseStudy(v: unknown): StudyChoice | undefined {
   if (!isStudyType(o.type) || !isAccuracy(o.accuracy)) return undefined;
   const out: StudyChoice = { type: o.type, accuracy: o.accuracy };
   if (typeof o.createdUtc === "string" && o.createdUtc.length <= 40) out.createdUtc = o.createdUtc;
+  if (o.type === "storm") out.storm = parseStorm(o.storm) ?? { ...DEFAULT_STORM };
   return out;
 }
 
 /** The record patch "Create study" applies: the study, the template's failure mode and the dial's cell size. */
 export function studyRecordPatch(dam: DamRecord, s: StudyChoice): Partial<DamRecord> {
   const t = STUDY_TEMPLATES[s.type];
-  const patch: Partial<DamRecord> = { study: { ...s }, lisflood: { ...dam.lisflood, cellSizeM: ACCURACY_PRESETS[s.accuracy].cellM } };
+  const study: StudyChoice = { ...s };
+  if (s.type === "storm") study.storm = { ...(s.storm ?? DEFAULT_STORM) };
+  else delete study.storm;
+  const patch: Partial<DamRecord> = { study, lisflood: { ...dam.lisflood, cellSizeM: ACCURACY_PRESETS[s.accuracy].cellM } };
   if (t.failureMode) patch.failureMode = t.failureMode;
   return patch;
 }
@@ -245,6 +306,12 @@ export function studyChecks(o: {
       fixes: [{ label: "Download DEM…", action: { kind: "download-dem" } }],
     });
 
+  if (study.type === "storm") {
+    out.push(...stormChecks(o));
+    const rank: Record<Tone, number> = { red: 0, amber: 1, green: 2 };
+    return out.sort((a, b) => rank[a.tone] - rank[b.tone]);
+  }
+
   // The breach must span at least one cell, or the model cannot carry the breach flow (the cell is wider than the gap).
   const bw = o.analysis?.breach?.bottomWidthFt;
   if (bw != null && Number.isFinite(bw) && bw > 0 && o.cellM > bw * FT_M) {
@@ -282,6 +349,39 @@ export function studyChecks(o: {
 
   const rank: Record<Tone, number> = { red: 0, amber: 1, green: 2 };
   return out.sort((a, b) => rank[a.tone] - rank[b.tone]);
+}
+
+/** A storm study's own checks: terrain on this computer, Atlas 14 at the dam, the grid against the drainage area. */
+function stormChecks(o: Parameters<typeof studyChecks>[0]): StudyCheck[] {
+  const { dam } = o;
+  const out: StudyCheck[] = [];
+  const st = o.study.storm ?? DEFAULT_STORM;
+  const c = o.demCheck;
+  if (!c?.ok)
+    out.push({
+      id: "storm-dem",
+      tone: "red",
+      text: "A storm study runs on a DEM on this computer, and rain falls on all of it. Download one for the area, or choose one.",
+      fixes: [{ label: "Download DEM…", action: { kind: "download-dem" } }, { label: "Change…", action: { kind: "change-terrain" } }],
+    });
+  if (!dam.rainfall)
+    out.push({ id: "storm-rain", tone: "red", text: "No Atlas 14 rainfall at the dam yet: open Inputs (the desk loads it), or check the dam's location.", fixes: [] });
+  else if (!dam.rainfall.ari.includes(st.ari) || !dam.rainfall.durations.includes(st.duration))
+    out.push({ id: "storm-rain", tone: "red", text: `The rainfall table has no ${st.ari}-year ${st.duration} depth.`, fixes: [] });
+  const area = boxAreaMi2(c?.ok ? c.extent_lonlat : null);
+  const da = dam.drainageMi2;
+  if (area != null && da != null && Number.isFinite(da) && da > area)
+    out.push({
+      id: "storm-drainage",
+      tone: "amber",
+      text: `Rain falls only on the DEM (about ${fmt(area, 1)} mi²), but ${fmt(da, 1)} mi² drains to the dam: water from upstream of the DEM is not in the run. Download a DEM over the whole drainage area, or read the result as local runoff only.`,
+      fixes: [{ label: "Download DEM…", action: { kind: "download-dem" } }],
+    });
+  if (st.losses === "none")
+    out.push({ id: "storm-losses", tone: "amber", text: "No losses: every drop runs off. That overstates the flood except on frozen or paved ground.", fixes: [] });
+  else if (!dam.landcover?.path)
+    out.push({ id: "storm-landcover", tone: "amber", text: `No land cover downloaded, so one curve number (${st.cn}) is used everywhere. Download the land cover in Inputs for curve numbers by cover and soil.`, fixes: [] });
+  return out;
 }
 
 /** The run panel's Study row: red while any check is red, the study and dial position in words when all pass. */

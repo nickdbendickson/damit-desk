@@ -27,6 +27,7 @@ export const JOB_LABEL: Record<string, string> = {
   "/api/folder": "Write the dam folder",
   "/api/screen": "Write folder and run screening",
   "/api/model": "Run the flood model",
+  "/api/storm": "Run the design storm",
   "/api/classify": "Classify",
   "/api/data": "Download layers",
   "/api/pmp": "Atlas 14 point",

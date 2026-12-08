@@ -78,6 +78,9 @@ describe("study report", () => {
     assert.match(t, /by land-cover class/);
     assert.match(t, /NLCD 2021 Land Cover/);
     assert.match(t, /NOAA Atlas 14 Volume 8 version 2, Midwestern States/);
+    const st = allText(input({ dam: { ...sample(), rainfall }, study: { type: "storm", accuracy: "everyday", storm: { duration: "24-hr", ari: 100, losses: "scs", hsg: "C", cn: 80 } } }));
+    assert.match(st, /Design storm/);
+    assert.match(st, /100-year, 24-hour storm: 3\.30 in/);
     assert.match(t, /24 hours/);
     assert.match(t, /3\.30 in/);
   });
@@ -85,8 +88,8 @@ describe("study report", () => {
   it("lists checks that did not pass, and says when all passed", () => {
     const d = sample();
     assert.match(allText(input()), /All study checks passed/);
-    const checks = studyChecks({ dam: d, study: { type: "storm", accuracy: "everyday" }, analysis: analyze(d), cellM: 4, demCheck: null, aoi: null });
-    assert.match(allText(input({ checks })), /NOT PASSED: The desk cannot run a design storm yet/);
+    const checks = studyChecks({ dam: d, study: { type: "river", accuracy: "everyday" }, analysis: analyze(d), cellM: 4, demCheck: null, aoi: null });
+    assert.match(allText(input({ checks })), /NOT PASSED: The desk cannot run a river flood yet/);
   });
   it("mass balance: desk estimate, a run with water at the edge, a run without", () => {
     assert.match(massBalanceLines(null)[0], /No model run/);
