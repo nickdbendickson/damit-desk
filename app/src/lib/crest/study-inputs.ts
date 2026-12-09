@@ -145,6 +145,69 @@ export function streamStatsState(profile: string, nid: string | undefined): stri
   return m ? m[1] : null;
 }
 
+/** Mapped streams and road crossings at the dam (desktop/damit_desktop/crossings.py), for the channel-width and
+ * road-crossing study checks. */
+export type StudyCrossings = {
+  source: string;
+  mainChannel?: { order?: number; name?: string; nearestM?: number };
+  /** Estimated bankfull channel width (ft) from the drainage area (Bieger 2015), or absent when unknown. */
+  channelWidthFt?: number;
+  drainageMi2?: number;
+  /** Road-over-stream crossings, nearest the dam first. */
+  crossings: { lat: number; lon: number; road?: string; roadClass?: string; stream?: string; streamOrder?: number; distM?: number }[];
+  streamCount?: number;
+  roadCount?: number;
+  fetchedUtc?: string;
+};
+
+export function parseCrossings(v: unknown): StudyCrossings | undefined {
+  if (!isObj(v) || v.ok === false) return undefined;
+  const mc = isObj(v.mainChannel) ? v.mainChannel : undefined;
+  const crossings = (Array.isArray(v.crossings) ? v.crossings : [])
+    .filter(isObj)
+    .map((c) => ({
+      lat: num(c.lat),
+      lon: num(c.lon),
+      ...(str(c.road, 120) ? { road: str(c.road, 120) } : {}),
+      ...(str(c.roadClass, 60) ? { roadClass: str(c.roadClass, 60) } : {}),
+      ...(str(c.stream, 120) ? { stream: str(c.stream, 120) } : {}),
+      ...(num(c.streamOrder) !== undefined ? { streamOrder: num(c.streamOrder) } : {}),
+      ...(num(c.distM) !== undefined ? { distM: num(c.distM) } : {}),
+    }))
+    .filter((c): c is StudyCrossings["crossings"][number] => c.lat !== undefined && c.lon !== undefined)
+    .slice(0, 80);
+  const width = num(v.channelWidthFt);
+  const area = num(v.drainageMi2);
+  return {
+    source: str(v.source) ?? "USGS 3DHP, Census TIGER/Line",
+    ...(mc
+      ? {
+          mainChannel: {
+            ...(num(mc.order) !== undefined ? { order: num(mc.order) } : {}),
+            ...(str(mc.name, 120) ? { name: str(mc.name, 120) } : {}),
+            ...(num(mc.nearestM) !== undefined ? { nearestM: num(mc.nearestM) } : {}),
+          },
+        }
+      : {}),
+    ...(width !== undefined ? { channelWidthFt: width } : {}),
+    ...(area !== undefined ? { drainageMi2: area } : {}),
+    crossings,
+    ...(num(v.streamCount) !== undefined ? { streamCount: num(v.streamCount) } : {}),
+    ...(num(v.roadCount) !== undefined ? { roadCount: num(v.roadCount) } : {}),
+    ...(str(v.fetchedUtc, 40) ? { fetchedUtc: str(v.fetchedUtc, 40) } : {}),
+  };
+}
+
+/** The main channel in words: "Swan Creek (order 2), 47 m from the dam". */
+export function channelText(x: StudyCrossings): string {
+  const mc = x.mainChannel;
+  if (!mc) return "no mapped channel at the dam";
+  const name = mc.name ?? "unnamed channel";
+  const order = mc.order != null ? `, order ${mc.order}` : "";
+  const width = x.channelWidthFt != null ? `, about ${Math.round(x.channelWidthFt)} ft wide` : "";
+  return `${name}${order}${width}`;
+}
+
 /** Depth (in) for a duration label and ARI, or null when the table has neither. */
 export function rainDepth(r: StudyRainfall, duration: string, ari: number): number | null {
   const i = r.durations.indexOf(duration);

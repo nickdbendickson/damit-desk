@@ -15,7 +15,9 @@ import { useRunStore } from "@/lib/crest/run-store";
 import { sharedNow } from "@/lib/crest/settings-store";
 import { useDesk } from "@/lib/crest/store";
 import {
+  channelText,
   durationWords,
+  parseCrossings,
   parseEstimate,
   parseRainfall,
   RAIN_ARI,
@@ -67,6 +69,8 @@ export function StudyInputs({ dam, compact = false }: { dam: DamRecord; compact?
   const [job, setJob] = useState<LcJob | null>(null);
   const [lcErr, setLcErr] = useState<string | null>(null);
   const rainErr = useRainfall(dam);
+  const [xingBusy, setXingBusy] = useState(false);
+  const [xingErr, setXingErr] = useState<string | null>(null);
   const server = hasDesktopServer();
   const n = Number(sharedNow().values.manning_n ?? 0.05);
   const lc = dam.landcover;
@@ -120,7 +124,29 @@ export function StudyInputs({ dam, compact = false }: { dam: DamRecord; compact?
     return () => window.clearInterval(t);
   }, [job, dam.id, updateDam]);
 
+  const getCrossings = useCallback(async () => {
+    const { id, lat, lon } = dam;
+    if (lat == null || lon == null) return;
+    setXingErr(null);
+    setXingBusy(true);
+    try {
+      const q = new URLSearchParams({ lat: String(lat), lon: String(lon) });
+      const box = demCheck?.ok ? demCheck.extent_lonlat : null;
+      if (box && box.length === 4) q.set("box", box.join(","));
+      if (dam.streamstats?.drainageMi2 != null) q.set("drainageMi2", String(dam.streamstats.drainageMi2));
+      const raw = (await (await fetch(`/api/crossings?${q}`, { headers: crestApiHeaders() })).json()) as { error?: string };
+      const parsed = parseCrossings(raw);
+      if (parsed) updateDam(id, { crossings: parsed });
+      else setXingErr(String(raw?.error ?? "no streams came back"));
+    } catch {
+      setXingErr("the desk server did not answer");
+    } finally {
+      setXingBusy(false);
+    }
+  }, [dam, demCheck, updateDam]);
+
   const rows = dam.rainfall ? rainRows(dam.rainfall) : [];
+  const xings = dam.crossings;
   return (
     <div className="grid gap-2 text-sm" data-testid="study-inputs-loaded">
       <ul className="grid gap-2">
@@ -190,6 +216,42 @@ export function StudyInputs({ dam, compact = false }: { dam: DamRecord; compact?
           ) : (
             "NOAA Atlas 14 at the dam, loaded when the desk app is running."
           )}
+        </li>
+        <li data-testid="input-crossings">
+          <b>Streams &amp; crossings:</b>{" "}
+          {xings ? (
+            <>
+              main channel {channelText(xings)}
+              {xings.mainChannel?.nearestM != null ? `, ${xings.mainChannel.nearestM} m from the dam` : ""}.{" "}
+              {xings.crossings.length ? (
+                <>
+                  {xings.crossings.length} road crossing{xings.crossings.length === 1 ? "" : "s"} over a mapped stream:
+                  <ul className="mt-1 ml-4 list-disc text-xs" data-testid="input-crossings-list">
+                    {xings.crossings.slice(0, 8).map((c, i) => (
+                      <li key={i}>
+                        {c.road ?? "a road"}
+                        {c.roadClass ? ` (${c.roadClass})` : ""} over {c.stream ?? "a stream"}
+                        {c.streamOrder != null ? ` (order ${c.streamOrder})` : ""}
+                        {c.distM != null ? `, ${c.distM} m away` : ""}
+                      </li>
+                    ))}
+                    {xings.crossings.length > 8 ? <li>…and {xings.crossings.length - 8} more</li> : null}
+                  </ul>
+                  The model treats each road as a solid fill unless a culvert or bridge is cut there, so confirm a culvert or the flood ponds behind it.
+                </>
+              ) : (
+                "no road crosses a mapped stream in the study area."
+              )}
+            </>
+          ) : (
+            "mapped channels (USGS 3DHP) and the roads that cross them (Census TIGER), to check the grid resolves the channel and flag culvert crossings."
+          )}
+          {server ? (
+            <button type="button" className={`${small} ml-2`} disabled={xingBusy} onClick={() => void getCrossings()} data-testid="input-crossings-get">
+              {xingBusy ? "Loading streams…" : xings ? "Reload streams and crossings" : "Find streams and crossings"}
+            </button>
+          ) : null}
+          {xingErr ? <span className="block text-xs text-flag-red" data-testid="input-crossings-error">{xingErr}</span> : null}
         </li>
       </ul>
       {demOpen ? <DemDownloadDialog dam={dam} onClose={() => setDemOpen(false)} onDone={() => setDemOpen(false)} /> : null}

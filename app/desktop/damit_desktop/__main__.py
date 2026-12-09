@@ -38,7 +38,7 @@ from damit_desktop import nid
 from damit_desktop import profile as desk_profile
 from damit_desktop import qgis_run
 from damit_desktop import rainfall
-from damit_desktop import storm, streamstats
+from damit_desktop import crossings, storm, streamstats
 from damit_desktop import rerun
 from damit_desktop import run_files
 from damit_desktop.layers import screen_engine_choice
@@ -263,6 +263,21 @@ def rainfall_reply(q: dict) -> dict:
     """GET /api/rainfall: NOAA Atlas 14 depths at the dam (rainfall.at_point), cached in the settings folder."""
     cache = SETTINGS_FILE.parent / "rainfall_cache" if SETTINGS_FILE is not None else None
     return rainfall.at_point((q.get("lat") or [""])[0], (q.get("lon") or [""])[0], cache)
+
+
+def crossings_reply(q: dict) -> dict:
+    """GET /api/crossings: mapped streams and road crossings for the dam's study area (crossings.at_point), cached."""
+    cache = SETTINGS_FILE.parent / "crossings_cache" if SETTINGS_FILE is not None else None
+    box = None
+    raw = (q.get("box") or [""])[0]
+    if raw:
+        try:
+            parts = [float(v) for v in raw.split(",")]
+            box = parts if len(parts) == 4 else None
+        except ValueError:
+            box = None
+    return crossings.at_point((q.get("lat") or [""])[0], (q.get("lon") or [""])[0], box,
+                              (q.get("drainageMi2") or [""])[0], cache)
 
 
 def streamstats_reply(q: dict) -> dict:
@@ -798,6 +813,11 @@ class _Handler(SimpleHTTPRequestHandler):
             # New study phase 2: Atlas 14 rainfall at the dam (network once, then the cache).
             q = parse_qs(parsed.query)
             self._reply(lambda: rainfall_reply(q))
+            return
+        if parsed.path == "/api/crossings":
+            # Study checks: mapped streams and road crossings at the dam (3DHP + TIGER; network once, then the cache).
+            q = parse_qs(parsed.query)
+            self._reply(lambda: crossings_reply(q))
             return
         if parsed.path == "/api/streamstats":
             # River studies: USGS StreamStats peak flows at the dam (network once, then the cache; 10-60 s).
