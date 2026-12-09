@@ -16,7 +16,7 @@
  */
 import { blankDam } from "./samples.ts";
 import { parseStudy } from "./study.ts";
-import { parseLandcover, parseRainfall } from "./study-inputs.ts";
+import { parseLandcover, parseRainfall, parseStreamStats } from "./study-inputs.ts";
 import type { BreachMethod, DamRecord, DatumName, EngineName, FailureMode } from "./types.ts";
 import { CREST_VERSION } from "./version.ts";
 
@@ -150,6 +150,7 @@ const READ: { [K in keyof Required<DamRecord>]: (v: unknown) => unknown } = {
   study: parseStudy,
   landcover: parseLandcover,
   rainfall: parseRainfall,
+  streamstats: parseStreamStats,
   receptorSource: oneOf(["nd911", "nsi"] as const),
   nd911AutoAdded: bool,
   nidId: longText,

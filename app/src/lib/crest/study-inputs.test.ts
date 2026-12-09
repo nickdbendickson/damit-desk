@@ -6,15 +6,18 @@ import { describe, it } from "node:test";
 import { recordFromFile } from "./desk-file.ts";
 import { emptyDam } from "./samples.ts";
 import {
+  aepWords,
   durationWords,
   parseEstimate,
   parseLandcover,
   parseRainfall,
+  parseStreamStats,
   rainDepth,
   rainRows,
   rainSourceText,
   RAIN_ARI,
   roughnessText,
+  streamStatsState,
 } from "./study-inputs.ts";
 
 const DUR = ["5-min", "10-min", "15-min", "30-min", "60-min", "2-hr", "3-hr", "6-hr", "12-hr", "24-hr", "2-day", "3-day", "4-day", "7-day", "10-day", "20-day", "30-day", "45-day", "60-day"];
@@ -91,5 +94,44 @@ describe("run-time estimate", () => {
     assert.deepEqual(parseEstimate({ ok: true, estimate: { secs: 90, basis: "b", otherSetting: true } }), { secs: 90, basis: "b", otherSetting: true });
     assert.equal(parseEstimate({ ok: true, estimate: null }), null);
     assert.equal(parseEstimate({ estimate: { secs: -1 } }), null);
+  });
+});
+
+describe("StreamStats peak flows", () => {
+  // streamstats.at_point's reply at Swan Buffalo 12 (ND00199), 2026-12-08, trimmed
+  const SS = {
+    ok: true,
+    source: "USGS StreamStats (regional regression)",
+    drainageMi2: 16.6,
+    regions: [{ name: "Peak_Region_C_2015_5096", code: "GC140", percent: 100 }],
+    parameters: [{ code: "DRNAREA", value: 16.6, inRange: true }],
+    outOfRange: [],
+    peaks: [
+      { code: "PK50AEP", aepPercent: 50, ari: 2, cfs: 66, sePercent: 82.9 },
+      { code: "PK1AEP", aepPercent: 1, ari: 100, cfs: 847, sePercent: 55.2 },
+      { code: "PK0_2AEP", aepPercent: 0.2, ari: 500, cfs: 1300 },
+    ],
+    citations: [{ title: "2015, Regional regression equations ... SIR 2015-5096", author: "Williams-Sether, T.,", url: "http://dx.doi.org/10.3133/sir20155096" }],
+    state: "ND",
+    fetchedUtc: "2026-12-08T16:06:14Z",
+  };
+  it("reads the reply, drops bad rows and refuses an error", () => {
+    const got = parseStreamStats(SS)!;
+    assert.equal(got.peaks.length, 3);
+    assert.deepEqual(got.peaks[1], { aepPercent: 1, ari: 100, cfs: 847, sePercent: 55.2 });
+    assert.deepEqual(got.peaks[2], { aepPercent: 0.2, ari: 500, cfs: 1300 });
+    assert.equal(got.drainageMi2, 16.6);
+    assert.match(got.citation!, /^Williams-Sether, T., 2015/);
+    assert.equal(parseStreamStats({ ok: false, error: "x" }), undefined);
+    assert.equal(parseStreamStats({ ...SS, peaks: [{ aepPercent: 1, ari: 100, cfs: -5 }] }), undefined);
+  });
+  it("words, the state asked for, and a desk file round trip", () => {
+    assert.equal(aepWords({ aepPercent: 1, ari: 100 }), "100-year (1% AEP)");
+    assert.equal(aepWords({ aepPercent: 0.2, ari: 500 }), "500-year (0.2% AEP)");
+    assert.equal(streamStatsState("nd", undefined), "ND");
+    assert.equal(streamStatsState("us", "mn00123"), "MN");
+    assert.equal(streamStatsState("us", "DESK-014"), null);
+    const rec = recordFromFile({ ...emptyDam(), streamstats: SS } as unknown as Record<string, unknown>);
+    assert.equal(rec?.streamstats?.peaks[1].cfs, 847);
   });
 });

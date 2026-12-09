@@ -32,7 +32,7 @@ a = Analysis(
         "damit_desktop.jobtimes",
         "damit_desktop.landcover",
         "damit_desktop.rainfall",
-        "damit_desktop.storm",
+        "damit_desktop.storm", "damit_desktop.streamstats",
     ],
     hookspath=[],
     hooksconfig={},

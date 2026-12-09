@@ -38,7 +38,7 @@ from damit_desktop import nid
 from damit_desktop import profile as desk_profile
 from damit_desktop import qgis_run
 from damit_desktop import rainfall
-from damit_desktop import storm
+from damit_desktop import storm, streamstats
 from damit_desktop import rerun
 from damit_desktop import run_files
 from damit_desktop.layers import screen_engine_choice
@@ -263,6 +263,13 @@ def rainfall_reply(q: dict) -> dict:
     """GET /api/rainfall: NOAA Atlas 14 depths at the dam (rainfall.at_point), cached in the settings folder."""
     cache = SETTINGS_FILE.parent / "rainfall_cache" if SETTINGS_FILE is not None else None
     return rainfall.at_point((q.get("lat") or [""])[0], (q.get("lon") or [""])[0], cache)
+
+
+def streamstats_reply(q: dict) -> dict:
+    """GET /api/streamstats: USGS StreamStats peak flows for the basin at the dam (streamstats.at_point), cached."""
+    cache = SETTINGS_FILE.parent / "streamstats_cache" if SETTINGS_FILE is not None else None
+    return streamstats.at_point((q.get("lat") or [""])[0], (q.get("lon") or [""])[0], (q.get("state") or [""])[0],
+                                cache)
 
 
 def job_times_path() -> Path | None:
@@ -791,6 +798,11 @@ class _Handler(SimpleHTTPRequestHandler):
             # New study phase 2: Atlas 14 rainfall at the dam (network once, then the cache).
             q = parse_qs(parsed.query)
             self._reply(lambda: rainfall_reply(q))
+            return
+        if parsed.path == "/api/streamstats":
+            # River studies: USGS StreamStats peak flows at the dam (network once, then the cache; 10-60 s).
+            q = parse_qs(parsed.query)
+            self._reply(lambda: streamstats_reply(q))
             return
         if parsed.path == "/api/work/check":
             # Run setup's Output row: the work folder a job would use, writable or not, and Windows path warnings.

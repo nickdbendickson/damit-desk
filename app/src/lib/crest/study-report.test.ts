@@ -93,6 +93,10 @@ describe("study report", () => {
     const rv = allText(input({ study: { type: "river", accuracy: "everyday", river: { peakCfs: 5000, tpHr: 6, baseCfs: 0 } } }));
     assert.match(rv, /River flood/);
     assert.match(rv, /Peak 5,000 cfs at 6 h/);
+    const ssDam = { ...sample(), streamstats: { source: "USGS StreamStats (regional regression)", state: "ND", drainageMi2: 16.6, regions: [], peaks: [{ aepPercent: 1, ari: 100, cfs: 847, sePercent: 55.2 }], outOfRange: [] } };
+    const ssText = allText(input({ dam: ssDam, study: { type: "river", accuracy: "everyday", river: { peakCfs: 847, tpHr: 6, baseCfs: 0, peakSource: "USGS StreamStats 100-year (1% AEP)" } } }));
+    assert.match(ssText, /100-year \(1% AEP\) 847 cfs\s+\(±55\.2%\)/);
+    assert.match(ssText, /USGS StreamStats 100-year/);
   });
   it("mass balance: desk estimate, a run with water at the edge, a run without", () => {
     assert.match(massBalanceLines(null)[0], /No model run/);

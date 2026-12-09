@@ -3132,7 +3132,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
         ) : null}
         {river ? (
           <div className="mt-3">
-            <RiverSettings value={river} onChange={(rv) => dam.study && update({ study: { ...dam.study, river: rv } })} />
+            <RiverSettings dam={dam} value={river} onChange={(rv) => dam.study && update({ study: { ...dam.study, river: rv } })} />
           </div>
         ) : null}
         <details className="mt-3" data-testid="run-advanced" open={dial === "custom" || f.model !== "boann"}>
