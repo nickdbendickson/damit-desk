@@ -98,6 +98,22 @@ describe("study report", () => {
     assert.match(ssText, /100-year \(1% AEP\) 847 cfs\s+\(±55\.2%\)/);
     assert.match(ssText, /USGS StreamStats 100-year/);
   });
+  it("streams and road crossings: the channel row and the crossing table", () => {
+    const xDam = {
+      ...sample(),
+      crossings: {
+        source: "USGS 3DHP flowlines, Census TIGER/Line roads",
+        mainChannel: { order: 2, name: "Swan Creek", nearestM: 47 },
+        channelWidthFt: 33.3,
+        crossings: [{ lat: 46.95, lon: -97.35, road: "County Rd 5", roadClass: "local road", stream: "Swan Creek", streamOrder: 2, distM: 120 }],
+      },
+    };
+    const t = allText(input({ dam: xDam }));
+    assert.match(t, /Swan Creek, order 2, about 33 ft wide/);
+    assert.match(t, /1 road crossing/);
+    assert.match(t, /County Rd 5/);
+    assert.match(t, /treats each road as a solid fill/);
+  });
   it("mass balance: desk estimate, a run with water at the edge, a run without", () => {
     assert.match(massBalanceLines(null)[0], /No model run/);
     assert.match(massBalanceLines(RUN).join(" "), /stayed inside the model/);

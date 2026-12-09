@@ -7,7 +7,9 @@ import { recordFromFile } from "./desk-file.ts";
 import { emptyDam } from "./samples.ts";
 import {
   aepWords,
+  channelText,
   durationWords,
+  parseCrossings,
   parseEstimate,
   parseLandcover,
   parseRainfall,
@@ -133,5 +135,46 @@ describe("StreamStats peak flows", () => {
     assert.equal(streamStatsState("us", "DESK-014"), null);
     const rec = recordFromFile({ ...emptyDam(), streamstats: SS } as unknown as Record<string, unknown>);
     assert.equal(rec?.streamstats?.peaks[1].cfs, 847);
+  });
+});
+
+describe("Streams and road crossings", () => {
+  // crossings.at_point's reply at Swan Buffalo 12 (ND00199), trimmed
+  const X = {
+    ok: true,
+    source: "USGS 3DHP flowlines, Census TIGER/Line roads",
+    mainChannel: { order: 2, name: "Swan Creek", nearestM: 47 },
+    channelWidthFt: 33.3,
+    drainageMi2: 16.6,
+    streamCount: 12,
+    roadCount: 40,
+    crossings: [
+      { lat: 46.95, lon: -97.35, road: "County Rd 5", roadClass: "local road", stream: "Swan Creek", streamOrder: 2, distM: 120 },
+      { lat: 46.96, lon: -97.34, road: "US Hwy 10", roadClass: "interstate or highway", stream: "Swan Creek", streamOrder: 2, distM: 1500 },
+      { lat: 46.99, lon: -97.31 }, // keep: lat/lon present, the rest optional
+    ],
+    fetchedUtc: "2026-12-09T00:00:00Z",
+  };
+  it("reads the reply, keeps good rows and refuses an error", () => {
+    const got = parseCrossings(X)!;
+    assert.equal(got.mainChannel?.name, "Swan Creek");
+    assert.equal(got.mainChannel?.order, 2);
+    assert.equal(got.channelWidthFt, 33.3);
+    assert.equal(got.crossings.length, 3);
+    assert.equal(got.crossings[0].road, "County Rd 5");
+    assert.equal(parseCrossings({ ok: false, error: "no streams" }), undefined);
+    // a row with no coordinates is dropped
+    const dropped = parseCrossings({ ...X, crossings: [{ road: "no geom" }] })!;
+    assert.equal(dropped.crossings.length, 0);
+  });
+  it("words the channel and survives a missing channel", () => {
+    assert.equal(channelText(parseCrossings(X)!), "Swan Creek, order 2, about 33 ft wide");
+    assert.equal(channelText({ source: "x", crossings: [] }), "no mapped channel at the dam");
+    assert.equal(channelText({ source: "x", mainChannel: { name: "Ditch" }, crossings: [] }), "Ditch");
+  });
+  it("a desk file round trip keeps the crossings", () => {
+    const rec = recordFromFile({ ...emptyDam(), crossings: X } as unknown as Record<string, unknown>);
+    assert.equal(rec?.crossings?.crossings[0].road, "County Rd 5");
+    assert.equal(rec?.crossings?.mainChannel?.order, 2);
   });
 });

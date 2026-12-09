@@ -16,7 +16,7 @@
 import { distanceM } from "./dam-search.ts";
 import { locationProblem } from "./guided.ts";
 import { aoiPastDem, demEstimate, LARGE_DEM_CELLS, type DemCheck, type Fix, type ReadyRow, type RowLine, type RunFields, type Tone } from "./run-setup.ts";
-import { rainDepth } from "./study-inputs.ts";
+import { channelText, rainDepth } from "./study-inputs.ts";
 import type { Analysis, DamRecord, FailureMode } from "./types.ts";
 
 // ---- study types -----------------------------------------------------------------------------------------------
@@ -362,7 +362,7 @@ export function studyChecks(o: {
     });
 
   if (study.type === "storm" || study.type === "river") {
-    out.push(...(study.type === "storm" ? stormChecks(o) : riverChecks(o)));
+    out.push(...(study.type === "storm" ? stormChecks(o) : riverChecks(o)), ...channelChecks(o));
     const rank: Record<Tone, number> = { red: 0, amber: 1, green: 2 };
     return out.sort((a, b) => rank[a.tone] - rank[b.tone]);
   }
@@ -402,8 +402,41 @@ export function studyChecks(o: {
       fixes: [{ label: "Fix: failure mode", action: { kind: "focus", step: "breach", target: '[data-fix="failureMode"]' } }],
     });
 
+  out.push(...channelChecks(o));
+
   const rank: Record<Tone, number> = { red: 0, amber: 1, green: 2 };
   return out.sort((a, b) => rank[a.tone] - rank[b.tone]);
+}
+
+/** Checks from the mapped streams and road crossings (study.ts crossings; fetched on a button, so silent until then):
+ *  the grid cell against the main channel's width, and the road crossings a culvert must be confirmed at. */
+function channelChecks(o: Parameters<typeof studyChecks>[0]): StudyCheck[] {
+  const x = o.dam.crossings;
+  if (!x) return [];
+  const out: StudyCheck[] = [];
+  const w = x.channelWidthFt;
+  if (w != null && w > 0 && o.cellM > 0.5 * w * FT_M) {
+    const finer = o.cellM > 4 ? 4 : 2;
+    out.push({
+      id: "channel-width",
+      tone: "amber",
+      text: `The main channel (${channelText(x)}) is about ${fmt(w, 0)} ft = ${fmt(w * FT_M, 1)} m wide; at ${fmt(o.cellM)} m cells it spans fewer than two cells, so the flood spreads wide instead of staying in-channel. Use finer cells for an in-channel run.`,
+      fixes: finer < o.cellM ? [{ label: `Use ${finer} m cells`, action: { kind: "cell", cellM: finer } }] : [],
+    });
+  }
+  if (x.crossings.length) {
+    const near = x.crossings
+      .slice(0, 3)
+      .map((c) => `${c.road ?? "a road"}${c.stream ? ` over ${c.stream}` : ""}`)
+      .join(", ");
+    out.push({
+      id: "road-crossings",
+      tone: "amber",
+      text: `${x.crossings.length} road crossing${x.crossings.length === 1 ? "" : "s"} over a mapped stream in the area (${near}${x.crossings.length > 3 ? ", …" : ""}). The model treats each road as a solid fill unless a culvert or bridge is cut there, so the flood can pond behind it. Confirm the crossings, or add culverts where the road holds water back.`,
+      fixes: [],
+    });
+  }
+  return out;
 }
 
 /** A storm study's own checks: terrain on this computer, Atlas 14 at the dam, the grid against the drainage area. */

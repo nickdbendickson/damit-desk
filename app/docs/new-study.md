@@ -113,8 +113,27 @@ They add to the run panel's own rows (engines, dam inputs, terrain, datum and DE
   Swan Buffalo 12 (ND00199): basin 16.6 mi², 100-year 847 cfs (±55 %), ND Peak Region C (SIR 2015-5096).
 - Not yet: the reservoir routed through the spillway (level-pool), inflow at the DEM's upstream edge.
 
-Still to do in phase 2: crossings with sizes sent by the desk (the ND Runner already reads the pack's SARP / USGS
-crossings itself), cell vs channel-width and missing-culvert checks (NHD).
+### Phase 2, streams and road-crossing checks (built)
+
+- *Streams & crossings* (wizard Inputs step and the run panel, `StudyInputs.tsx`): *Find streams and crossings* reaches
+  two national services once, on the button, and keeps the result on the record (`desktop/damit_desktop/crossings.py`,
+  `GET /api/crossings`, cached in the settings folder):
+  - USGS 3D Hydrography Program (3DHP) flowlines — the mapped channels, with Strahler stream order. The nearest channel
+    to the dam is reported as the main channel (its order and name).
+  - Census TIGER/Line roads (local, secondary, primary). Where a road line crosses a stream line in the study area, that
+    is a road crossing, listed nearest the dam first with the road and stream names.
+- Two study checks (`channelChecks` in `study.ts`), amber, shown for every study type once streams are fetched:
+  - *Channel width*: the main channel's estimated bankfull width (from the drainage area, Bieger et al. 2015 regional
+    hydraulic-geometry regression, not a surveyed width) against the grid cell. When a cell spans fewer than two channel
+    widths the flood spreads wide instead of staying in-channel; a finer cell is offered.
+  - *Road crossings (missing culverts)*: the model treats each road as a solid fill unless a culvert or bridge is cut
+    there, so the flood can pond behind it (the Casselton embankment problem). Each crossing is flagged to confirm a
+    culvert; the desk does not carry culvert sizes.
+- Study report: a *Streams & crossings* summary row and, when there are crossings, a table (road, stream, distance from
+  the dam) with the solid-fill caution.
+- Not yet: crossings with sizes sent by the desk to the run. The ND Runner already reads the offline pack's SARP / USGS
+  crossings itself; NBI bridge/culvert sizes are fetched on the user's machine at classify time (geo.dot.gov is not
+  reachable from the desk's quick-estimate path), so wiring sized crossings into the run is a Runner-coupled follow-up.
 
 Phase 2 depends on engine work in DWR_Plugins / boann (infiltration losses, inflow boundary on the desk's run route);
 those are their own PRs and follow the clean-room rule.

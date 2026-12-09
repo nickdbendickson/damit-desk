@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Streams and road-crossing checks (New study phase 2).** *Find streams and crossings* in the study Inputs reaches
+  USGS 3DHP flowlines (the mapped channels, with stream order) and Census TIGER/Line roads once, and keeps them on the
+  record. Two amber checks follow, for every study type: the main channel's estimated bankfull width (Bieger et al. 2015
+  from the drainage area, not surveyed) against the grid cell, offering finer cells when a cell is wider than half the
+  channel; and the road crossings over a mapped stream, each one a culvert the modeller must confirm or the road ponds
+  the flood behind it (a solid fill). The study report adds a *Streams & crossings* row and a crossings table. Records
+  keep `crossings`; `GET /api/crossings`. The desk does not carry culvert sizes. No result changes.
 - **StreamStats peak flows for river studies.** *Peak flows from USGS StreamStats* in the river settings delineates
   the basin at the dam and lists the regional-regression floods (2-year to 500-year, with standard errors); *Use*
   sets the study's peak and records where it came from for the study report. Out-of-range basin characteristics are

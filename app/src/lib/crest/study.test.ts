@@ -227,6 +227,26 @@ describe("pre-run checks", () => {
     assert.match(runDisabledReason([row])!, /^Study: River flood/);
     assert.match(runDisabledReason([row])!, /peak flow/);
   });
+  it("a narrow channel against wide cells, and road crossings, warn once streams are fetched", () => {
+    const d = sample();
+    d.crossings = {
+      source: "USGS 3DHP, Census TIGER/Line",
+      mainChannel: { order: 2, name: "Swan Creek", nearestM: 47 },
+      channelWidthFt: 20, // 6.1 m wide: 4 m cells span fewer than two
+      crossings: [{ lat: 46.95, lon: -97.35, road: "County Rd 5", stream: "Swan Creek" }],
+    };
+    const cw = checks(d, { cellM: 10 }).find((c) => c.id === "channel-width");
+    assert.equal(cw?.tone, "amber");
+    assert.equal(cw?.fixes[0].action.kind, "cell");
+    const rc = checks(d, { cellM: 10 }).find((c) => c.id === "road-crossings");
+    assert.equal(rc?.tone, "amber");
+    assert.match(rc!.text, /County Rd 5 over Swan Creek/);
+    // channel checks also show for a storm study (grid vs the mapped channel still matters)
+    assert.ok(checks(d, { cellM: 10, study: { type: "storm", accuracy: "everyday" } }).some((c) => c.id === "channel-width"));
+    // no crossings record, no channel checks
+    delete d.crossings;
+    assert.equal(checks(d, { cellM: 10 }).find((c) => c.id === "channel-width"), undefined);
+  });
 });
 
 describe("click the dam", () => {

@@ -3,7 +3,7 @@ import type { Nd911Cache } from "./nd911.ts";
 import type { PlssCache } from "./plss.ts";
 import type { Warning } from "./warnings.ts";
 import type { StudyChoice } from "./study.ts";
-import type { StudyLandcover, StudyRainfall, StudyStreamStats } from "./study-inputs.ts";
+import type { StudyCrossings, StudyLandcover, StudyRainfall, StudyStreamStats } from "./study-inputs.ts";
 
 export type DatumName = "Local" | "NAVD88" | "NGVD29";
 export type FailureMode = "overtopping" | "piping";
@@ -225,6 +225,8 @@ export type DamRecord = {
   rainfall?: StudyRainfall;
   /** River studies: USGS StreamStats peak flows at the dam (for the peak flow and the study report). */
   streamstats?: StudyStreamStats;
+  /** Study checks: mapped streams and road crossings at the dam (channel-width and road-crossing checks). */
+  crossings?: StudyCrossings;
 };
 
 /** What damit:classify returned (qgis_run.run_classify), stored on the record by the Report step. */
