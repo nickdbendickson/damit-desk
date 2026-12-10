@@ -14,7 +14,7 @@
  * synchronous analyze() call, which cannot await).
  */
 import { crestApiHeaders, hasDesktopServer } from "./desktop-server.ts";
-import { vertconShiftFt as ndShiftFt, vertconShiftM as ndShiftM } from "./vertcon_nd.ts";
+import { vertconShiftFt as ndShiftFt } from "./vertcon_nd.ts";
 
 export { vertconShiftFt, vertconShiftM } from "./vertcon_nd.ts";
 
@@ -56,25 +56,6 @@ export async function fetchVertconShiftFt(lon: number, lat: number): Promise<num
 }
 
 /**
- * Async VERTCON shift in metres.
- */
-export async function fetchVertconShiftM(lon: number, lat: number): Promise<number | null> {
-  if (!Number.isFinite(lon) || !Number.isFinite(lat)) return null;
-  // Try server first
-  try {
-    if (!hasDesktopServer()) throw new Error("no desktop server");
-    const res = await fetch(`/api/vertcon?lat=${lat}&lon=${lon}`, { headers: crestApiHeaders() });
-    if (res.ok) {
-      const data = await res.json();
-      if (typeof data.shift_m === "number") return data.shift_m;
-    }
-  } catch {
-    // Fall through
-  }
-  return ndShiftM(lon, lat);
-}
-
-/**
  * Pre-warm the cache for a location so the engine's synchronous vertconShiftFt call gets the
  * server's value. Call this when the dam's location is set (the Record step, the NID pick).
  */
@@ -90,6 +71,3 @@ export function cachedVertconShiftFt(lon: number, lat: number): number | null {
   // Not in cache — fall back to ND grid (sync-safe)
   return ndShiftFt(lon, lat);
 }
-
-export const VERTCON_SOURCE_SERVER = "NOAA VERTCON (bundled lower-48 grid) via DamIT desktop server";
-export { VERTCON_SOURCE as VERTCON_SOURCE_ND } from "./vertcon_nd.ts";

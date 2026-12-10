@@ -91,8 +91,6 @@ export type WorkCheck = { path: string; writable: boolean; problem: string; warn
 
 export type TerrainChoice = { kind: "unavailable" } | { kind: "3dep" } | { kind: "local"; path: string };
 
-/** What the Final purpose needs from the flood model: the LISFLOOD-FP or the ANUGA tier, or Boann FV1 (finalModelOk). */
-export const FINAL_MODELS = ["lisflood", "anuga"] as const;
 export const TR60_REASON = "the flood model needs a Froehlich or MacDonald breach; change it on the Breach step";
 
 // ---- rows ------------------------------------------------------------------------------------------------------

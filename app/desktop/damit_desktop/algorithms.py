@@ -86,8 +86,6 @@ ND_CLI_NAMES: tuple[str, ...] = ("ndbreach_cli.py",)
 ND_CLI_PLUGIN_GLOBS: tuple[str, ...] = ("DamSafety_Runner", "*")
 
 
-def defaults_for(profile: str) -> dict[str, str]:
-    return ND_ALGORITHMS if profile == "nd" else DEFAULT_ALGORITHMS
 CLI_ENV = "DAMIT_CLI"
 CONFIG_ENV = "DAMIT_HANDOFF_CONFIG"
 CONFIG_NAME = "damit-handoff.json"

@@ -50,8 +50,10 @@ ACCEPTED_FORMATS = (FORMAT, ND_FORMAT)
 def record_format() -> str:
     """The format a dam.json gets: nd_dam_suite/dam_record in both profiles (DamIT Runner 0.14.0 reads no other)."""
     return ND_FORMAT
+#: Provenance id stays the Crest wire name so existing dam.json sources keep matching this desk; product is DamIT Desk.
 TOOL = "damit_crest"
-VERSION = "0.1"
+#: Must match app/package.json / src/lib/crest/version.ts PACKAGE_VERSION (desk build stamps crest_version separately).
+VERSION = "0.2.0"
 
 #: Failure modes the desk knows. A missing or unknown one is PIPING, never overtopping (PierreD, 2026-11-05).
 FAILURE_MODES = ("piping", "overtopping")
