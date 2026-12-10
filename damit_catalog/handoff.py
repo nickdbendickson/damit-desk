@@ -34,8 +34,8 @@ class HandoffError(ValueError):
 
 # ---------------------------------------------------------------- NID IDs --
 # The one NID-ID rule for every DamIT plugin: DamIT Screener and Runner call it here, DamIT Hazard imports it
-# through its catalog bridge (damit_hazard.engine.core.nid_rule delegates here), and DamIT Crest's desktop
-# hand-off (damit_crest/desktop/damit_desktop/handoff.py) sends records that pass it.
+# through its catalog bridge (damit_hazard.engine.core.nid_rule delegates here), and DamIT Desk's desktop
+# hand-off (app/desktop/damit_desktop/handoff.py) sends records that pass it.
 #: An NID ID: the two-letter state / territory code and at least three digits (ND00199, CA01234).
 NID_ID_RE = re.compile(r"[A-Z]{2}\d{3,}")
 #: Ids of other inventories (state dam-safety, dugout and unknown-structure layers), never a dam's id here:

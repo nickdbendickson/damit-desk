@@ -9,6 +9,7 @@
 import { create } from "zustand";
 import { changedOnly, cleanValues, defaultsFileText, mergeDefaults, readDefaultsFile, type Shared, type SharedValues } from "./settings.ts";
 
+/** Browser storage key (Crest-branded on purpose): renaming would drop users' saved settings. */
 export const SETTINGS_KEY = "damit-crest-settings-v1";
 
 type FileReply = { path?: string; text?: string | null; saved?: string; error?: string };
@@ -112,8 +113,3 @@ export async function saveSettings(values: SharedValues): Promise<string | null>
   return problem;
 }
 
-/** Test-only: forget the loaded settings. */
-export function resetSettings(): void {
-  loading = null;
-  useSettings.setState({ yours: {}, where: "browser", filePath: null, problems: [] });
-}

@@ -23,7 +23,6 @@ import type { Nd911Cache, Nd911Point } from "./nd911.ts";
 export const NSI_API = "https://nsi.sec.usace.army.mil/nsiapi/structures";
 export const NSI_ATTRIBUTION =
   "Structures: USACE National Structure Inventory (NSI), nsi.sec.usace.army.mil. Public data; occupancy, foundation height and population are modelled estimates, not a survey.";
-export const NSI_ATTRIBUTION_SHORT = "Structures: USACE NSI";
 export const NSI_OFFLINE =
   "NSI structures need a connection: look them up once while online (USACE National Structure Inventory), and they are saved with this dam for offline use.";
 /** Id prefix that marks a cached point as an NSI structure (its nguid). */

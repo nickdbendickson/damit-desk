@@ -77,7 +77,7 @@ agency make the determination. Where its flood footprint can be trusted is in
 ## Layout
 
 ```
-damit_crest/
+app/                        this package (npm name damit-crest; Crest wire ids kept for hand-off)
   README.md                 this file
   docs/HANDOFF.md           algorithm ids, overrides, what each button sends
   docs/damit-handoff.example.json
@@ -95,12 +95,16 @@ damit_crest/
     tests/                  headless tests; fake qgis_process, nothing real is started
 ```
 
+Wire formats and storage keys still use Crest names on purpose (`damit_crest` provenance, `damit_crest/classify_receptors`,
+`damit-crest-settings-v1`, package name `damit-crest`) so existing dam.json and browser settings keep working. The product
+is DamIT Desk; hand-off `VERSION` matches package `0.2.0`.
+
 ## Run it
 
 Needs **Python 3.10 or newer** (3.14 is fine). Node is not needed to run it.
 
 ```
-cd damit_crest/desktop
+cd app/desktop
 python3 -m venv .venv && source .venv/bin/activate     # Windows: py -3.12 -m venv .venv ; .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 python run.py
@@ -257,7 +261,7 @@ If a desktop webview ever needs something the policy blocks, start the app with 
 ## Develop
 
 ```
-cd damit_crest
+cd app
 npm ci
 npm test                 # node tests: scripts/**/*.test.mjs and src/lib/crest/*.test.ts (incl. bundle freshness)
 npm run test:desktop     # Python desktop tests, headless (fake qgis_process; no model, QGIS or Wine)
