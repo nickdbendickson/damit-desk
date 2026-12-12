@@ -30,7 +30,7 @@ from damit_desktop.algorithms import (  # noqa: E402
     load_config,
 )
 from damit_desktop.handoff import resolved_failure_mode, write_dam_folder  # noqa: E402
-from fakeproc import pin_home, write_exe  # noqa: E402
+from fakeproc import write_exe  # noqa: E402
 # The flood model's engine gate (engines.py) finds a fake LISFLOOD-FP and ANUGA, never this computer's own.
 from fakeproc import setup_fake_engines as setUpModule, teardown_fake_engines as tearDownModule  # noqa: E402,F401
 
