@@ -8,11 +8,8 @@ GET /api/estimate). Fake HTTP and a fake qgis_process; no network.
 
 from __future__ import annotations
 
-import json
-import os
 import sys
 import tempfile
-import threading
 import unittest
 import urllib.parse
 from pathlib import Path
@@ -25,7 +22,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import damit_desktop.__main__ as m  # noqa: E402
 import damit_desktop.qgis_run as qr  # noqa: E402
 from damit_desktop import jobtimes, landcover, rainfall  # noqa: E402
-from damit_desktop.profile import profile_scope  # noqa: E402
 from fakeproc import write_exe  # noqa: E402
 from fakeproc import setup_fake_engines as setUpModule, teardown_fake_engines as tearDownModule  # noqa: E402,F401
 import test_nd_flood_handoff as nd  # noqa: E402
