@@ -3377,7 +3377,7 @@ def _area_tag(area: dict, cell: float) -> str:
     import hashlib
 
     key = ",".join(f"{v:.0f}" for v in area["extent"]) + f"|{cell:g}"
-    return f"{cell:g}m_" + hashlib.sha1(key.encode()).hexdigest()[:8]
+    return f"{cell:g}m_" + hashlib.sha1(key.encode(), usedforsecurity=False).hexdigest()[:8]
 
 
 def run_download_dem(dam: dict, options: dict, work: str | None, log, cancel: threading.Event | None = None,

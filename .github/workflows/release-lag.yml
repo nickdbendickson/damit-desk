@@ -1,0 +1,46 @@
+name: release lag
+
+# Warns when main is more than 30 commits ahead of the latest GitHub release (or when there is no release at all).
+# It never fails the run: the warning shows as an annotation and in the run summary.
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "41 8 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MAX_COMMITS_AHEAD: "30"
+
+jobs:
+  release-lag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - name: Count commits on main since the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          tag=$(gh release view --json tagName --jq .tagName 2>/dev/null || true)
+          if [ -z "$tag" ]; then
+            ahead=$(git rev-list --count main)
+            msg="No release is published yet, and main has $ahead commits."
+            [ "$ahead" -gt "$MAX_COMMITS_AHEAD" ] && echo "::warning title=Release lag::$msg Cut a release (limit: $MAX_COMMITS_AHEAD commits)."
+          else
+            git rev-parse --verify --quiet "refs/tags/$tag^{commit}" >/dev/null || { echo "::warning title=Release lag::Latest release $tag has no tag in the repository."; exit 0; }
+            ahead=$(git rev-list --count "refs/tags/$tag..main")
+            msg="main is $ahead commits ahead of the latest release $tag."
+            [ "$ahead" -gt "$MAX_COMMITS_AHEAD" ] && echo "::warning title=Release lag::$msg Cut a new release (limit: $MAX_COMMITS_AHEAD commits)."
+          fi
+          echo "$msg"
+          echo "$msg (limit $MAX_COMMITS_AHEAD)" >> "$GITHUB_STEP_SUMMARY"
