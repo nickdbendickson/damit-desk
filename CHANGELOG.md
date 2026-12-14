@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Supply-chain hygiene in CI.** `damit.lock` pins the damit release the desk is tested against (v0.14.0): the Boann
+  on Windows call, `damit_ref` and the sparse checkout in `test.yml` all use that commit, and the `damit-lock` job fails
+  when they disagree with the lock or the tag moves. Actions are pinned to commit SHAs, and every workflow has a
+  `permissions:` block. New: Dependabot (actions, npm, pip), a security scan workflow (bandit, semgrep, npm audit,
+  gitleaks), OpenSSF Scorecard, and a weekly release-lag warning when `main` is over 30 commits ahead of the latest
+  release. The daily engine-core source check still compares against damit `main` on purpose.
+
 - **Streams and road-crossing checks (New study phase 2).** *Find streams and crossings* in the study Inputs reaches
   USGS 3DHP flowlines (the mapped channels, with stream order) and Census TIGER/Line roads once, and keeps them on the
   record. Two amber checks follow, for every study type: the main channel's estimated bankfull width (Bieger et al. 2015

@@ -2,7 +2,7 @@
 
 One window for screening, a breach run, and classification, on Windows, Mac, and Linux. QGIS is not what you open. The same plugins still do the work, through `qgis_process`, in the background.
 
-This repository is the desk. The plugins, LISFLOOD-FP, and the conda install live in [damit](https://github.com/nickdbendickson/damit) (`suite_install`). One codebase: the plugins stay the engine, and this is the only interface.
+This repository is the desk. The plugins, LISFLOOD-FP, and the conda install live in [damit](https://github.com/nickdbendickson/damit) (`suite_install`). One codebase: the plugins stay the engine, and this is the only interface. The damit release this desk is tested against is pinned in `damit.lock`.
 
 The desk is a screen, not an official hazard class. The engineer of record and the regulating agency make the determination.
 

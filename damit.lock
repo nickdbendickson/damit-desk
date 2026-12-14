@@ -1,0 +1,8 @@
+# The damit release this desk is built and tested against. damit is the suite repo (nickdbendickson/damit):
+# the desk's CI calls its boann_windows.yml workflow and reads damit_core's shared defaults from it.
+# Every damit reference in .github/workflows/*.yml must carry this commit; tools/check_damit_lock.py (the damit-lock
+# job in test.yml) fails when they disagree or when the tag no longer points at this commit.
+# To move to a newer damit: change tag and commit here, then update the same commit in test.yml.
+repo = nickdbendickson/damit
+tag = v0.14.0
+commit = 1b71ac9b88c0108f4b46d0b54daecda9e2d562d5
