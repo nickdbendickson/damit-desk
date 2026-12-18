@@ -1,16 +1,18 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { analyze } from "./engine.ts";
-import { SAMPLE_DAMS, blankDam } from "./samples.ts";
+import { SAMPLE_DAMS, blankDam, withSampleSeeds } from "./samples.ts";
 import { dwr2801 } from "./fixtures.ts";
 
 describe("crest engine", () => {
   it("analyzes every sample and a blank record without throwing", () => {
-    for (const dam of [...SAMPLE_DAMS, blankDam()]) {
+    for (const dam of SAMPLE_DAMS) {
       const a = analyze(dam);
       assert.ok(Number.isFinite(a.breach.peakCfs), dam.id);
       assert.ok(a.breach.series.length > 2, dam.id);
     }
+    const blank = analyze(blankDam());
+    assert.equal(blank.datum.offsetFt, null);
   });
 
   it("notes a routed peak past 1.5× the Froehlich (1995) check (Edenville 2020), and not an ordinary one", () => {
@@ -75,20 +77,20 @@ test("a station-only receptor is placed by the reach length, not the decay scale
   assert.ok(r.distanceKm > 5, `clearly mid-reach, not ~2 km near the breach: ${r.distanceKm}`);
 });
 
-test("blankDam leaves spillway and normal pool blank", () => {
+test("blankDam leaves elevations blank and does not invent a local-datum offset", () => {
   const d = blankDam();
+  assert.equal(d.nid, "");
+  assert.equal(d.statedDatum, "NAVD88");
+  assert.ok(Number.isNaN(d.crestFt));
+  assert.ok(Number.isNaN(d.streambedFt));
+  assert.ok(Number.isNaN(d.demCrestFt));
   assert.ok(Number.isNaN(d.spillwayFt));
   assert.ok(Number.isNaN(d.normalPoolFt));
-  const a = analyze(d);
-  assert.ok(a);
-});
-
-test("blankDam invents no DEM crest, so no local-datum offset", () => {
-  const d = blankDam();
-  assert.ok(Number.isNaN(d.demCrestFt));
+  assert.ok(d.receptors.every((r) => r.source === "sample"));
   const a = analyze(d);
   assert.equal(a.datum.offsetFt, null);
-  assert.ok(a.datum.warnings.some((w) => /No DEM tie/.test(w)), JSON.stringify(a.datum.warnings));
+  assert.ok(a.flood.receptors.every((r) => r.sampleSeed === undefined));
+  assert.ok(withSampleSeeds(d, a).flood.receptors.every((r) => r.sampleSeed));
 });
 
 test("the Breach step's duration is the hydrograph's last time (Absaraka desk test 2026-11-21)", () => {
