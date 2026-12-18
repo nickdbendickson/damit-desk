@@ -213,6 +213,10 @@ const desktop = (mode: string) => defineConfig({
   // timestamp, so the committed bundle stays reproducible from the same tree.
   define: { __CREST_VERSION__: JSON.stringify(crestVersion()) },
   resolve: { alias: { "@": r("./src") } },
+  // leaflet-draw is first imported by the Flood map. Leaving it out of the
+  // prebundle makes that first visit fail (Outdated Optimize Dep) and the map
+  // panel's error boundary replaces the map instead of keeping the desk.
+  optimizeDeps: { include: ["leaflet", "leaflet-draw"] },
   plugins: [tailwindcss(), viteReact(), buildInfoPlugin(), desktopSecurityPlugin(mode)],
   build: {
     outDir: r("./desktop/damit_desktop/web"),
