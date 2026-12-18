@@ -173,7 +173,7 @@ export function DashboardMap({ depth, points, classify = [], arrival, hillshade,
   const pick = useRef(onPick);
   pick.current = onPick;
   return (
-    <MapContainer center={ND_CENTER} zoom={12} className="dash-leaflet" scrollWheelZoom={false} preferCanvas>
+    <MapContainer center={ND_CENTER} zoom={6} className="dash-leaflet" scrollWheelZoom={false} preferCanvas>
       <WheelAfterClick />
       <LayersControl position="topright">
         {LAYERS.map((b) => (

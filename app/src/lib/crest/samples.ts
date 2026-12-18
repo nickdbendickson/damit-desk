@@ -1,4 +1,4 @@
-import type { DamGeometry, DamRecord, GeoJSONFeature, ReceptorSeed } from "./types";
+import type { Analysis, DamGeometry, DamRecord, GeoJSONFeature, ReceptorSeed } from "./types";
 
 const point = (lon: number, lat: number): GeoJSONFeature => ({
   type: "Feature",
@@ -224,40 +224,52 @@ export function blankDam(): DamRecord {
     // "New dam" (isNew) instead.
     nid: "",
     county: "",
-    year: new Date().getFullYear(),
+    year: Number.NaN,
     heightFt: 20,
     lengthFt: 800,
-    crestFt: 100,
-    streambedFt: 82,
     // Blank until the owner supplies them; never invent outlet levels.
     spillwayFt: Number.NaN,
     normalPoolFt: Number.NaN,
     storageAcFt: 200,
     drainageMi2: 4,
-    statedDatum: "Local",
-    // No DEM crest until it is read off the terrain or typed: a made-up 1550 tied the local crest with an invented
-    // 1450 ft offset. Blank holds the screen at Review ("No DEM tie") until the crest is tied.
+    // NAVD88 with no elevations: a Local crest of 100 ft and a DEM crest of 1,550 ft
+    // showed a 1,450 ft offset before the user had typed anything. NID stays blank (never a made-up id).
+    statedDatum: "NAVD88",
     demCrestFt: Number.NaN,
+    crestFt: Number.NaN,
+    streambedFt: Number.NaN,
     // Piping by default (PierreD, 2026-11-05): the Runner's and the ND Dam Safety screening default.
     failureMode: "piping",
     method: "froehlich",
     engine: "lisflood",
-    receptors: valley("new"),
+    receptors: valley("new").map((r) => ({ ...r, source: "sample" as const })),
+  };
+}
+
+/** Mark the starter receptors on an analysis. The shared engine stays free of this label. */
+export function withSampleSeeds(dam: DamRecord, result: Analysis): Analysis {
+  const seeds = new Set(dam.receptors.filter((r) => r.source === "sample").map((r) => r.id));
+  return {
+    ...result,
+    flood: {
+      ...result.flood,
+      receptors: result.flood.receptors.map((r) => ({ ...r, sampleSeed: seeds.has(r.id) })),
+    },
   };
 }
 
 /**
- * "+ New" on the dam list (Absaraka desk test 2026-11-21): a record with nothing filled in. blankDam's placeholder
- * height, length, crest, streambed, storage and drainage (20 ft, 800 ft, 100, 82, 200 ac-ft, 4 mi²) made a dam that
- * did not exist yet read Record and Breach complete with a 7,217 cfs peak. They are blank here, so the rail lists
- * them as missing until the NID fill or the user enters them; no placeholder receptors either.
+ * "+ New" on the dam list (Absaraka desk test 2026-11-21): a record with nothing filled in. blankDam still carries
+ * placeholder height, length, storage and drainage (20 ft, 800 ft, 200 ac-ft, 4 mi²) and five labelled starter
+ * receptors. They are blank here, so the rail lists them as missing until the NID fill or the user enters them; no
+ * placeholder receptors either.
  */
 export function emptyDam(): DamRecord {
   return {
     ...blankDam(),
     name: "New dam",
-    // Field test 2026-12-01: "+ New" started on datum Local and this year, so the datum never showed as missing.
-    // Both blank until the user (or the NID / DEM) gives them.
+    // Field test 2026-12-01: "+ New" started on a filled datum, so the datum never showed as missing.
+    // Blank until the user (or the NID / DEM) gives it. blankDam itself is NAVD88 with empty elevations.
     statedDatum: "",
     year: Number.NaN,
     heightFt: Number.NaN,

@@ -261,7 +261,15 @@ export function Dashboard({ dam, result: deskResult }: { dam: DamRecord; result:
 
       <div className="dash-bottom">
         <HydrographPane series={result.breach.series} />
-        <KpiStack dam={dam} result={result} />
+        <KpiStack
+          dam={dam}
+          result={result}
+          inundatedAc={
+            outline.state === "ready" && (record.kind === "routed" || record.kind === "outline")
+              ? (outline.routed?.floodedAc ?? outline.stats.outlineAc)
+              : null
+          }
+        />
         <ImpactsTable receptors={searchReceptors(result.flood.receptors, q)} gated={gated} />
         <ClassifyReceptorsPanel dam={dam} result={deskResult} where="dashboard" />
       </div>
@@ -411,25 +419,26 @@ function HydrographPane({ series }: { series: Analysis["breach"]["series"] }) {
   );
 }
 
-function KpiStack({ dam, result }: { dam: DamRecord; result: Analysis }) {
+function KpiStack({ dam, result, inundatedAc }: { dam: DamRecord; result: Analysis; inundatedAc?: number | null }) {
   // Two counts, each named by its source: the desk's own receptors (the table beside) and, once damit:classify has run
   // for these receptors, the real structures it judged.
   const current = hazardStatus(dam, result).state === "current" ? dam.hazardResult : null;
   const counts = structureCounts(result, current);
   const classifyAlg = useClassifyAlg(dam.hazardResult);
   const n = (v: number) => v.toLocaleString("en-US");
+  const acres = inundatedAc != null && Number.isFinite(inundatedAc) ? inundatedAc : result.flood.acres;
   const cards = [
     {
       l: "Peak discharge",
       v: `${num(result.breach.peakCfs, 0)} cfs`,
       warn: result.screen.level === "High",
     },
-    { l: "Max depth", v: `${num(result.flood.maxDepthFt, 1)} ft`, warn: false },
+    { l: "Max depth in the valley", v: `${num(result.flood.maxDepthFt, 1)} ft`, warn: false },
     { l: "Desk receptors flooded (911 / mapped)", v: `${counts.desk.wet} of ${counts.desk.total}`, warn: false },
     ...(counts.classify
       ? [{ l: `Structures wet (${classifyAlg})`, v: counts.classify.wet == null ? `${n(counts.classify.total)} checked` : `${n(counts.classify.wet)} of ${n(counts.classify.total)}`, warn: false }]
       : []),
-    { l: "Inundated area", v: `${num(result.flood.acres, 0)} ac`, warn: false },
+    { l: "Inundated area", v: `${num(acres, 0)} ac`, warn: false },
   ];
   return (
     <div className="kpi-stack" data-testid="dash-kpis">
