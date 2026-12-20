@@ -168,6 +168,7 @@ import { WorkflowMap } from "./WorkflowMap";
 import { parseRuling } from "@/lib/crest/classify-list";
 import { classifyActionLabel, DESK_ACTIONS, isPaletteShortcut, shortcutLabel } from "@/lib/crest/commands";
 import { JOB_LABEL, checkProblem, jobFinished, jobNoServer, jobStarted, requestJob, setJobStarter, useJobStatus } from "@/lib/crest/job-status";
+import { JOB_POLL_LOST_AFTER, pollFailure } from "@/lib/crest/job-poll";
 import { type JobEstimate, type JobProgress, estimateText, parseJobEstimate, parseJobProgress, progressText, quietText, stepLeftText } from "@/lib/crest/job-progress";
 import {
   firstOpenWorkflowStep,
@@ -2346,10 +2347,12 @@ function hazardFrom(c: Record<string, unknown>, ran: RanCtx): NonNullable<DamRec
 function pollJob(jobId: string, ctx: PollCtx): void {
   const { path } = ctx;
   if (handoffTimer) window.clearInterval(handoffTimer);
+  let failures = 0; // polls that failed in a row (job-poll.ts)
   handoffTimer = window.setInterval(async () => {
     try {
       const found = await (await fetch(`/api/job?id=${jobId}`, { headers: crestApiHeaders() })).json();
       if (handoff.job !== jobId) return;
+      failures = 0;
       const forDam = typeof found.damId === "string" && found.damId ? found.damId : ctx.damId;
       const save = useDesk.getState().updateDam;
       handoff.log = String(found.log || "");
@@ -2404,11 +2407,16 @@ function pollJob(jobId: string, ctx: PollCtx): void {
         ctx.resolve({ ok, cancelled, partial: Boolean(found.partial), found });
       }
     } catch {
+      // One failed poll is not a lost job (#82): the desk server may be busy under the model, or the machine just
+      // woke. Keep polling (the job's results are saved from this loop) and give it up only after a run of failures.
+      const failed = pollFailure(failures);
+      failures = failed.failures;
+      if (!failed.lost) return;
       window.clearInterval(handoffTimer);
       handoffTimer = 0;
       handoff.busy = false;
       handoff.job = "";
-      handoff.log = `${handoff.log}\n\nThe desk lost contact with the running job, so its log stops here. The model may still be running in QGIS — check the terminal window. Start the job again if it has stopped.`;
+      handoff.log = `${handoff.log}\n\nThe desk lost contact with the running job (no answer for ${JOB_POLL_LOST_AFTER} s), so its log stops here. The model may still be running in QGIS — check the terminal window. Start the job again if it has stopped.`;
       handoff.done = {
         label: handoff.label || (JOB_LABEL[path] ?? path),
         ok: false,
