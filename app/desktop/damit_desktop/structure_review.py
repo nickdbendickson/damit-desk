@@ -31,6 +31,7 @@ from pathlib import Path
 
 from damit_desktop import classify_receptors as cr
 from damit_desktop.browser_io import BrowserIOError
+from damit_desktop.qgis_run import allowed_work_roots
 from damit_desktop.real_receptors import to_lonlat
 
 REVIEW_FILE = "Structure_Review_Decisions.csv"
@@ -850,28 +851,43 @@ DEPTH_SUFFIXES = (".tif", ".tiff", ".vrt", ".img", ".asc", ".flt")
 DEPTH_MAX_SIDE = 512
 
 
+def _raster_file(want: str, confined: bool) -> Path | None:
+    """`want` (a path, or "path|layer") as a resolved raster file, else None. confined: only inside an allowed work
+    folder (qgis_run.allowed_work_roots), the rule every other file-serving endpoint keeps for a page-supplied path."""
+    if not isinstance(want, str) or not want.strip() or "\x00" in want:
+        return None
+    p = Path(want.strip().split("|")[0]).expanduser()
+    if p.suffix.lower() not in DEPTH_SUFFIXES or not p.is_file():
+        return None
+    real = p.resolve()
+    if confined and not any(real == r or r in real.parents for r in allowed_work_roots()):
+        return None
+    return real
+
+
 def depth_raster(gpkg: Path, requested: str = "") -> Path | None:
     """The depth raster of a classify result: the flood model's "Depth (Max).tif" in the dam folder (both profiles put
-    it there), else the one classify read (requested: the desk's hazardResult.depthRaster), else (ND) the one in
-    Hazard's Last_Run_Snapshot.json; only raster files. None when none is there."""
+    it there), else the one classify read (requested: the desk's hazardResult.depthRaster, honoured only inside an
+    allowed work folder since it comes from the page), else (ND) the one in Hazard's Last_Run_Snapshot.json (written
+    by the plugin in the work folder); only raster files. None when none is there."""
     folder = gpkg.parents[2] if not is_us(gpkg) else gpkg.parents[1]
     own = folder / "Depth (Max).tif"
     if own.is_file():
         return own.resolve()
-    wanted = [requested] if isinstance(requested, str) else []
+    typed = _raster_file(requested, confined=True)
+    if typed is not None:
+        return typed
     if not is_us(gpkg):
         # Hazard's Last_Run_Snapshot.json keeps {scenario: depth raster} of the run
         try:
             snap = json.loads(outputs_of(gpkg).joinpath(*SNAPSHOT).read_text(encoding="utf-8"))
             rasters = snap.get("rasters") if isinstance(snap, dict) else None
-            wanted += [v for v in (rasters or {}).values() if isinstance(v, str)] if isinstance(rasters, dict) else []
+            for v in (rasters.values() if isinstance(rasters, dict) else ()):
+                found = _raster_file(v, confined=False)
+                if found is not None:
+                    return found
         except (OSError, ValueError):
             pass
-    for want in wanted:
-        if want.strip() and "\x00" not in want:
-            p = Path(want.strip().split("|")[0]).expanduser()
-            if p.suffix.lower() in DEPTH_SUFFIXES and p.is_file():
-                return p.resolve()
     return None
 
 

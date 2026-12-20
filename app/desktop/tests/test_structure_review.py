@@ -323,11 +323,19 @@ class Tests(Base):
     def test_depth_raster_for_the_map(self):
         gpkg = sr.structures_gpkg(str(self.gpkg))
         self.assertIsNone(sr.depth_raster(gpkg))
-        typed = self.root / "run" / "Depth.tif"
+        typed = self.work / "run" / "Depth.tif"
         typed.parent.mkdir()
         typed.write_bytes(b"x")
         self.assertEqual(sr.depth_raster(gpkg, str(typed)), typed.resolve())
         self.assertIsNone(sr.depth_raster(gpkg, str(self.gpkg)), "only raster files")
+        # audit #75: the page's ?depth= is honoured only inside the work folder, like every other served file
+        outside = self.root / "elsewhere" / "Depth.tif"
+        outside.parent.mkdir()
+        outside.write_bytes(b"x")
+        self.assertIsNone(sr.depth_raster(gpkg, str(outside)), "a raster outside the work folder is not served")
+        self.assertIsNone(sr.depth_raster(gpkg, str(outside) + "|layer"))
+        with self.assertRaises(BrowserIOError):
+            sr.depth_window(gpkg, {"depth": [str(outside)], "bbox": ["-97.36,46.95,-97.35,46.96"], "w": ["10"], "h": ["10"]})
         snap = self.dam_dir / "outputs" / "QA" / "Last_Run_Snapshot.json"
         snap.write_text(json.dumps({"rasters": {"sunny": str(typed)}}), encoding="utf-8")
         self.assertEqual(sr.depth_raster(gpkg), typed.resolve(), "Hazard's snapshot names the run's depth")
