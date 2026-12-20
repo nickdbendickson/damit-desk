@@ -121,6 +121,11 @@ export function NdDamPicker({ dam }: { dam: DamRecord }) {
       e.preventDefault();
       choose(shown[active]);
     } else if (e.key === "Escape") {
+      if (open) {
+        // Closing the list is all this Escape does: the New Study dialog around the picker cancels on Escape (#79).
+        e.preventDefault();
+        e.stopPropagation();
+      }
       setOpen(false);
     }
   };
