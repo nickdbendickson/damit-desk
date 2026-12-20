@@ -189,6 +189,19 @@ class RunFilesTests(unittest.TestCase):
         with self.assertRaises(run_files.RunFilesError):
             run_files.run_file(str(self.folder / "dam_line.geojson"))
 
+    def test_a_raster_listed_by_its_lower_case_name_is_sent(self):
+        # audit #77: run_rasters finds the rasters case-insensitively; run_file must accept the same files.
+        folder = self.root / "dams" / "ND00200"
+        (folder / "run").mkdir(parents=True)
+        odd = folder / "run" / "velocity (max).tif"
+        odd.write_bytes(b"v")
+        found = run_files.run_rasters(str(folder))
+        self.assertEqual([f["name"] for f in found["files"]], ["Velocity (Max).tif"])
+        self.assertEqual(found["files"][0]["path"], str(odd))
+        self.assertEqual(run_files.run_file(found["files"][0]["path"]).name, odd.name)
+        with self.assertRaises(run_files.RunFilesError):
+            run_files.run_file(str(folder / "run" / "velocity (max).tiff"))
+
     def test_open_in_qgis_uses_the_suite_launcher_with_a_startup_script(self):
         prefix = Path(self.tmp.name) / "suite"
         prefix.mkdir()
