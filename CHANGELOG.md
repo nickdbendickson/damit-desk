@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Adversarial audit fixes (2026-12-19, issues #75-#82).** New study: Escape in the dam search closes its suggestion
+  list (or stays with the text field) instead of cancelling the wizard and deleting the draft record. Dashboard: the
+  *Acknowledge and continue* gate on a critical volume flag is per dam, so acknowledging one dam no longer opens
+  another dam's impacts table; a previous dam's Runner-run overlay no longer stays on the map of a dam with no loaded
+  run. Jobs: one failed poll of a running job no longer ends it as "lost contact" (and with it the Run chain and the
+  saving of its results); the desk retries for 30 s first. Desk server: `GET /api/review/depth` serves the typed
+  depth raster only from inside the work folders, like every other served file; the streams-and-crossings cache
+  recomputes the channel width from the drainage area known now instead of freezing the first call's; *Import this
+  run* fetches a listed raster whose on-disk name differs in case; GeoPackage geometries with Z / M values are placed
+  at their real coordinates (fixed 16-byte stride before). No result changes.
 - **Supply-chain hygiene in CI.** `damit.lock` pins the damit release the desk is tested against (v0.14.0): the Boann
   on Windows call, `damit_ref` and the sparse checkout in `test.yml` all use that commit, and the `damit-lock` job fails
   when they disagree with the lock or the tag moves. Actions are pinned to commit SHAs, and every workflow has a
