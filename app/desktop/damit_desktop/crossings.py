@@ -219,6 +219,15 @@ def at_point(lat, lon, box=None, drainage_mi2=None, cache_dir: Path | None = Non
         try:
             got = json.loads(cached.read_text(encoding="utf-8"))
             if got.get("ok"):
+                # The cache keeps the mapped streams and roads (the network part, keyed on the box). The channel width
+                # is a formula of the drainage area, which is often unknown on the first call and entered or
+                # corrected later (audit #76): recompute it from the area the page sends now and keep that.
+                if da is not None and got.get("drainageMi2") != da:
+                    got.update({"channelWidthFt": bankfull_width_ft(da), "drainageMi2": da})
+                    try:
+                        cached.write_text(json.dumps(got), encoding="utf-8")
+                    except OSError:
+                        pass
                 got["cached"] = True
                 return got
         except (OSError, ValueError):
