@@ -332,13 +332,30 @@ class Tests(Base):
         outside = self.root / "elsewhere" / "Depth.tif"
         outside.parent.mkdir()
         outside.write_bytes(b"x")
-        self.assertIsNone(sr.depth_raster(gpkg, str(outside)), "a raster outside the work folder is not served")
-        self.assertIsNone(sr.depth_raster(gpkg, str(outside) + "|layer"))
-        with self.assertRaises(BrowserIOError):
+        # ... and the refusal says so, naming the work folders and the remedy, not "no depth raster was typed"
+        # (review of #75: the engineer did type it, for a model the desk did not run)
+        for want in (str(outside), str(outside) + "|layer"):
+            with self.assertRaises(BrowserIOError) as refused:
+                sr.depth_raster(gpkg, want)
+            self.assertIn(str(outside.resolve()), str(refused.exception))
+            self.assertIn(str(self.work.resolve()), str(refused.exception), "the work folders are named")
+            self.assertIn("DAMIT_WORK_ROOTS", str(refused.exception))
+            self.assertNotIn("no depth raster was typed", str(refused.exception))
+        with self.assertRaises(BrowserIOError) as refused:
             sr.depth_window(gpkg, {"depth": [str(outside)], "bbox": ["-97.36,46.95,-97.35,46.96"], "w": ["10"], "h": ["10"]})
+        self.assertIn("DAMIT_WORK_ROOTS", str(refused.exception))
+        # a typed path that is no raster file on this machine is named too; nothing typed keeps the plain message
+        with self.assertRaises(BrowserIOError) as refused:
+            sr.depth_window(gpkg, {"depth": [str(self.work / "gone.tif")], "bbox": ["-97.36,46.95,-97.35,46.96"], "w": ["10"], "h": ["10"]})
+        self.assertIn("gone.tif", str(refused.exception))
+        self.assertIn("not a raster file", str(refused.exception))
+        with self.assertRaises(BrowserIOError) as refused:
+            sr.depth_window(gpkg, {"bbox": ["-97.36,46.95,-97.35,46.96"], "w": ["10"], "h": ["10"]})
+        self.assertIn("no depth raster was typed", str(refused.exception))
         snap = self.dam_dir / "outputs" / "QA" / "Last_Run_Snapshot.json"
         snap.write_text(json.dumps({"rasters": {"sunny": str(typed)}}), encoding="utf-8")
         self.assertEqual(sr.depth_raster(gpkg), typed.resolve(), "Hazard's snapshot names the run's depth")
+        self.assertEqual(sr.depth_raster(gpkg, str(outside)), typed.resolve(), "the plugin's snapshot still serves")
         own = self.dam_dir / "Depth (Max).tif"
         own.write_bytes(b"x")
         self.assertEqual(sr.depth_raster(gpkg, str(typed)), own.resolve())
