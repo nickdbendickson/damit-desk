@@ -6,6 +6,7 @@ import {
   dashboardFlags,
   dashMethod,
   flagSeverity,
+  impactsGated,
   LAYER_DEFS,
   paginate,
   PER_PAGE,
@@ -240,5 +241,15 @@ describe("Style B dashboard", () => {
       1000,
     )!;
     assert.deepEqual(v2, { wet: 2400, release: 800, reservoir: 1000 });
+  });
+});
+
+describe("the dashboard across dams (audit #80)", () => {
+  it("one dam's acknowledgment of a critical flag never opens another dam's impacts table", () => {
+    assert.equal(impactsGated(true, null, "A"), true, "critical, nothing acknowledged");
+    assert.equal(impactsGated(true, "A", "A"), false, "acknowledged for this dam");
+    assert.equal(impactsGated(true, "A", "B"), true, "dam B's own critical flag still gates after dam A's acknowledgment");
+    assert.equal(impactsGated(false, null, "B"), false, "no critical flag, no gate");
+    assert.equal(impactsGated(false, "A", "A"), false);
   });
 });

@@ -286,6 +286,16 @@ export function boundsOf(fc: FloodStrip | null): Bounds | null {
   return Number.isFinite(w) ? { west: w, south: s, east: e, north: n } : null;
 }
 
+/**
+ * Whether the structure-impacts table is blanked behind "Acknowledge and continue": a critical flag, and the
+ * acknowledgment on file (the id of the dam it was given for, or null) is not this dam's. The acknowledgment is the
+ * deliberate stop-and-read control for unreliable results, so one dam's never opens another dam's table (audit #80:
+ * a per-component boolean survived switching dams).
+ */
+export function impactsGated(critical: boolean, ackedDamId: string | null, damId: string): boolean {
+  return critical && ackedDamId !== damId;
+}
+
 export type LayerKey = "depth" | "arrival" | "structures" | "classify" | "hillshade" | "runnerOverlay";
 
 export const LAYER_DEFS: [Exclude<LayerKey, "runnerOverlay">, string][] = [

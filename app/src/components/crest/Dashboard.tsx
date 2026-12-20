@@ -11,6 +11,7 @@ import {
   dashMethod,
   DEFAULT_LAYERS,
   DISCLAIMER,
+  impactsGated,
   LAYER_DEFS,
   type LayerKey,
   METHOD_LABEL,
@@ -100,10 +101,12 @@ export function Dashboard({ dam, result: deskResult }: { dam: DamRecord; result:
     [result, outline, dam.storageAcFt, record, runStrip, triage],
   );
   const [layers, setLayers] = useState<Record<LayerKey, boolean>>(DEFAULT_LAYERS);
-  const [acked, setAcked] = useState(false);
+  // The dam the engineer acknowledged a critical flag for: an acknowledgment is per dam, never per screen (#80).
+  const [ackedFor, setAckedFor] = useState<string | null>(null);
   const [q, setQ] = useState("");
   const critical = flags.find((f) => f.sev === "critical");
-  const gated = !!critical && !acked;
+  const acked = ackedFor === dam.id;
+  const gated = impactsGated(!!critical, ackedFor, dam.id);
 
   // Which receptors the class rests on (class-drivers.ts): the desk screen's, and the classify result's when current.
   const deskDrivers = useMemo(() => screenDrivers(result, dam.receptors), [result, dam.receptors]);
@@ -266,7 +269,7 @@ export function Dashboard({ dam, result: deskResult }: { dam: DamRecord; result:
         <ClassifyReceptorsPanel dam={dam} result={deskResult} where="dashboard" />
       </div>
 
-      <StatusBar source={source} modeled={ref != null} flags={flags} critical={critical} acked={acked} onAck={() => setAcked(true)} />
+      <StatusBar source={source} modeled={ref != null} flags={flags} critical={critical} acked={acked} onAck={() => setAckedFor(dam.id)} />
       <p className="disclaimer">{DISCLAIMER}</p>
     </section>
   );
