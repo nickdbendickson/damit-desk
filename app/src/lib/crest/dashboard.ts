@@ -296,6 +296,16 @@ export function impactsGated(critical: boolean, ackedDamId: string | null, damId
   return critical && ackedDamId !== damId;
 }
 
+/**
+ * The Runner-run overlays the Dashboard map shows: the ones rendered for the run wanted now (`want`: the run key when
+ * the layer is on and the dam has a ready run, else ""). Nothing when the layer is off, the dam has no loaded run
+ * (audit #81: the previous dam's depth PNG stayed mounted under "No Runner run loaded") or a new run's render is
+ * still on its way.
+ */
+export function overlaysToShow<T>(want: string, rendered: { key: string; overlays: T[] }): T[] {
+  return want && rendered.key === want ? rendered.overlays : [];
+}
+
 export type LayerKey = "depth" | "arrival" | "structures" | "classify" | "hillshade" | "runnerOverlay";
 
 export const LAYER_DEFS: [Exclude<LayerKey, "runnerOverlay">, string][] = [

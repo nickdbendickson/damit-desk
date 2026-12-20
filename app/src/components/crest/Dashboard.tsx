@@ -12,6 +12,7 @@ import {
   DEFAULT_LAYERS,
   DISCLAIMER,
   impactsGated,
+  overlaysToShow,
   LAYER_DEFS,
   type LayerKey,
   METHOD_LABEL,
@@ -244,7 +245,7 @@ export function Dashboard({ dam, result: deskResult }: { dam: DamRecord; result:
                 classify={layers.classify ? classifyPoints : []}
                 arrival={layers.arrival ? arrival : []}
                 hillshade={layers.hillshade}
-                overlays={layers.runnerOverlay ? overlay.overlays : []}
+                overlays={overlaysToShow(want, overlay)}
                 fit={fit}
                 onPick={(id, source) => setPicked({ id, source })}
               />
@@ -255,7 +256,7 @@ export function Dashboard({ dam, result: deskResult }: { dam: DamRecord; result:
           layers={layers}
           setLayers={setLayers}
           runner={runner}
-          overlayError={overlay.error}
+          overlayError={want && overlay.key === want ? overlay.error : undefined}
           method={method}
         />
       </div>
