@@ -6,6 +6,7 @@ import {
   dashboardFlags,
   dashMethod,
   flagSeverity,
+  acknowledged,
   impactsGated,
   LAYER_DEFS,
   overlaysToShow,
@@ -247,11 +248,22 @@ describe("Style B dashboard", () => {
 
 describe("the dashboard across dams (audit #80, #81)", () => {
   it("one dam's acknowledgment of a critical flag never opens another dam's impacts table", () => {
-    assert.equal(impactsGated(true, null, "A"), true, "critical, nothing acknowledged");
-    assert.equal(impactsGated(true, "A", "A"), false, "acknowledged for this dam");
-    assert.equal(impactsGated(true, "A", "B"), true, "dam B's own critical flag still gates after dam A's acknowledgment");
-    assert.equal(impactsGated(false, null, "B"), false, "no critical flag, no gate");
-    assert.equal(impactsGated(false, "A", "A"), false);
+    const none: ReadonlySet<string> = new Set();
+    assert.equal(impactsGated(true, none, "A"), true, "critical, nothing acknowledged");
+    const a = acknowledged(none, "A");
+    assert.equal(impactsGated(true, a, "A"), false, "acknowledged for this dam");
+    assert.equal(impactsGated(true, a, "B"), true, "dam B's own critical flag still gates after dam A's acknowledgment");
+    assert.equal(impactsGated(false, none, "B"), false, "no critical flag, no gate");
+    assert.equal(impactsGated(false, a, "A"), false);
+    assert.equal(none.size, 0, "acknowledging makes a new set; the state object is not changed in place");
+  });
+  it("an acknowledgment is remembered per dam, not for the last dam only", () => {
+    // A acknowledged, then B: back on A the table stays open; a third flagged dam is still gated
+    const both = acknowledged(acknowledged(new Set(), "A"), "B");
+    assert.equal(impactsGated(true, both, "A"), false, "dam A was acknowledged earlier in the session");
+    assert.equal(impactsGated(true, both, "B"), false);
+    assert.equal(impactsGated(true, both, "C"), true);
+    assert.deepEqual([...acknowledged(both, "A")].sort(), ["A", "B"], "acknowledging again adds nothing");
   });
   it("the map shows only the overlays rendered for the run wanted now", () => {
     const rendered = { key: "A|lisflood", overlays: [{ url: "a.png" }] };

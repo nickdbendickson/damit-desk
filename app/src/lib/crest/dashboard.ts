@@ -287,13 +287,21 @@ export function boundsOf(fc: FloodStrip | null): Bounds | null {
 }
 
 /**
- * Whether the structure-impacts table is blanked behind "Acknowledge and continue": a critical flag, and the
- * acknowledgment on file (the id of the dam it was given for, or null) is not this dam's. The acknowledgment is the
- * deliberate stop-and-read control for unreliable results, so one dam's never opens another dam's table (audit #80:
- * a per-component boolean survived switching dams).
+ * Whether the structure-impacts table is blanked behind "Acknowledge and continue": a critical flag, and this dam is
+ * not among the dams acknowledged in this session. The acknowledgment is the deliberate stop-and-read control for
+ * unreliable results, so one dam's never opens another dam's table (audit #80: a per-component boolean survived
+ * switching dams), and a dam once acknowledged stays acknowledged when the engineer comes back to it (a single
+ * "last dam" would gate it again on every switch between two flagged dams).
  */
-export function impactsGated(critical: boolean, ackedDamId: string | null, damId: string): boolean {
-  return critical && ackedDamId !== damId;
+export function impactsGated(critical: boolean, acked: ReadonlySet<string>, damId: string): boolean {
+  return critical && !acked.has(damId);
+}
+
+/** The acknowledged dams with `damId` added (a new set: the old one is state). */
+export function acknowledged(acked: ReadonlySet<string>, damId: string): ReadonlySet<string> {
+  const next = new Set(acked);
+  next.add(damId);
+  return next;
 }
 
 /**
