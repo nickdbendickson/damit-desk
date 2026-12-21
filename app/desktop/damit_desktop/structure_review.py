@@ -31,6 +31,7 @@ from pathlib import Path
 
 from damit_desktop import classify_receptors as cr
 from damit_desktop.browser_io import BrowserIOError
+from damit_desktop.qgis_run import allowed_work_roots
 from damit_desktop.real_receptors import to_lonlat
 
 REVIEW_FILE = "Structure_Review_Decisions.csv"
@@ -850,28 +851,52 @@ DEPTH_SUFFIXES = (".tif", ".tiff", ".vrt", ".img", ".asc", ".flt")
 DEPTH_MAX_SIDE = 512
 
 
+def _raster_file(want: str) -> Path | None:
+    """`want` (a path, or "path|layer") as a resolved raster file on this machine, else None."""
+    if not isinstance(want, str) or not want.strip() or "\x00" in want:
+        return None
+    p = Path(want.strip().split("|")[0]).expanduser()
+    if p.suffix.lower() not in DEPTH_SUFFIXES or not p.is_file():
+        return None
+    return p.resolve()
+
+
+def _in_work_roots(real: Path) -> bool:
+    """Whether a resolved path is one of the allowed work folders (qgis_run.allowed_work_roots) or inside one: the
+    rule every other file-serving endpoint keeps for a page-supplied path."""
+    return any(real == r or r in real.parents for r in allowed_work_roots())
+
+
 def depth_raster(gpkg: Path, requested: str = "") -> Path | None:
     """The depth raster of a classify result: the flood model's "Depth (Max).tif" in the dam folder (both profiles put
-    it there), else the one classify read (requested: the desk's hazardResult.depthRaster), else (ND) the one in
-    Hazard's Last_Run_Snapshot.json; only raster files. None when none is there."""
+    it there), else the one classify read (requested: the desk's hazardResult.depthRaster, honoured only inside an
+    allowed work folder since it comes from the page), else (ND) the one in Hazard's Last_Run_Snapshot.json (written
+    by the plugin in the work folder); only raster files. None when none is there. ReviewError, naming the work
+    folders and the remedy, when the only depth raster is the requested one and it lies outside them: the engineer
+    typed that path (a model not run by the desk), so "none was typed" would send them the wrong way."""
     folder = gpkg.parents[2] if not is_us(gpkg) else gpkg.parents[1]
     own = folder / "Depth (Max).tif"
     if own.is_file():
         return own.resolve()
-    wanted = [requested] if isinstance(requested, str) else []
+    typed = _raster_file(requested)
+    if typed is not None and _in_work_roots(typed):
+        return typed
     if not is_us(gpkg):
         # Hazard's Last_Run_Snapshot.json keeps {scenario: depth raster} of the run
         try:
             snap = json.loads(outputs_of(gpkg).joinpath(*SNAPSHOT).read_text(encoding="utf-8"))
             rasters = snap.get("rasters") if isinstance(snap, dict) else None
-            wanted += [v for v in (rasters or {}).values() if isinstance(v, str)] if isinstance(rasters, dict) else []
+            for v in (rasters.values() if isinstance(rasters, dict) else ()):
+                found = _raster_file(v)
+                if found is not None:
+                    return found
         except (OSError, ValueError):
             pass
-    for want in wanted:
-        if want.strip() and "\x00" not in want:
-            p = Path(want.strip().split("|")[0]).expanduser()
-            if p.suffix.lower() in DEPTH_SUFFIXES and p.is_file():
-                return p.resolve()
+    if typed is not None:
+        roots = ", ".join(str(r) for r in allowed_work_roots())
+        raise ReviewError(f"the depth raster {typed} is outside the desk's work folders ({roots}), so the review map "
+                          "does not read it: copy it into the dam folder as Depth (Max).tif, or set DAMIT_WORK_ROOTS "
+                          "to allow its folder")
     return None
 
 
@@ -880,8 +905,13 @@ def depth_window(gpkg: Path, query: dict) -> tuple[bytes, dict]:
     the same gdalwarp the local DEM uses (localdem.read_window). Values are in the raster's own unit."""
     from damit_desktop import localdem
 
-    src = depth_raster(gpkg, (query.get("depth") or [""])[0])
+    requested = (query.get("depth") or [""])[0]
+    src = depth_raster(gpkg, requested)
     if src is None:
+        typed = str(requested).strip().split("|")[0] if isinstance(requested, str) else ""
+        if typed:
+            raise ReviewError(f"no depth raster: the dam folder has no Depth (Max).tif and the typed {typed} is not a "
+                              f"raster file ({', '.join(DEPTH_SUFFIXES)}) on this machine")
         raise ReviewError("no depth raster: the dam folder has no Depth (Max).tif and no depth raster was typed")
     bbox, width, height, _cell = localdem.parse_request(query)
     if width > DEPTH_MAX_SIDE or height > DEPTH_MAX_SIDE:

@@ -69,25 +69,42 @@ def gpkg_path(requested: str) -> Path:
     return path
 
 
+#: ISO WKB type / 1000 -> ordinates a vertex has (0: XY, 1: Z, 2: M, 3: ZM).
+_WKB_DIMS = {0: 2, 1: 3, 2: 3, 3: 4}
+_EWKB_Z, _EWKB_M, _EWKB_SRID = 0x80000000, 0x40000000, 0x20000000
+
+
 def _wkb_parse(wkb: bytes, off: int):
-    """(points, offset after this geometry) of a 2-D WKB geometry: Point, LineString, Polygon (every ring) and their
-    Multi* forms. Other types give no points and stop the walk."""
+    """(points, offset after this geometry) of a WKB geometry: Point, LineString, Polygon (outer ring) and their
+    Multi* forms, in XY, Z, M or ZM (ISO type + 1000/2000/3000, or the EWKB flag bits): only x and y of each vertex
+    are kept, the vertex stride is the geometry's own (#78: a fixed 16-byte stride read Z/M vertices out of phase).
+    Other types give no points and stop the walk."""
     order = "<" if wkb[off] == 1 else ">"
-    gtype = struct.unpack_from(order + "I", wkb, off + 1)[0] % 1000
+    raw = struct.unpack_from(order + "I", wkb, off + 1)[0]
     p = off + 5
+    if raw & (_EWKB_Z | _EWKB_M | _EWKB_SRID):
+        dims = 2 + bool(raw & _EWKB_Z) + bool(raw & _EWKB_M)
+        if raw & _EWKB_SRID:
+            p += 4
+        gtype = raw & 0x0FFFFFFF
+    else:
+        gtype, dims = raw % 1000, _WKB_DIMS.get(raw // 1000)
+    if dims is None:
+        return [], len(wkb)
+    stride = 8 * dims
     if gtype == 1:
-        return [struct.unpack_from(order + "dd", wkb, p)], p + 16
+        return [struct.unpack_from(order + "dd", wkb, p)], p + stride
     if gtype == 2:
         n = struct.unpack_from(order + "I", wkb, p)[0]
-        return [struct.unpack_from(order + "dd", wkb, p + 4 + 16 * i) for i in range(n)], p + 4 + 16 * n
+        return [struct.unpack_from(order + "dd", wkb, p + 4 + stride * i) for i in range(n)], p + 4 + stride * n
     if gtype == 3:
         n_rings = struct.unpack_from(order + "I", wkb, p)[0]
         q, out = p + 4, []
         for ring in range(n_rings):
             n = struct.unpack_from(order + "I", wkb, q)[0]
             if ring == 0:  # the outer ring is enough to place and box a polygon
-                out = [struct.unpack_from(order + "dd", wkb, q + 4 + 16 * i) for i in range(n)]
-            q += 4 + 16 * n
+                out = [struct.unpack_from(order + "dd", wkb, q + 4 + stride * i) for i in range(n)]
+            q += 4 + stride * n
         return out, q
     if gtype in (4, 5, 6, 7):
         n = struct.unpack_from(order + "I", wkb, p)[0]
@@ -100,7 +117,7 @@ def _wkb_parse(wkb: bytes, off: int):
 
 
 def _wkb_coords(wkb: bytes, off: int = 0):
-    """(x, y) points of a 2-D WKB Point / LineString / Polygon (outer ring) / Multi* geometry, else []."""
+    """(x, y) points of a WKB Point / LineString / Polygon (outer ring) / Multi* geometry (XY, Z, M or ZM), else []."""
     return _wkb_parse(wkb, off)[0]
 
 

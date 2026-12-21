@@ -37,6 +37,7 @@ import {
   studyChecks,
   studyRecordPatch,
   WIZARD_STEPS,
+  wizardEscapeCancels,
   wizardNextBlocked,
   type Accuracy,
   type RiverChoice,
@@ -193,7 +194,7 @@ export function NewStudyWizard({ onClose, onDone }: { onClose: () => void; onDon
         aria-labelledby={`${ids}-title`}
         tabIndex={-1}
         className="w-full max-w-3xl rounded-md border border-line bg-card p-4 text-ink shadow-xl outline-none"
-        onKeyDown={(e) => e.key === "Escape" && cancel()}
+        onKeyDown={(e) => wizardEscapeCancels(e) && cancel()}
         data-testid="new-study"
       >
         <div className="flex items-center justify-between gap-2">

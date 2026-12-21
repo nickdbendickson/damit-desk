@@ -134,6 +134,34 @@ class ClassifyReceptorTests(unittest.TestCase):
         self.assertEqual(cr.gpkg_geometry(b"XX123456789"), (None, None))
         self.assertEqual(cr.gpkg_geometry(gp_point(1.5, 2.5)), ([1.5, 2.5], [1.5, 2.5, 1.5, 2.5]))
 
+    def test_geometry_blobs_with_z_or_m_place_like_their_xy_twins(self):
+        # audit #78: Z / M / ZM vertices are 24 or 32 bytes, not 16; the parser must step by the geometry's own stride
+        # (ISO types 1000 / 2000 / 3000 up, and the EWKB flag bits with an SRID) or the points come out as garbage.
+        head = b"GP\x00\x01" + struct.pack("<i", 4326)
+        pts = [(1.0, 2.0), (3.0, 4.0), (5.0, 6.0)]
+
+        def line(gtype, extra):  # a LineString with `extra` ordinates after x and y on every vertex
+            return struct.pack("<BII", 1, gtype, len(pts)) + b"".join(
+                struct.pack("<dd", *p) + struct.pack(f"<{extra}d", *([9.0] * extra)) for p in pts)
+
+        want = cr.gpkg_geometry(head + line(2, 0))
+        self.assertEqual(want[1], [1.0, 2.0, 5.0, 6.0])
+        self.assertEqual(cr.gpkg_geometry(head + line(1002, 1)), want, "LineString Z")
+        self.assertEqual(cr.gpkg_geometry(head + line(2002, 1)), want, "LineString M")
+        self.assertEqual(cr.gpkg_geometry(head + line(3002, 2)), want, "LineString ZM")
+        ewkb = struct.pack("<BIIi", 1, 2 | 0x80000000 | 0x20000000, 4326, len(pts)) + b"".join(
+            struct.pack("<ddd", *p, 9.0) for p in pts)
+        self.assertEqual(cr.gpkg_geometry(head + ewkb), want, "EWKB LineString Z with an SRID")
+        ring = [(0.0, 0.0), (4.0, 0.0), (4.0, 2.0), (0.0, 0.0)]
+        poly = struct.pack("<BIII", 1, 3003, 1, len(ring)) + b"".join(struct.pack("<dddd", *p, 9.0, 9.0) for p in ring)
+        self.assertEqual(cr.gpkg_geometry(head + poly), cr.gpkg_geometry(
+            head + struct.pack("<BIII", 1, 3, 1, len(ring)) + b"".join(struct.pack("<dd", *p) for p in ring)), "Polygon ZM")
+        multi = struct.pack("<BII", 1, 1005, 2) + line(1002, 1) + line(1002, 1)
+        zoom, box = cr.gpkg_geometry(head + multi)
+        self.assertEqual((tuple(zoom) in pts, box), (True, want[1]), "MultiLineString Z walks its parts at the right stride")
+        self.assertEqual(cr.gpkg_geometry(head + struct.pack("<BIddd", 1, 1001, 1.5, 2.5, 9.0)), ([1.5, 2.5], [1.5, 2.5, 1.5, 2.5]))
+        self.assertEqual(cr.gpkg_geometry(head + struct.pack("<BI", 1, 4002) + b"\0" * 64), (None, None), "an unknown dimension flag")
+
 
 class RulingTests(unittest.TestCase):
     RES = {"hits": [{"class": 3, "receptors": ["roads:4"]}, {"class": 3, "receptors": ["rail:21"]},

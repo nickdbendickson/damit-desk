@@ -110,6 +110,29 @@ class AtPoint(unittest.TestCase):
             self.assertEqual(f2.calls, 0)
             self.assertGreater(first_calls, 0)
 
+    def test_cached_reply_takes_the_drainage_area_known_now(self):
+        # audit #76: the cache is keyed on the box; a drainage area entered (or corrected) after the first call must
+        # still reach the channel-width line, which is a formula of the area, not a network result.
+        box = [LON - 0.05, LAT - 0.05, LON + 0.05, LAT + 0.05]
+        with tempfile.TemporaryDirectory() as d:
+            first = x.at_point(LAT, LON, box, None, Path(d), Fake())
+            self.assertTrue(first["ok"])
+            self.assertIsNone(first["channelWidthFt"])
+            self.assertIsNone(first["drainageMi2"])
+            f2 = Fake()
+            later = x.at_point(LAT, LON, box, 16.6, Path(d), f2)
+            self.assertEqual(f2.calls, 0, "the streams and roads come from the cache")
+            self.assertTrue(later.get("cached"))
+            self.assertEqual(later["drainageMi2"], 16.6)
+            self.assertTrue(25 < later["channelWidthFt"] < 45)
+            self.assertEqual(later["crossings"], first["crossings"])
+            corrected = x.at_point(LAT, LON, box, 100.0, Path(d), Fake())
+            self.assertEqual(corrected["drainageMi2"], 100.0)
+            self.assertGreater(corrected["channelWidthFt"], later["channelWidthFt"])
+            # the newest area is kept, so a later call that sends none still has it
+            none_sent = x.at_point(LAT, LON, box, None, Path(d), Fake())
+            self.assertEqual(none_sent["drainageMi2"], 100.0)
+
     def test_never_raises_on_bad_input(self):
         self.assertFalse(x.at_point(None, None)["ok"])
         self.assertFalse(x.at_point("x", "y")["ok"])

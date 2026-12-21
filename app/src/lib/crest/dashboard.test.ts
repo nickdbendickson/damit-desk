@@ -6,7 +6,10 @@ import {
   dashboardFlags,
   dashMethod,
   flagSeverity,
+  acknowledged,
+  impactsGated,
   LAYER_DEFS,
+  overlaysToShow,
   paginate,
   PER_PAGE,
   peakOf,
@@ -240,5 +243,33 @@ describe("Style B dashboard", () => {
       1000,
     )!;
     assert.deepEqual(v2, { wet: 2400, release: 800, reservoir: 1000 });
+  });
+});
+
+describe("the dashboard across dams (audit #80, #81)", () => {
+  it("one dam's acknowledgment of a critical flag never opens another dam's impacts table", () => {
+    const none: ReadonlySet<string> = new Set();
+    assert.equal(impactsGated(true, none, "A"), true, "critical, nothing acknowledged");
+    const a = acknowledged(none, "A");
+    assert.equal(impactsGated(true, a, "A"), false, "acknowledged for this dam");
+    assert.equal(impactsGated(true, a, "B"), true, "dam B's own critical flag still gates after dam A's acknowledgment");
+    assert.equal(impactsGated(false, none, "B"), false, "no critical flag, no gate");
+    assert.equal(impactsGated(false, a, "A"), false);
+    assert.equal(none.size, 0, "acknowledging makes a new set; the state object is not changed in place");
+  });
+  it("an acknowledgment is remembered per dam, not for the last dam only", () => {
+    // A acknowledged, then B: back on A the table stays open; a third flagged dam is still gated
+    const both = acknowledged(acknowledged(new Set(), "A"), "B");
+    assert.equal(impactsGated(true, both, "A"), false, "dam A was acknowledged earlier in the session");
+    assert.equal(impactsGated(true, both, "B"), false);
+    assert.equal(impactsGated(true, both, "C"), true);
+    assert.deepEqual([...acknowledged(both, "A")].sort(), ["A", "B"], "acknowledging again adds nothing");
+  });
+  it("the map shows only the overlays rendered for the run wanted now", () => {
+    const rendered = { key: "A|lisflood", overlays: [{ url: "a.png" }] };
+    assert.deepEqual(overlaysToShow("A|lisflood", rendered), rendered.overlays);
+    assert.deepEqual(overlaysToShow("", rendered), [], "the next dam has no loaded run: nothing of dam A stays drawn");
+    assert.deepEqual(overlaysToShow("B|lisflood", rendered), [], "a new run's render is still on its way");
+    assert.deepEqual(overlaysToShow("A|lisflood", { key: "", overlays: [] }), []);
   });
 });

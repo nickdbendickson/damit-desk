@@ -111,7 +111,8 @@ def run_rasters(dam_folder) -> dict:
 def run_file(path) -> Path:
     """GET /api/run/file?path=: one of the run's rasters (by name), for Import this run."""
     real = allowed(path)
-    if real.name not in RUN_RASTERS or not real.is_file():
+    # By name as _find matched it: case-insensitively, so a raster run_rasters listed is never refused here (#77).
+    if real.name.lower() not in {n.lower() for n in RUN_RASTERS} or not real.is_file():
         raise RunFilesError("only a run's Depth / Velocity / WSE / Arrival rasters are sent")
     if real.stat().st_size > MAX_RUN_FILE:
         raise RunFilesError(f"{real.name} is larger than {MAX_RUN_FILE // 1_000_000} MB")

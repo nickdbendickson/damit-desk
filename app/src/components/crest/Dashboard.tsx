@@ -11,6 +11,9 @@ import {
   dashMethod,
   DEFAULT_LAYERS,
   DISCLAIMER,
+  acknowledged,
+  impactsGated,
+  overlaysToShow,
   LAYER_DEFS,
   type LayerKey,
   METHOD_LABEL,
@@ -100,10 +103,13 @@ export function Dashboard({ dam, result: deskResult }: { dam: DamRecord; result:
     [result, outline, dam.storageAcFt, record, runStrip, triage],
   );
   const [layers, setLayers] = useState<Record<LayerKey, boolean>>(DEFAULT_LAYERS);
-  const [acked, setAcked] = useState(false);
+  // The dams the engineer acknowledged a critical flag for: an acknowledgment is per dam, never per screen (#80),
+  // and stays with each dam acknowledged in this session (not the last one only).
+  const [ackedDams, setAckedDams] = useState<ReadonlySet<string>>(() => new Set());
   const [q, setQ] = useState("");
   const critical = flags.find((f) => f.sev === "critical");
-  const gated = !!critical && !acked;
+  const acked = ackedDams.has(dam.id);
+  const gated = impactsGated(!!critical, ackedDams, dam.id);
 
   // Which receptors the class rests on (class-drivers.ts): the desk screen's, and the classify result's when current.
   const deskDrivers = useMemo(() => screenDrivers(result, dam.receptors), [result, dam.receptors]);
@@ -241,7 +247,7 @@ export function Dashboard({ dam, result: deskResult }: { dam: DamRecord; result:
                 classify={layers.classify ? classifyPoints : []}
                 arrival={layers.arrival ? arrival : []}
                 hillshade={layers.hillshade}
-                overlays={layers.runnerOverlay ? overlay.overlays : []}
+                overlays={overlaysToShow(want, overlay)}
                 fit={fit}
                 onPick={(id, source) => setPicked({ id, source })}
               />
@@ -252,7 +258,7 @@ export function Dashboard({ dam, result: deskResult }: { dam: DamRecord; result:
           layers={layers}
           setLayers={setLayers}
           runner={runner}
-          overlayError={overlay.error}
+          overlayError={want && overlay.key === want ? overlay.error : undefined}
           method={method}
         />
       </div>
@@ -266,7 +272,7 @@ export function Dashboard({ dam, result: deskResult }: { dam: DamRecord; result:
         <ClassifyReceptorsPanel dam={dam} result={deskResult} where="dashboard" />
       </div>
 
-      <StatusBar source={source} modeled={ref != null} flags={flags} critical={critical} acked={acked} onAck={() => setAcked(true)} />
+      <StatusBar source={source} modeled={ref != null} flags={flags} critical={critical} acked={acked} onAck={() => setAckedDams((was) => acknowledged(was, dam.id))} />
       <p className="disclaimer">{DISCLAIMER}</p>
     </section>
   );

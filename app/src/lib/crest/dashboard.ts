@@ -286,6 +286,34 @@ export function boundsOf(fc: FloodStrip | null): Bounds | null {
   return Number.isFinite(w) ? { west: w, south: s, east: e, north: n } : null;
 }
 
+/**
+ * Whether the structure-impacts table is blanked behind "Acknowledge and continue": a critical flag, and this dam is
+ * not among the dams acknowledged in this session. The acknowledgment is the deliberate stop-and-read control for
+ * unreliable results, so one dam's never opens another dam's table (audit #80: a per-component boolean survived
+ * switching dams), and a dam once acknowledged stays acknowledged when the engineer comes back to it (a single
+ * "last dam" would gate it again on every switch between two flagged dams).
+ */
+export function impactsGated(critical: boolean, acked: ReadonlySet<string>, damId: string): boolean {
+  return critical && !acked.has(damId);
+}
+
+/** The acknowledged dams with `damId` added (a new set: the old one is state). */
+export function acknowledged(acked: ReadonlySet<string>, damId: string): ReadonlySet<string> {
+  const next = new Set(acked);
+  next.add(damId);
+  return next;
+}
+
+/**
+ * The Runner-run overlays the Dashboard map shows: the ones rendered for the run wanted now (`want`: the run key when
+ * the layer is on and the dam has a ready run, else ""). Nothing when the layer is off, the dam has no loaded run
+ * (audit #81: the previous dam's depth PNG stayed mounted under "No Runner run loaded") or a new run's render is
+ * still on its way.
+ */
+export function overlaysToShow<T>(want: string, rendered: { key: string; overlays: T[] }): T[] {
+  return want && rendered.key === want ? rendered.overlays : [];
+}
+
 export type LayerKey = "depth" | "arrival" | "structures" | "classify" | "hillshade" | "runnerOverlay";
 
 export const LAYER_DEFS: [Exclude<LayerKey, "runnerOverlay">, string][] = [

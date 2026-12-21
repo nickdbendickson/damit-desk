@@ -550,6 +550,26 @@ export const WIZARD_STEPS: readonly { key: WizardStep; label: string }[] = [
   { key: "checks", label: "Checks" },
 ];
 
+/** Fields a key typed into belongs to (an input that takes text, a textarea, a select), not to the dialog around them. */
+const TEXT_INPUT_NOT = new Set(["radio", "checkbox", "button", "submit", "reset", "range", "color", "file", "image"]);
+
+function typedInField(target: unknown): boolean {
+  const el = target as { tagName?: unknown; type?: unknown } | null;
+  const tag = typeof el?.tagName === "string" ? el.tagName.toUpperCase() : "";
+  if (tag === "TEXTAREA" || tag === "SELECT") return true;
+  return tag === "INPUT" && !TEXT_INPUT_NOT.has(typeof el?.type === "string" ? el.type.toLowerCase() : "text");
+}
+
+/**
+ * Whether an Escape keydown that reached the New Study dialog cancels the wizard (and so removes the draft record).
+ * Not when a control inside already took it (the dam pickers close their suggestion list on Escape; defaultPrevented
+ * is the guard when the event still bubbles), and not when it was typed in a text field, where Escape belongs to the
+ * field (audit #79: closing the dam search's list cancelled the wizard and deleted the draft).
+ */
+export function wizardEscapeCancels(e: { key: string; defaultPrevented?: boolean; target?: unknown }): boolean {
+  return e.key === "Escape" && !e.defaultPrevented && !typedInField(e.target);
+}
+
 /** Why Next is not offered on a wizard step yet, or null. */
 export function wizardNextBlocked(step: WizardStep, o: { type: StudyType | null; dam: Pick<DamRecord, "lat" | "lon"> | null }): string | null {
   if (step === "type") {

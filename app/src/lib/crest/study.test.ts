@@ -26,6 +26,7 @@ import {
   studyChecks,
   studyRecordPatch,
   studyRow,
+  wizardEscapeCancels,
   wizardNextBlocked,
   type StudyChoice,
 } from "./study.ts";
@@ -275,5 +276,19 @@ describe("click the dam", () => {
     assert.equal(wizardNextBlocked("type", { type: "river", dam: null }), null);
     assert.match(wizardNextBlocked("dam", { type: "sunny", dam: { lat: undefined, lon: undefined } })!, /click it on the map/);
     assert.equal(wizardNextBlocked("dam", { type: "sunny", dam: { lat: 46.9, lon: -97.4 } }), null);
+  });
+  it("Escape cancels the wizard only from the dialog itself, never from a search box or a picker's list (#79)", () => {
+    assert.equal(wizardEscapeCancels({ key: "Escape", defaultPrevented: false, target: { tagName: "DIV" } }), true);
+    assert.equal(wizardEscapeCancels({ key: "Escape", target: { tagName: "BUTTON" } }), true);
+    assert.equal(wizardEscapeCancels({ key: "Escape", target: { tagName: "INPUT", type: "radio" } }), true);
+    assert.equal(wizardEscapeCancels({ key: "Enter", target: { tagName: "DIV" } }), false);
+    // the dam search's input: Escape closes its list (the picker stops the event), or belongs to the field
+    assert.equal(wizardEscapeCancels({ key: "Escape", defaultPrevented: true, target: { tagName: "INPUT", type: "text" } }), false);
+    assert.equal(wizardEscapeCancels({ key: "Escape", target: { tagName: "INPUT", type: "text" } }), false);
+    assert.equal(wizardEscapeCancels({ key: "Escape", target: { tagName: "input", type: "search" } }), false);
+    assert.equal(wizardEscapeCancels({ key: "Escape", target: { tagName: "INPUT" } }), false, "an input with no type is a text input");
+    assert.equal(wizardEscapeCancels({ key: "Escape", target: { tagName: "TEXTAREA" } }), false);
+    assert.equal(wizardEscapeCancels({ key: "Escape", target: { tagName: "SELECT" } }), false);
+    assert.equal(wizardEscapeCancels({ key: "Escape", target: null }), true);
   });
 });
