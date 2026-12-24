@@ -8,8 +8,9 @@ DamIT Desk, one desktop window for screening, a breach run and classification. T
 
 ## Build and test
 
+- On the Windows PC, `python` and `python3` are Microsoft Store stubs that run nothing. Use `& "$HOME\miniforge3\python.exe"` in PowerShell wherever a command here says `python` or `python3`.
 - Lock check: `python3 -m unittest tools/test_check_damit_lock.py`.
-- Desktop (Python): `python app/desktop/tests/run_tests.py`.
+- Desktop (Python): `python app/desktop/tests/run_tests.py`. On Windows, `test_symlink_escape` errors (WinError 1314) unless the account may create symlinks; that is not your change.
 - Web front end, from `app/`: `npm ci`, then `npx tsc --noEmit`, `npx eslint .` and `npm test`. `npm run build:desktop` rebuilds `desktop/damit_desktop/web`; commit the rebuilt output with the source change, since CI checks they match.
 
 ## Branches and pull requests
