@@ -279,7 +279,7 @@ export function recordFromDamJson(j: Obj, notes: string[]): DamRecord | null {
   // Only with an elevation it belongs to: the Report step writes crest_datum also when the crest is blank.
   if (crest || bed) {
     const datum = first(j, "crest_datum", "top_of_dam_datum", "streambed_datum");
-    // The Report step used to write NAVD88 also for a crest it could not tie; its datum_rule says so.
+    // The Report step writes NAVD88 also for a crest it could not tie; its datum_rule says so.
     const untied = /flagged for review|left unconverted/i.test(text(j.datum_rule, 4000) ?? "");
     d.statedDatum = untied ? "" : datumFromText(datum);
     if (!d.statedDatum) {
@@ -291,6 +291,9 @@ export function recordFromDamJson(j: Obj, notes: string[]): DamRecord | null {
       notes.push(`${name}: ${why}, so the datum was left blank. Choose it on the Record step.`);
     }
   }
+  // The Runner's own guess (damjson.py dem_estimate), which it would make again; the desk hands it on as a given crest.
+  if (crest && /^dem estimate$/i.test(text(first(j, "crest_datum", "top_of_dam_datum"))?.trim() ?? ""))
+    notes.push(`${name}: the crest is an estimate the Runner took from the DEM, not a surveyed one. Check it on the Record step.`);
   if (d.statedDatum === "NAVD88" && crest) d.demCrestFt = d.crestFt;
   const odd = (k: string) => notes.push(`${name}: "${k}" was not a usable value and was left at the default. Check it.`);
   if (METHOD.includes(j.method as BreachMethod)) d.method = j.method as BreachMethod;

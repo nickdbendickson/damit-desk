@@ -85,7 +85,7 @@
     "src/lib/crest/data/packed.ts": "8ba24a0e41cdf09570ea8ed4f55337ecc0a3ec5cdca6a26c6315bbf30584d4c3",
     "src/lib/crest/datum-suggest.ts": "d56ca35ffd83bfc05bbafc9b6b44713d25dc498673f38985e30b453c837ab694",
     "src/lib/crest/dem-source.ts": "21b5aaecd1a838d250091cfb86362aec6b531048e24f07271514b419520734ee",
-    "src/lib/crest/desk-file.ts": "3563773c8fdb48ac8912f493c8ff4fbdac26924a4b1b16a0712117218b2830bb",
+    "src/lib/crest/desk-file.ts": "2845d9ad647e3e8fba876eeabaa207d1e466f47049981017c356b7fab1fff76f",
     "src/lib/crest/desk-save.ts": "129e890873e01d2f0eb695eabf8f0120321c99fde6eea47e9f5d97613aed9423",
     "src/lib/crest/desktop-server.ts": "419d4258cb03145962d17286cf282f35344d7881306a3c42efdf74f401c53f9d",
     "src/lib/crest/engine-config.ts": "82b721bf61ea8e5771ad738a68fb1071ad618cffa8dc96f825a09addfb745871",

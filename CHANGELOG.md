@@ -8,8 +8,8 @@
   missing; a 22 ft dam with its storage, length and drainage blank went from a 1,779 to an 8,042 cfs peak. Blank inputs
   now come back blank, and the ones a run needs (height, storage, length, crest, breach bottom, datum) stay on the
   missing list. A dam.json that does not state a datum, or says its elevations were never tied, opened as NAVD88 and now
-  opens with the datum blank and a note. A value the desk cannot use gets a note, and so does a breach bottom worked out
-  as the crest minus the height. A dam whose location was cleared, or that has StreamStats peaks, is no longer added a
+  opens with the datum blank and a note. A value the desk cannot use gets a note, and so do a breach bottom worked out
+  as the crest minus the height and a crest the Runner estimated from the DEM. A dam whose location was cleared, or that has StreamStats peaks, is no longer added a
   second time, and the StreamStats citation is kept. A dam opened with an earlier build keeps the numbers it was given
   then: check height, storage, length, drainage, year, crest, breach bottom and datum on such records.
 - **Adversarial audit fixes (2026-12-19, issues #75-#82).** New study: Escape in the dam search closes its suggestion

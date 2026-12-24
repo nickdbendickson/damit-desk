@@ -259,11 +259,13 @@ describe("dam.json", () => {
     // The Report step wrote crest_datum with a blank crest too; the folder file can hold the breach bottom alone.
     assert.equal(open({ crest_ft: null, crest_datum: "NAVD88" }).d.statedDatum, "");
     assert.equal(open({ streambed_ft: 1048, streambed_datum: "NGVD29" }).d.statedDatum, "NGVD29");
-    // The words the plugins write for a crest taken from the DEM or LiDAR mean NAVD88, as they read them.
+    // Datum words are read as the plugins' vdatum.classify reads them: a crest from the DEM or LiDAR is NAVD88.
     for (const [w, want] of [["DEM", "NAVD88"], ["DEM estimate", "NAVD88"], ["LiDAR", "NAVD88"], ["NAVD 88 ft", "NAVD88"], ["NGVD 1929", "NGVD29"], ["MSL", "NGVD29"], ["assumed", "Local"]]) {
       const r = open({ top_of_dam_ft: 1499.3, top_of_dam_datum: w });
       assert.equal(r.d.statedDatum, want, w);
       assert.doesNotMatch(r.notes, /datum was left blank/, w);
+      // The Runner's own guess is named as one; a crest read off the DEM by a person is not.
+      assert.equal(/estimate the Runner took from the DEM/.test(r.notes), w === "DEM estimate", w);
     }
     assert.equal(open({ top_of_dam_ft: 1499.3, top_of_dam_datum: "DEM estimate" }).d.demCrestFt, 1499.3);
     for (const w of ["NGVD29 / NAVD88", "xyz"]) {
@@ -271,7 +273,7 @@ describe("dam.json", () => {
       assert.equal(r.d.statedDatum, "", w);
       assert.ok(r.notes.includes(`cannot tell the datum from "${w}"`), r.notes);
     }
-    // An old Report file called an untied local crest NAVD88; its rule says it was not tied.
+    // The Report step calls an untied local crest NAVD88 too; its rule says it was not tied.
     const untied = open({ crest_ft: 100, streambed_ft: 80, crest_datum: "NAVD88", datum_rule: "0–300 ft crest, but no DEM crest was entered to tie it. Flagged for review." });
     assert.equal(untied.d.statedDatum, "");
     assert.ok(Number.isNaN(untied.d.demCrestFt));
