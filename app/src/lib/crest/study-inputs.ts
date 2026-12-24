@@ -124,8 +124,13 @@ export function parseStreamStats(v: unknown): StudyStreamStats | undefined {
     regions,
     peaks,
     outOfRange: (Array.isArray(v.outOfRange) ? v.outOfRange : []).filter((x): x is string => typeof x === "string").slice(0, 20),
-    ...(cit && str(cit.title, 400) ? { citation: `${str(cit.author, 200) ?? ""} ${str(cit.title, 400)}`.trim() } : {}),
-    ...(cit && str(cit.url, 400) ? { citationUrl: str(cit.url, 400) } : {}),
+    // The server sends a list; a saved record (desk file) has the one line made from it, which is kept as it is.
+    ...(cit && str(cit.title, 400)
+      ? { citation: `${str(cit.author, 200) ?? ""} ${str(cit.title, 400)}`.trim() }
+      : !cit && str(v.citation, 601)
+        ? { citation: str(v.citation, 601) }
+        : {}),
+    ...(cit && str(cit.url, 400) ? { citationUrl: str(cit.url, 400) } : !cit && str(v.citationUrl, 400) ? { citationUrl: str(v.citationUrl, 400) } : {}),
     ...(str(v.fetchedUtc, 40) ? { fetchedUtc: str(v.fetchedUtc, 40) } : {}),
     ...(lat !== undefined ? { lat } : {}),
     ...(lon !== undefined ? { lon } : {}),

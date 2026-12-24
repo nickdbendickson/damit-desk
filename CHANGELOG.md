@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Opening a desk file no longer fills in blank inputs.** A dam saved with its storage, length, height, drainage area,
+  crest, breach bottom or year blank came back from *Save desk to file* / *Open desk file* (and from a dam.json) with
+  placeholder numbers (200 ac-ft, 800 ft, 20 ft, 4 mi², 100 / 82 ft, this year), with no note and nothing listed as
+  missing; a 22 ft dam with its storage, length and drainage blank went from a 1,779 to an 8,042 cfs peak. Blank inputs
+  now come back blank, and the ones a run needs (height, storage, length, crest, breach bottom, datum) stay on the
+  missing list. A dam.json that does not state a datum, or says its elevations were never tied, opened as NAVD88 and now
+  opens with the datum blank and a note. A value the desk cannot use gets a note, and so do a breach bottom worked out
+  as the crest minus the height and a crest the Runner estimated from the DEM. A dam whose location was cleared, or that has StreamStats peaks, is no longer added a
+  second time, and the StreamStats citation is kept. A dam opened with an earlier build keeps the numbers it was given
+  then: check height, storage, length, drainage, year, crest, breach bottom and datum on such records.
 - **Adversarial audit fixes (2026-12-19, issues #75-#82).** New study: Escape in the dam search closes its suggestion
   list (or stays with the text field) instead of cancelling the wizard and deleting the draft record. Dashboard: the
   *Acknowledge and continue* gate on a critical volume flag is per dam, so acknowledging one dam no longer opens
