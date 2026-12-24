@@ -11,10 +11,10 @@
  *                  from those, with a note saying what the file did not hold.
  *   mergeIntoDesk  adds the opened dams to the desk without overwriting anything, or replaces the desk with them.
  *
- * A file is data from outside: every record is rebuilt field by field onto a blank record, wrong types are dropped
- * with a note, and nothing in it is run or rendered as markup.
+ * A file is data from outside: every record is rebuilt field by field onto an empty record (emptyDam, never blankDam
+ * with its placeholder numbers), wrong types are dropped with a note, and nothing in it is run or rendered as markup.
  */
-import { blankDam } from "./samples.ts";
+import { blankDam, emptyDam } from "./samples.ts";
 import { parseStudy } from "./study.ts";
 import { parseCrossings, parseLandcover, parseRainfall, parseStreamStats } from "./study-inputs.ts";
 import type { BreachMethod, DamRecord, DatumName, EngineName, FailureMode } from "./types.ts";
@@ -91,7 +91,8 @@ const shortText = (v: unknown) => text(v);
 /**
  * How each field of a record is read from a file. Typed on every key of DamRecord, so a field added to the record
  * does not compile until it is given a reader here (and so cannot be silently left out of a backup). A reader returns
- * undefined for a value it does not accept; the blank record's value then stands.
+ * undefined for a value it does not accept; the empty record's value then stands: blank for a number (a blank is saved
+ * as null, so it comes back blank), the desk's default for the failure mode, breach method and engine.
  */
 const READ: { [K in keyof Required<DamRecord>]: (v: unknown) => unknown } = {
   id: () => undefined, // set by recordFromFile after its own check
@@ -103,9 +104,8 @@ const READ: { [K in keyof Required<DamRecord>]: (v: unknown) => unknown } = {
   lengthFt: num,
   crestFt: num,
   streambedFt: num,
-  // Outlet levels: blank (NaN) is a real state, written to JSON as null.
-  spillwayFt: (v) => num(v) ?? Number.NaN,
-  normalPoolFt: (v) => num(v) ?? Number.NaN,
+  spillwayFt: num,
+  normalPoolFt: num,
   storageAcFt: num,
   drainageMi2: num,
   statedDatum: oneOf<DatumName | "">(["NAVD88", "NGVD29", "Local", ""]),
@@ -168,27 +168,8 @@ const READ: { [K in keyof Required<DamRecord>]: (v: unknown) => unknown } = {
   screeningResult: (v) => (isObj(v) && (v.state === "done" || v.state === "partial" || v.state === "failed") && typeof v.at === "string" ? v : undefined),
 };
 
-/** Fields every record has: a present but unusable value in the file is worth a note. */
-const REQUIRED: (keyof DamRecord)[] = [
-  "name",
-  "nid",
-  "county",
-  "year",
-  "heightFt",
-  "lengthFt",
-  "crestFt",
-  "streambedFt",
-  "storageAcFt",
-  "drainageMi2",
-  "demCrestFt",
-  "statedDatum",
-  "failureMode",
-  "method",
-  "engine",
-];
-
 /**
- * A record from a file, rebuilt onto a blank one. Returns null when it is not a record at all (no id or name).
+ * A record from a file, rebuilt onto an empty one. Returns null when it is not a record at all (no id or name).
  * `notes` gets a line for each field that was dropped.
  */
 export function recordFromFile(raw: unknown, notes: string[] = []): DamRecord | null {
@@ -196,15 +177,19 @@ export function recordFromFile(raw: unknown, notes: string[] = []): DamRecord | 
   const id = text(raw.id, 80);
   const name = text(raw.name);
   if (!id || !/^[A-Za-z0-9._:-]+$/.test(id) || name === undefined) return null;
-  const d = { ...blankDam(), id, receptors: [] } as DamRecord;
+  const d = { ...emptyDam(), id } as DamRecord;
   const out = d as unknown as Obj;
   for (const k of Object.keys(READ) as (keyof DamRecord)[]) {
     if (!Object.hasOwn(raw, k)) continue;
     const v = READ[k](raw[k]);
     if (v !== undefined) out[k] = v;
-    else if (REQUIRED.includes(k) && raw[k] !== null)
-      notes.push(`${name || id}: "${k}" was not a usable value and was left at the default.`);
+    else if (k !== "id" && k !== "receptors" && raw[k] != null) {
+      const blank = out[k] === undefined || out[k] === "" || Number.isNaN(out[k]);
+      notes.push(`${name || id}: "${k}" was not a usable value and was left ${blank ? "blank" : "at the default"}.`);
+    }
   }
+  if (raw.receptors != null && !Array.isArray(raw.receptors))
+    notes.push(`${name || id}: "receptors" was not a usable value and was left empty.`);
   if (Array.isArray(raw.receptors)) {
     const kept = raw.receptors.filter(
       (r) => isObj(r) && typeof r.id === "string" && typeof r.kind === "string",
@@ -218,6 +203,18 @@ export function recordFromFile(raw: unknown, notes: string[] = []): DamRecord | 
   return d;
 }
 
+/**
+ * The datum a dam.json names, read as the plugins read it (compat/vdatum.py classify): a crest taken from the DEM or
+ * LiDAR is NAVD88. "" when it names none, one the desk does not know, or two at once.
+ */
+export function datumFromText(v: unknown): DamRecord["statedDatum"] {
+  const t = typeof v === "string" ? v.trim().toLowerCase() : "";
+  const navd = /navd|1988|^dem($|[ (])|^lidar/.test(t);
+  const ngvd = /ngvd|1929|msl|mean sea level/.test(t);
+  if (navd || ngvd) return navd && ngvd ? "" : navd ? "NAVD88" : "NGVD29";
+  return /local|assumed|arbitrary/.test(t) ? "Local" : "";
+}
+
 const first = (o: Obj, ...keys: string[]): unknown => {
   for (const k of keys) if (o[k] !== undefined && o[k] !== null) return o[k];
   return undefined;
@@ -226,13 +223,14 @@ const first = (o: Obj, ...keys: string[]): unknown => {
 /**
  * A new record from a dam.json that holds the engineering inputs only: the Report step's dam.json before this
  * change, or the desktop's dam-folder dam.json (damit/dam_record: top_of_dam_ft, dam_length_ft, ... under "fields"). Crest and streambed in these
- * files are already tied to NAVD88 unless the file says otherwise.
+ * files are tied to NAVD88 when the file says so. A file that names no datum (the dam folder's, when nobody stated
+ * one) opens with the datum blank, so it is still asked for.
  */
 export function recordFromDamJson(j: Obj, notes: string[]): DamRecord | null {
   const name = text(first(j, "name", "dam_name"));
   const height = num(first(j, "height_ft"));
   if (name === undefined || height === undefined) return null;
-  const d = { ...blankDam(), receptors: [] } as DamRecord;
+  const d: DamRecord = emptyDam();
   const damId = text(first(j, "dam_id", "nid_id", "id"), 80);
   d.name = name;
   d.nid = damId ?? "NEW";
@@ -250,8 +248,12 @@ export function recordFromDamJson(j: Obj, notes: string[]): DamRecord | null {
       | "spillwayFt",
     ...keys: string[]
   ) => {
-    const v = num(first(j, ...keys));
+    const raw = first(j, ...keys);
+    const v = num(raw);
     if (v !== undefined) d[k] = v;
+    // The breach bottom has its own note below: it may be worked out from the crest instead of left blank.
+    else if (raw !== undefined && k !== "streambedFt")
+      notes.push(`${name}: "${keys.find((x) => j[x] === raw)}" was not a usable value and was left blank.`);
     return v !== undefined;
   };
   set("storageAcFt", "storage_acft");
@@ -263,19 +265,46 @@ export function recordFromDamJson(j: Obj, notes: string[]): DamRecord | null {
   set("spillwayFt", "spillway_ft");
   const crest = set("crestFt", "crest_ft", "top_of_dam_ft");
   const bed = set("streambedFt", "streambed_ft");
-  if (crest && !bed) d.streambedFt = d.crestFt - d.heightFt;
-  if (!crest)
+  if (!bed) {
+    const why = first(j, "streambed_ft") === undefined ? "the file has no breach bottom" : '"streambed_ft" was not a usable value';
+    if (crest) {
+      d.streambedFt = d.crestFt - d.heightFt;
+      notes.push(`${name}: ${why}, so it was set to the crest minus the height (${d.streambedFt.toFixed(1)} ft).`);
+    } else if (first(j, "streambed_ft") !== undefined) notes.push(`${name}: ${why} and was left blank.`);
+  }
+  if (first(j, "crest_ft", "top_of_dam_ft") === undefined)
     notes.push(
-      `${name}: the file has no crest elevation, so the blank record's was kept. Enter it on the Record step.`,
+      `${name}: the file has no crest elevation, so it was left blank. Enter it on the Record step.`,
     );
-  const datum = String(first(j, "crest_datum", "top_of_dam_datum") ?? "NAVD88");
-  d.statedDatum = /NGVD/i.test(datum) ? "NGVD29" : /local/i.test(datum) ? "Local" : "NAVD88";
+  // Only with an elevation it belongs to: the Report step writes crest_datum also when the crest is blank.
+  if (crest || bed) {
+    const datum = first(j, "crest_datum", "top_of_dam_datum", "streambed_datum");
+    // The Report step writes NAVD88 also for a crest it could not tie; its datum_rule (engine.ts) says so in its first
+    // words. Only those count: the rule of a real NAVD88 crest ends with the user's own datum note.
+    const untied = /^(0–300 ft crest|NGVD29 stated), but /.test(text(j.datum_rule, 4000) ?? "");
+    d.statedDatum = untied ? "" : datumFromText(datum);
+    if (!d.statedDatum) {
+      const why = untied
+        ? "the file says its elevations were not tied to NAVD88"
+        : datum === undefined || datum === ""
+          ? "the file does not say which datum its elevations are on"
+          : `the desk cannot tell the datum from "${String(datum).slice(0, 60)}"`;
+      notes.push(`${name}: ${why}, so the datum was left blank. Choose it on the Record step.`);
+    }
+  }
+  // The Runner's own guess (damjson.py dem_estimate), which it would make again; the desk hands it on as a given crest.
+  if (crest && /^dem estimate$/i.test(text(first(j, "crest_datum", "top_of_dam_datum"))?.trim() ?? ""))
+    notes.push(`${name}: the crest is an estimate the Runner took from the DEM, not a surveyed one. Check it on the Record step.`);
   if (d.statedDatum === "NAVD88" && crest) d.demCrestFt = d.crestFt;
+  const odd = (k: string) => notes.push(`${name}: "${k}" was not a usable value and was left at the default. Check it.`);
   if (METHOD.includes(j.method as BreachMethod)) d.method = j.method as BreachMethod;
+  else if (j.method != null) odd("method");
   if (FAILURE.includes(j.failure_mode as FailureMode))
     d.failureMode = j.failure_mode as FailureMode;
+  else if (j.failure_mode != null) odd("failure_mode");
   const county = text(j.county);
   if (county) d.county = county;
+  else if (j.county != null && j.county !== "") odd("county");
   const note = text(j.datum_note, 4000);
   if (note) d.datumNote = note;
   const nid = text(j.nid_id, 80);
@@ -371,12 +400,14 @@ export function openDeskFile(textIn: string): OpenedFile {
   };
 }
 
-/** JSON with object keys sorted, so two records compare equal whatever order their fields were set in. */
+/** JSON with object keys sorted and blank ones left out, so two records compare equal whatever order their fields
+ * were set in, and a box that was cleared (NaN) is the same as one never filled. */
 function canonical(v: unknown): string {
   return JSON.stringify(v, (_k, val) =>
     isObj(val)
       ? Object.fromEntries(
           Object.keys(val)
+            .filter((k) => val[k] != null && !Number.isNaN(val[k]))
             .sort()
             .map((k) => [k, val[k]]),
         )

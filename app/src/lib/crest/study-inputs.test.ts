@@ -124,6 +124,9 @@ describe("StreamStats peak flows", () => {
     assert.deepEqual(got.peaks[2], { aepPercent: 0.2, ari: 500, cfs: 1300 });
     assert.equal(got.drainageMi2, 16.6);
     assert.match(got.citation!, /^Williams-Sether, T., 2015/);
+    // Read again from a saved record (desk file): nothing is lost, the citation included.
+    assert.ok(got.citation);
+    assert.deepEqual(parseStreamStats(JSON.parse(JSON.stringify(got))), got);
     assert.equal(parseStreamStats({ ok: false, error: "x" }), undefined);
     assert.equal(parseStreamStats({ ...SS, peaks: [{ aepPercent: 1, ari: 100, cfs: -5 }] }), undefined);
   });

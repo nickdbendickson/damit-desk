@@ -13,9 +13,10 @@ import {
   openDeskFile,
   recordFromFile,
 } from "./desk-file.ts";
+import { nextBlockers } from "./checklist.ts";
 import { analyze } from "./engine.ts";
 import { exportDamJson } from "./export.ts";
-import { blankDam, SAMPLE_DAMS } from "./samples.ts";
+import { blankDam, emptyDam, SAMPLE_DAMS } from "./samples.ts";
 import type { DamRecord } from "./types.ts";
 
 const ok = (r: ReturnType<typeof openDeskFile>) => {
@@ -91,15 +92,57 @@ describe("desk file", () => {
       },
       notes,
     )!;
-    assert.equal(d.heightFt, blankDam().heightFt);
+    assert.ok(Number.isNaN(d.heightFt), "an unusable number is left blank, not replaced by a placeholder");
     assert.equal(d.method, "froehlich");
     assert.equal(d.receptors.length, 1);
     assert.equal(d.geometry, undefined);
     assert.equal((d as unknown as Record<string, unknown>).onload, undefined);
-    assert.ok(notes.some((n) => /heightFt/.test(n)) && notes.some((n) => /receptor/.test(n)));
+    assert.ok(notes.some((n) => /"heightFt" .* left blank/.test(n)) && notes.some((n) => /receptor/.test(n)));
+    assert.ok(notes.some((n) => /"method" .* left at the default/.test(n)));
     assert.equal(recordFromFile({ name: "no id" }), null);
     assert.equal(recordFromFile({ id: "<img src=x>", name: "bad id" }), null);
     assert.equal(recordFromFile(null), null);
+  });
+
+  it("a blank input comes back blank, never as a placeholder number, and is still listed as missing", () => {
+    // Crest, breach bottom, height and datum entered; storage, length, drainage, year and DEM crest not. The file used
+    // to come back with 200 ac-ft, 800 ft and 4 sq mi, no note, only the location missing, and a peak of 8,042 cfs for
+    // 1,779.
+    const part: DamRecord = { ...emptyDam(), id: "desk-part", name: "Part filled", statedDatum: "NAVD88", crestFt: 1500, streambedFt: 1478, heightFt: 22 };
+    const none: DamRecord = { ...emptyDam(), id: "desk-none" };
+    const r = ok(openDeskFile(deskFileText([part, none], part.id)));
+    assert.deepEqual(r.notes, []);
+    assert.deepEqual(r.dams, [part, none]);
+    const missing = (d: DamRecord) => nextBlockers(d);
+    assert.ok(missing(part).includes("storage"), missing(part).join());
+    for (const [i, d] of [part, none].entries()) assert.deepEqual(missing(r.dams[i]), missing(d), d.name);
+    assert.equal(analyze(r.dams[0]).breach.peakCfs, analyze(part).breach.peakCfs);
+    // The same through dam.json's whole record, and an unchanged desk is seen as unchanged.
+    assert.deepEqual(ok(openDeskFile(exportDamJson(part, analyze(part)))).dams, [part]);
+    const m = mergeIntoDesk([part, none], r.dams, "add");
+    assert.deepEqual([m.added, m.unchanged, m.copied], [0, 2, 0]);
+    // Also when the location boxes were filled and cleared again: the desk holds NaN, the file null.
+    const cleared: DamRecord = { ...part, lat: Number.NaN, lon: Number.NaN };
+    const again = mergeIntoDesk([cleared], ok(openDeskFile(deskFileText([cleared], part.id))).dams, "add");
+    assert.deepEqual([again.added, again.unchanged, again.copied], [0, 1, 0]);
+    // A field the file does not have at all is blank too.
+    const { storageAcFt: _s, statedDatum: _d, ...rest } = part;
+    const old = recordFromFile(rest)!;
+    assert.ok(Number.isNaN(old.storageAcFt));
+    assert.equal(old.statedDatum, "");
+  });
+
+  it("notes every value it cannot use, also in an optional field, and says nothing about a good file", () => {
+    for (const s of SAMPLE_DAMS) {
+      const notes: string[] = [];
+      assert.ok(recordFromFile(viaJson(s), notes));
+      assert.deepEqual(notes, [], s.name);
+    }
+    const bad = { spillwayFt: "1497", normalPoolFt: "1490", lat: "47", surfaceAreaAc: "12", startPoolFt: "9", datumOffsetFt: "1.09" };
+    const notes: string[] = [];
+    const d = recordFromFile({ ...viaJson(emptyDam()), id: "desk-b", name: "B", ...bad }, notes)!;
+    assert.ok(Number.isNaN(d.spillwayFt) && Number.isNaN(d.normalPoolFt) && d.lat === undefined);
+    for (const k of Object.keys(bad)) assert.equal(notes.filter((n) => n.includes(`"${k}"`) && /left blank/.test(n)).length, 1, k);
   });
 
   it("keeps a record's starting pool and Manning's n, and drops unusable ones", () => {
@@ -187,7 +230,75 @@ describe("dam.json", () => {
     assert.equal(d.lengthFt, 640);
     assert.equal(d.crestFt, 1500.5);
     assert.equal(d.streambedFt, 1478.5);
+    assert.ok(r.notes.some((n) => /crest minus the height \(1478\.5 ft\)/.test(n)), r.notes.join("\n"));
+    assert.equal(d.statedDatum, "NAVD88");
+    assert.equal(d.demCrestFt, 1500.5);
     assert.equal(d.lat, 47.1);
+  });
+
+  it("inputs a dam.json does not have are left blank, with a note for the crest", () => {
+    const r = ok(openDeskFile(JSON.stringify({ name: "Bare dam", dam_id: "DWR-2", height_ft: 22 })));
+    const d = r.dams[0];
+    assert.equal(d.heightFt, 22);
+    for (const k of ["year", "crestFt", "streambedFt", "storageAcFt", "lengthFt", "drainageMi2", "demCrestFt"] as const)
+      assert.ok(Number.isNaN(d[k]), k);
+    assert.equal(d.statedDatum, "");
+    assert.ok(r.notes.some((n) => /no crest elevation, so it was left blank/.test(n)));
+  });
+
+  it("a datum the file does not state is left blank and asked for, never taken as NAVD88", () => {
+    const open = (o: object) => {
+      const r = ok(openDeskFile(JSON.stringify({ name: "D", dam_id: "DWR-3", height_ft: 22, ...o })));
+      return { d: r.dams[0], notes: r.notes.join("\n") };
+    };
+    const bare = open({ top_of_dam_ft: 1070 });
+    assert.equal(bare.d.statedDatum, "");
+    assert.ok(Number.isNaN(bare.d.demCrestFt), "a crest of unknown datum is not the DEM's");
+    assert.match(bare.notes, /which datum/);
+    assert.ok(nextBlockers(bare.d).includes("datum"), nextBlockers(bare.d).join());
+    // The Report step wrote crest_datum with a blank crest too; the folder file can hold the breach bottom alone.
+    assert.equal(open({ crest_ft: null, crest_datum: "NAVD88" }).d.statedDatum, "");
+    assert.equal(open({ streambed_ft: 1048, streambed_datum: "NGVD29" }).d.statedDatum, "NGVD29");
+    // Datum words are read as the plugins' vdatum.classify reads them: a crest from the DEM or LiDAR is NAVD88.
+    for (const [w, want] of [["DEM", "NAVD88"], ["DEM estimate", "NAVD88"], ["LiDAR", "NAVD88"], ["NAVD 88 ft", "NAVD88"], ["NGVD 1929", "NGVD29"], ["MSL", "NGVD29"], ["assumed", "Local"]]) {
+      const r = open({ top_of_dam_ft: 1499.3, top_of_dam_datum: w });
+      assert.equal(r.d.statedDatum, want, w);
+      assert.doesNotMatch(r.notes, /datum was left blank/, w);
+      // The Runner's own guess is named as one; a crest read off the DEM by a person is not.
+      assert.equal(/estimate the Runner took from the DEM/.test(r.notes), w === "DEM estimate", w);
+    }
+    assert.equal(open({ top_of_dam_ft: 1499.3, top_of_dam_datum: "DEM estimate" }).d.demCrestFt, 1499.3);
+    for (const w of ["NGVD29 / NAVD88", "xyz"]) {
+      const r = open({ top_of_dam_ft: 1499.3, top_of_dam_datum: w });
+      assert.equal(r.d.statedDatum, "", w);
+      assert.ok(r.notes.includes(`cannot tell the datum from "${w}"`), r.notes);
+    }
+    // The Report step calls an untied local crest NAVD88 too; its rule says it was not tied.
+    const untied = open({ crest_ft: 100, streambed_ft: 80, crest_datum: "NAVD88", datum_rule: "0–300 ft crest, but no DEM crest was entered to tie it. Flagged for review." });
+    assert.equal(untied.d.statedDatum, "");
+    assert.ok(Number.isNaN(untied.d.demCrestFt));
+    assert.match(untied.notes, /not tied to NAVD88/);
+    // The user's own datum note, which the rule of a real NAVD88 crest ends with, does not make it untied.
+    const own = open({ crest_ft: 1500, crest_datum: "NAVD88", datum_rule: "Elevations treated as NAVD88. 1998 plans, flagged for review; left unconverted." });
+    assert.equal(own.d.statedDatum, "NAVD88");
+    // Every rule the engine gives a crest it could not tie, written by the Report step without the whole record.
+    const local = { ...SAMPLE_DAMS[0], statedDatum: "Local" as const, crestFt: 100, streambedFt: 80 };
+    for (const d of [{ ...local, demCrestFt: Number.NaN }, { ...local, demCrestFt: 90 }, { ...local, demCrestFt: 9000 }]) {
+      const a = analyze(d);
+      const { crest_record: _, ...j } = JSON.parse(exportDamJson(d, a));
+      const r = ok(openDeskFile(JSON.stringify(j)));
+      assert.equal(r.dams[0].statedDatum, "", a.datum.rule);
+    }
+    // One note for a breach bottom that cannot be used, and one for each choice the desk does not have.
+    const odd = open({ crest_ft: 1500, crest_datum: "NAVD88", streambed_ft: "1478", method: "MacDonald", failure_mode: "overtop", county: 7 });
+    assert.equal(odd.d.streambedFt, 1478);
+    assert.equal(odd.notes.split("\n").filter((n) => /streambed_ft|breach bottom/.test(n)).length, 1, odd.notes);
+    for (const k of ["method", "failure_mode", "county"]) assert.ok(odd.notes.includes(`"${k}" was not a usable value`), k);
+    // A value that is there but not a number is named, not called absent.
+    const bad = open({ crest_ft: "1500.5", storage_acft: "420" });
+    assert.match(bad.notes, /"crest_ft" was not a usable value/);
+    assert.match(bad.notes, /"storage_acft" was not a usable value/);
+    assert.doesNotMatch(bad.notes, /no crest elevation/);
   });
 });
 
