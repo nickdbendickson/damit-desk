@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { analyze } from "./engine.ts";
-import { SAMPLE_DAMS } from "./samples.ts";
+import { SAMPLE_DAMS, withSampleSeeds } from "./samples.ts";
 import { studyChecks } from "./study.ts";
 import { massBalanceLines, sketchPlan, studyReportName, studyReportPages, studyReportPdf, VALIDATION_SUMMARY, type ReportInput } from "./study-report.ts";
 import type { DamRecord, ResultsOfRecord } from "./types.ts";
@@ -60,6 +60,17 @@ describe("study report", () => {
     assert.match(t, /Boann ACC \(local inertial\) on 4 m cells/);
     assert.ok(t.includes(VALIDATION_SUMMARY[1]));
     assert.match(t, /Not an official hazard class/);
+  });
+  it("gives the terrain layer's area when that layer is the record, and marks starter receptors", () => {
+    const terrain = { acres: 4561.9, label: "Routed terrain flood" };
+    const t = allText(input({ terrain }));
+    assert.match(t, /4,562 ac \(Routed terrain flood\)/);
+    assert.match(t, / ft \(desk estimate, schematic strip\)/);
+    assert.doesNotMatch(allText(input()), /schematic strip\)/);
+    assert.match(allText(input({ terrain, ref: RUN })), /812 ac/, "an imported run's own area goes first");
+    const dam = sample();
+    const marked = allText(input({ dam, result: withSampleSeeds(dam, analyze(dam)) }));
+    assert.match(marked, /\(sample seed\)/);
   });
   it("names where each input came from", () => {
     const t = allText(input());

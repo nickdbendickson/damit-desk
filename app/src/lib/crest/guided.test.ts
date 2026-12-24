@@ -43,7 +43,7 @@ const ready = (r: RoutedSummary = routed): OutlineState =>
   ({
     state: "ready",
     outline: { type: "FeatureCollection", features: [] },
-    stats: { hitsCorridor: false, outlineAc: 1 },
+    stats: { hitsCorridor: false, outlineAc: 980 },
     builtAt: "x",
     message: null,
     layer: "routed",
@@ -70,7 +70,8 @@ describe("Style C guided setup", () => {
   it("C1: the terrain step turns done with the layer's area once the build saves it", () => {
     const s = guidedSteps(dam, result, ready(), "record");
     assert.equal(by(s, "terrain").state, "done");
-    assert.equal(by(s, "terrain").detail, "Routed flood · 1,234 ac");
+    // The mapped area, as the Flood form beside the card gives it; the layer's own 1,234 ac counts shallower water too.
+    assert.equal(by(s, "terrain").detail, "Routed flood · 980 ac");
     const busy = guidedSteps(dam, result, build, "record", {
       busy: "Fetching the 3DEP terrain (10 × 10 cells at 10 m)…",
       error: null,
@@ -98,6 +99,10 @@ describe("Style C guided setup", () => {
       "Crest is not above the breach bottom",
     ]);
     assert.deepEqual(recordProblems(dam), []);
+    const noPoint = { ...dam, lat: undefined, lon: undefined, geometry: undefined };
+    assert.match(recordProblems(noPoint).join("; "), /No location/);
+    // A drawn point is a location, as on the checklist and the map: two bundled samples have only that.
+    for (const s of SAMPLE_DAMS) assert.ok(!recordProblems({ ...s, lat: undefined, lon: undefined }).some((p) => /location/i.test(p)), s.name);
   });
 
   it("catches latitude and longitude swapped (a ND longitude in the latitude box) before range", () => {

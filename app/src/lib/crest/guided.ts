@@ -7,6 +7,7 @@
  * map plus "+N more" (C3); nothing is locked, so every step stays open to edit whatever its state (C4).
  */
 import { dashboardFlags, type DashFlag, routedVolumes } from "./dashboard.ts";
+import { damLocation } from "./engine.ts";
 import { missingForNext } from "./nid-dams.ts";
 import type { OutlineState } from "./outline.ts";
 import { num } from "./format.ts";
@@ -78,7 +79,9 @@ export function recordProblems(dam: DamRecord): string[] {
     dam.crestFt <= dam.streambedFt
   )
     out.push("Crest is not above the breach bottom");
-  const loc = locationProblem(dam);
+  // A drawn breach point, dam line or reservoir point locates the dam when nothing is typed, as on the checklist.
+  const blank = !Number.isFinite(dam.lat) || !Number.isFinite(dam.lon);
+  const loc = blank && damLocation(dam) ? null : locationProblem(dam);
   if (loc) out.push(loc);
   return out;
 }
@@ -134,9 +137,7 @@ export function guidedSteps(
       detail: build.busy
         ? build.busy
         : ready
-          ? outline.layer === "routed" && outline.routed
-            ? `Routed flood · ${num(outline.routed.floodedAc, 0)} ac`
-            : `Terrain outline · ${num(outline.stats.outlineAc, 0)} ac`
+          ? `${outline.layer === "routed" && outline.routed ? "Routed flood" : "Terrain outline"} · ${num(outline.stats.outlineAc, 0)} ac`
           : outline.message,
       error:
         build.error ?? (outline.state === "none" && rec.length === 0 ? outline.message : undefined),

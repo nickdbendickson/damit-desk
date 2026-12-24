@@ -8,7 +8,9 @@
  * layout is tested without a browser. The button is src/components/crest/StudyReport.tsx.
  */
 import { buildPdf, type PdfImage, type PdfPage, type PdfText, wrap } from "./pdf.ts";
+import type { TerrainArea } from "./layer-of-record.ts";
 import { roughnessOf } from "./routing.ts";
+import { receptorName } from "./samples.ts";
 import { aepWords, channelText, RAIN_ARI, rainDepth, rainRows, rainSourceText } from "./study-inputs.ts";
 import { ACCURACY_PRESETS, riverText, STUDY_TEMPLATES, stormText, type StudyCheck, type StudyChoice } from "./study.ts";
 import type { Analysis, DamRecord, HazardResult, ResultsOfRecord } from "./types.ts";
@@ -45,6 +47,8 @@ export type ReportInput = {
   /** The one Manning's n the flood model uses without land cover (Settings), default 0.05. */
   modelN?: number;
   ref?: ResultsOfRecord | null;
+  /** The terrain layer's area when that layer is the record; depth, speed and reach stay the schematic strip's. */
+  terrain?: TerrainArea | null;
   hazard?: HazardResult | null;
   map?: { jpeg: Uint8Array; width: number; height: number; note?: string } | null;
   version: string;
@@ -303,13 +307,15 @@ export function studyReportPages(o: ReportInput): PdfPage[] {
   // 6 Results.
   L.heading("6. Results");
   const s = o.ref?.stats;
+  const terrain = s ? null : o.terrain;
+  const est = terrain ? "desk estimate, schematic strip" : "desk estimate";
   const resRows: string[][] = [
     ["Source of record", o.sourceLabel],
     ["Peak breach discharge", n0(b.peakCfs, 0, " cfs")],
-    ["Deepest flood (downstream)", s ? n0(s.peakDepthFt, 1, " ft") : `${n0(result.flood.maxDepthFt, 1, " ft")} (desk estimate)`],
-    ["Wet area", s ? n0(s.wetAc, 0, " ac") : `${n0(result.flood.acres, 0, " ac")} (desk estimate)`],
-    ["Fastest water", s?.maxVelocityFps != null ? n0(s.maxVelocityFps, 1, " ft/s") : `${n0(result.flood.maxVelocityFps, 1, " ft/s")} (desk estimate)`],
-    ["Farthest wet cell", s ? n0(s.farthestKm, 1, " km") : `${n0(result.flood.lengthM / 1000, 1, " km")} (desk reach)`],
+    ["Deepest flood (downstream)", s ? n0(s.peakDepthFt, 1, " ft") : `${n0(result.flood.maxDepthFt, 1, " ft")} (${est})`],
+    ["Wet area", s ? n0(s.wetAc, 0, " ac") : terrain ? `${n0(terrain.acres, 0, " ac")} (${terrain.label})` : `${n0(result.flood.acres, 0, " ac")} (${est})`],
+    ["Fastest water", s?.maxVelocityFps != null ? n0(s.maxVelocityFps, 1, " ft/s") : `${n0(result.flood.maxVelocityFps, 1, " ft/s")} (${est})`],
+    ["Farthest wet cell", s ? n0(s.farthestKm, 1, " km") : `${n0(result.flood.lengthM / 1000, 1, " km")} (${terrain ? "desk reach, schematic strip" : "desk reach"})`],
   ];
   if (s?.arrivalMaxHr != null) resRows.push(["Latest arrival", n0(s.arrivalMaxHr, 1, " h")]);
   L.table(["Measure", "Value"], [190, BODY_W - 190], resRows);
@@ -325,7 +331,7 @@ export function studyReportPages(o: ReportInput): PdfPage[] {
       ["Name", "Kind", "km down", "Depth ft", "Speed ft/s", "Arrival h", "Counts as"],
       [150, 50, 52, 52, 56, 52, BODY_W - 412],
       wet.slice(0, 40).map((r) => [
-        r.name,
+        receptorName(r),
         r.kind,
         n0(r.distanceKm, 1),
         n0(r.depthFt, 1),

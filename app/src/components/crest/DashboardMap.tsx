@@ -16,6 +16,7 @@ import { escHtml } from "@/lib/crest/esc-html";
 import { useReceptorFocus } from "@/lib/crest/receptor-focus";
 
 const PANE = "crest-dash";
+const ND_ZOOM = 6;
 
 export type DashPoint = {
   id: string;
@@ -56,6 +57,11 @@ type Props = {
   profile?: DeskProfile;
   /** The map's focus zoom (receptor-focus.ts) goes this close; 17 by default. */
   focusZoom?: number;
+  /**
+   * The guided setup's map: the dam it is for. With nothing to fit, this map goes back to North Dakota when the dam
+   * changes or its location is cleared, and it does not follow the receptor focus, which may be another dam's.
+   */
+  home?: string;
   /** Outlines and lines drawn above the depth (DashShape). */
   shapes?: DashShape[];
 };
@@ -64,7 +70,7 @@ const NO_SHAPES: DashShape[] = [];
 
 const ll = (b: Bounds) => L.latLngBounds([b.south, b.west], [b.north, b.east]);
 
-function Fit({ fit }: { fit: Bounds | null }) {
+function Fit({ fit, home }: { fit: Bounds | null; home?: string }) {
   const map = useMap();
   const key = fit
     ? `${fit.west.toFixed(4)},${fit.south.toFixed(4)},${fit.east.toFixed(4)},${fit.north.toFixed(4)}`
@@ -73,6 +79,9 @@ function Fit({ fit }: { fit: Bounds | null }) {
     if (fit) map.fitBounds(ll(fit), { padding: [16, 16], maxZoom: 15 });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [map, key]);
+  useEffect(() => {
+    if (home && !key) map.setView(ND_CENTER, ND_ZOOM);
+  }, [map, home, key]);
   return null;
 }
 
@@ -163,7 +172,7 @@ function DepthLayer({ depth }: { depth: FloodStrip | null }) {
   return null;
 }
 
-export function DashboardMap({ depth, points, classify = [], arrival, hillshade, overlays, outline, fit, base, profile: profileProp, focusZoom, onPick, shapes = NO_SHAPES }: Props) {
+export function DashboardMap({ depth, points, classify = [], arrival, hillshade, overlays, outline, fit, base, profile: profileProp, focusZoom, home, onPick, shapes = NO_SHAPES }: Props) {
   const storeProfile = useProfile((s) => s.profile);
   const profile = profileProp ?? storeProfile;
   const LAYERS = basemaps(import.meta.env, profile);
@@ -173,7 +182,7 @@ export function DashboardMap({ depth, points, classify = [], arrival, hillshade,
   const pick = useRef(onPick);
   pick.current = onPick;
   return (
-    <MapContainer center={ND_CENTER} zoom={6} className="dash-leaflet" scrollWheelZoom={false} preferCanvas>
+    <MapContainer center={ND_CENTER} zoom={ND_ZOOM} className="dash-leaflet" scrollWheelZoom={false} preferCanvas>
       <WheelAfterClick />
       <LayersControl position="topright">
         {LAYERS.map((b) => (
@@ -302,8 +311,8 @@ export function DashboardMap({ depth, points, classify = [], arrival, hillshade,
           return g;
         }}
       />
-      <Fit fit={fit} />
-      <FocusReceptor maxZoom={focusZoom} />
+      <Fit fit={fit} home={home} />
+      {home ? null : <FocusReceptor maxZoom={focusZoom} />}
       <KeepSized />
     </MapContainer>
   );

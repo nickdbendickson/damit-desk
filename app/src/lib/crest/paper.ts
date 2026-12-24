@@ -6,6 +6,7 @@
 import { csvCell } from "./csv.ts";
 import { classifyAlgorithm, receptorFilesText } from "./handoff.ts";
 import { num } from "./format.ts";
+import { receptorName } from "./samples.ts";
 import type { Analysis, HazardResult, SeriesPoint } from "./types.ts";
 import { datumFlags, floodFlags } from "./warnings.ts";
 
@@ -37,7 +38,7 @@ type Receptor = Analysis["flood"]["receptors"][number];
 
 function row(r: Receptor): PaperRow {
   return {
-    name: r.name,
+    name: receptorName(r),
     kind: r.kind,
     depth: r.unresolved ? "unresolved" : r.flooded ? num(r.depthFt, 2) : "dry",
     vel: r.flooded ? num(r.velocityFps, 2) : "—",
@@ -138,7 +139,13 @@ export function receptorSection(
   const alg = classifyAlgorithm(profile, hazard);
   const c = structureCounts(result, hazard);
   const n = (v: number) => v.toLocaleString("en-US");
-  const title = `Desk receptors: ${n(c.desk.wet)} of ${n(c.desk.total)} wet (911 address points and mapped structures)`;
+  const seeds = result.flood.receptors.filter((r) => r.sampleSeed).length;
+  const what = !seeds
+    ? "911 address points and mapped structures"
+    : seeds === c.desk.total
+      ? "starter receptors, not mapped structures"
+      : "911 address points, mapped structures and starter receptors";
+  const title = `Desk receptors: ${n(c.desk.wet)} of ${n(c.desk.total)} wet (${what})`;
   if (!c.classify) return { title, note: null };
   const wet = c.classify.wet == null ? `${n(c.classify.total)} checked` : `${n(c.classify.wet)} of ${n(c.classify.total)} wet`;
   return {

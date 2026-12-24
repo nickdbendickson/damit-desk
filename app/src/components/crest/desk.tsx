@@ -2,7 +2,7 @@ import { Component, Fragment, lazy, type ReactNode, Suspense, useCallback, useEf
 import { ChevronDown, ChevronLeft, ChevronRight, Plus, RotateCcw } from "lucide-react";
 
 import { analyze, crestNavdLabel, damLocation, DEM_STOP_FT, INPUT_RANGE, inputRangeWarning, localCrestRule, STEPS } from "@/lib/crest/engine";
-import { withSampleSeeds } from "@/lib/crest/samples";
+import { receptorName, withSampleSeeds } from "@/lib/crest/samples";
 import { demDatumCheck } from "@/lib/crest/datum-suggest";
 import { AREA_UNKNOWN_NOTE, areaSources, inUse, knownArea, storageSources, sourcePatch, type SourceField, type SourceValue } from "@/lib/crest/sources";
 import { prefetchVertcon } from "@/lib/crest/vertcon";
@@ -110,7 +110,7 @@ import {
 } from "@/lib/crest/outline";
 import { ROUTED_LABEL, volumeCheck } from "@/lib/crest/inundation";
 import { buildInundationInWorker, CANCELLED } from "@/lib/crest/inundation-client";
-import { layerOfRecord } from "@/lib/crest/layer-of-record";
+import { layerOfRecord, terrainAreaOfRecord } from "@/lib/crest/layer-of-record";
 import { CONFIDENCE_LABEL, triageDam } from "@/lib/crest/triage";
 import { num } from "@/lib/crest/format";
 import { saveText } from "@/lib/crest/save";
@@ -1217,6 +1217,8 @@ function FloodStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof 
   useEffect(() => setMounted(true), []);
   const onGeometry = useCallback((geometry: DamGeometry) => update({ geometry }), [update]);
   const { strip, outline, ol, against, lookup, plss, nd911, basis } = useFloodAreas(dam, result);
+  // The saved page's header gives the record's numbers, as the Report's does; the stats on this step stay the strip's.
+  const rec = useAnalysisOfRecord(dam, result);
   const view = useRef<HTMLElement>(null);
   const [placing, setPlacing] = useState<PointRole | null>(null);
   const onPlaced = useCallback(() => setPlacing(null), []);
@@ -1315,7 +1317,14 @@ function FloodStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof 
             step={0.5}
             onChange={(v) => update({ reachKm: Number.isFinite(v) ? v : 0 })}
           />
-          <ViewExport target={view} kind="flood" dam={dam} result={result} />
+          <ViewExport
+            target={view}
+            kind="flood"
+            dam={dam}
+            result={rec.result}
+            terrain={terrainAreaOfRecord(layerOfRecord(dam, result, outline), outline)}
+            run={rec.ref ? rec.label : null}
+          />
         </div>
       </div>
       <div className="rounded-md border border-line bg-card p-4">
@@ -1429,7 +1438,7 @@ function FloodStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof 
         <ValleyMap flood={result.flood} />
       </div>
       <div className="grid grid-cols-3 gap-px overflow-hidden rounded-sm bg-line">
-        <Stat k="Max depth" v={`${num(result.flood.maxDepthFt, 1)} ft`} />
+        <Stat k="Schematic max depth" v={`${num(result.flood.maxDepthFt, 1)} ft`} />
         <Stat k="Schematic wet area" v={`${num(result.flood.acres, 0)} ac`} />
         {/* 0 means no receptor velocity was estimated (none entered, or none flooded) — show "—", not a false 0.0. */}
         <Stat k="Fastest seed (est.)" v={result.flood.maxVelocityFps ? `${num(result.flood.maxVelocityFps, 1)} ft/s` : "—"} />
@@ -2155,10 +2164,7 @@ function ReportStep({ dam, result: deskResult }: { dam: DamRecord; result: Retur
   const online = useOnline();
   const outline = useMemo(() => outlineState(dam, deskResult, online), [dam, deskResult, online]);
   const layer = layerOfRecord(dam, result, outline);
-  const terrainAcres =
-    !ref && outline.state === "ready" && (layer.kind === "routed" || layer.kind === "outline")
-      ? (outline.routed?.floodedAc ?? outline.stats.outlineAc)
-      : null;
+  const terrain = ref ? null : terrainAreaOfRecord(layer, outline);
   const update = useDesk((s) => s.update);
   const view = useRef<HTMLElement>(null);
   // The inventory pull dates for the Report's age line, only for a record that came from the inventories.
@@ -2186,8 +2192,8 @@ function ReportStep({ dam, result: deskResult }: { dam: DamRecord; result: Retur
             Source of record: <span className="font-medium">{label}</span>
             {ref
               ? ` (imported ${ref.importedAt.slice(0, 10)}; ${ref.files.join(", ")}). Depths, wet area, velocities and the screen are from this run; breach and hydrograph are the desk's.`
-              : terrainAcres != null
-                ? ` (${layer.label}). The schematic strip is the fallback.`
+              : terrain
+                ? ` (${terrain.label}). The schematic strip is the fallback.`
                 : " (schematic valley). Import a model run on the Results step to use it instead."}
           </p>
           {ref?.warnings.length ? (
@@ -2199,8 +2205,8 @@ function ReportStep({ dam, result: deskResult }: { dam: DamRecord; result: Retur
           ) : null}
         </div>
         <div className="flex flex-col items-end gap-2">
-          <StudyReportButton dam={dam} result={result} sourceLabel={label} runOfRecord={ref} />
-          <ViewExport target={view} kind="report" dam={dam} result={result} />
+          <StudyReportButton dam={dam} result={result} sourceLabel={label} runOfRecord={ref} terrain={terrain} />
+          <ViewExport target={view} kind="report" dam={dam} result={result} terrain={terrain} run={ref ? label : null} />
         </div>
       </div>
       <HazardLead dam={dam} result={result} />
@@ -2211,8 +2217,8 @@ function ReportStep({ dam, result: deskResult }: { dam: DamRecord; result: Retur
         source={label}
         runWarnings={ref?.warnings ?? []}
         bundles={bundles}
-        terrainAcres={terrainAcres}
-        terrainNote={layer.label}
+        terrain={terrain}
+        modelRun={ref != null}
       />
       <ExportPanel dam={dam} result={result} desk={deskResult} />
       <ClassificationPanel dam={dam} level={result.screen.level} update={update} />
@@ -4280,7 +4286,7 @@ function ReceptorTable({ result }: { result: ReturnType<typeof analyze> }) {
         <tbody>
           {rows.map((r) => (
             <tr key={r.id} className="border-t border-line">
-              <td className="px-3 py-2">{r.name}{r.sampleSeed ? " (sample seed)" : ""}</td>
+              <td className="px-3 py-2">{receptorName(r)}</td>
               <td className="px-3 py-2 capitalize">{r.kind}</td>
               <td className="px-3 py-2 tabular-nums">{num(r.distanceKm, 1)}</td>
               <td className="px-3 py-2 tabular-nums">{r.unresolved ? "unresolved" : r.flooded ? num(r.depthFt, 2) : "dry"}</td>

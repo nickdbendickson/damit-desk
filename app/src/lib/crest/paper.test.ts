@@ -11,9 +11,10 @@ import {
   paperRows,
   receptorCsv,
   receptorMetrics,
+  receptorSection,
   stampClass,
 } from "./paper.ts";
-import { SAMPLE_DAMS } from "./samples.ts";
+import { SAMPLE_DAMS, withSampleSeeds } from "./samples.ts";
 import type { Analysis, HazardResult } from "./types.ts";
 
 const dam = SAMPLE_DAMS.find((d) => d.nid === "ND00199")!;
@@ -50,6 +51,18 @@ describe("Style 3 paper report", () => {
     }
     const csv = receptorCsv(result).split("\n");
     assert.match(csv[0], /Front arrival hr,Routed peak hr/);
+  });
+
+  it("marks starter receptors in the table, its title and the CSV", () => {
+    const dam = SAMPLE_DAMS[0];
+    const marked = withSampleSeeds(dam, result);
+    const { rows } = paperRows(marked);
+    assert.ok(rows.length > 0 && rows.every((r) => r.name.endsWith(" (sample seed)")), JSON.stringify(rows.map((r) => r.name)));
+    assert.match(receptorSection(marked).title, /\(starter receptors, not mapped structures\)$/);
+    const [first, ...rest] = marked.flood.receptors;
+    const mixed = { ...marked, flood: { ...marked.flood, receptors: [{ ...first, sampleSeed: false }, ...rest] } };
+    assert.match(receptorSection(mixed).title, /\(911 address points, mapped structures and starter receptors\)$/);
+    assert.equal(receptorCsv(marked).split("\n").filter((l) => l.includes("(sample seed)")).length, marked.flood.receptors.length);
   });
 
   it("caps the printed rows but the CSV has every structure and the disclaimer", () => {

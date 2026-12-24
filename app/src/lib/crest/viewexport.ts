@@ -8,6 +8,7 @@
  */
 import { num } from "./format.ts";
 import { buildPdf, LETTER_LANDSCAPE, type PdfPage, type PdfText, wrap } from "./pdf.ts";
+import type { TerrainArea } from "./layer-of-record.ts";
 import type { Analysis, DamRecord } from "./types.ts";
 
 export type ViewKind = "flood" | "report";
@@ -23,10 +24,22 @@ const SKIP_CLASSES = ["leaflet-control-zoom", "leaflet-draw", "leaflet-control-l
 export const DISCLAIMER =
   "DamIT Desk screen: schematic flood strip and desk estimates, not a model run or a mapped flood extent, and not an official hazard class.";
 
+/** The Report page's footer when an imported run is the record: its flood is the run's all through. */
+export const RUN_DISCLAIMER =
+  "DamIT Desk screen: flooded area, depth and receptors from the imported model run, breach and hydrograph from the desk. Not an official hazard class.";
+
+/** The Flood page's footer then: the line at the top is the run's, but most of the picture is still the desk's strip. */
+export const RUN_FLOOD_DISCLAIMER =
+  "DamIT Desk screen: the area, depth and wet receptors at the top are from the imported model run. The plan view, the receptor list and the figures marked schematic are desk estimates, not a model run or a mapped flood extent; the map's legend names the depth it draws. Not an official hazard class.";
+
 export type ViewMeta = {
   kind: ViewKind;
   dam: Pick<DamRecord, "name" | "nid" | "id"> & { county?: string };
   result: Analysis;
+  /** The terrain layer's area when that layer is the record, so the header agrees with the page under it. */
+  terrain?: TerrainArea | null;
+  /** The imported run's label when a run is the record: `result` then holds the run's area, depth and receptors. */
+  run?: string | null;
   savedAt: Date;
 };
 
@@ -52,14 +65,19 @@ export function stamp(d: Date): string {
 export function viewHeader(meta: ViewMeta): { title: string; dam: string; results: string } {
   const { dam, result } = meta;
   const wet = result.flood.receptors.filter((r) => r.flooded).length;
+  // A terrain layer gives its area only; the depth stays the strip's, so area and depth each name their source.
+  const from = meta.run || "schematic strip";
+  // 0 means no speed: a run without a velocity raster, or no wet receptor. Show "—", not a false 0.0.
+  const speed = result.flood.maxVelocityFps ? `${num(result.flood.maxVelocityFps, 1)} ft/s` : "—";
+  const area = meta.terrain ?? { acres: result.flood.acres, label: from };
   return {
     title: `DamIT Desk — ${VIEW_TITLE[meta.kind]}`,
     dam: `${dam.name}${dam.nid ? ` (${dam.nid})` : ""}${dam.county ? ` · ${dam.county}` : ""} · saved ${stamp(meta.savedAt)}`,
     results: [
       `Peak discharge (routed) ${num(result.breach.peakCfs, 0)} cfs`,
-      `Flooded area ${num(result.flood.acres, 0)} ac`,
-      `Max depth ${num(result.flood.maxDepthFt, 1)} ft`,
-      `Max velocity (est.) ${num(result.flood.maxVelocityFps, 1)} ft/s`,
+      `Flooded area ${num(area.acres, 0)} ac (${area.label})`,
+      `Max depth ${num(result.flood.maxDepthFt, 1)} ft (${from})`,
+      meta.run ? `Max velocity ${speed} (${from})` : `Max velocity (est.) ${speed}`,
       `Wet receptors ${wet}`,
       `Screen: ${result.screen.label}`,
     ].join(" · "),
@@ -67,9 +85,10 @@ export function viewHeader(meta: ViewMeta): { title: string; dam: string; result
 }
 
 /** Credits and notes under the picture: map attribution as shown on the map, the disclaimer, capture notes. */
-export function viewFooter(attribution: string, notes: string[]): string[] {
+export function viewFooter(attribution: string, notes: string[], meta?: Pick<ViewMeta, "kind" | "run">): string[] {
   const credit = attribution.replace(/\s+/g, " ").replace(/^\s*Leaflet\s*\|\s*/, "").trim();
-  return [...notes.map((n) => `Note: ${n}`), ...(credit ? [`Map: ${credit} (Leaflet)`] : []), DISCLAIMER];
+  const about = !meta?.run ? DISCLAIMER : meta.kind === "flood" ? RUN_FLOOD_DISCLAIMER : RUN_DISCLAIMER;
+  return [...notes.map((n) => `Note: ${n}`), ...(credit ? [`Map: ${credit} (Leaflet)`] : []), about];
 }
 
 export type PdfSlice = { y: number; h: number; scale: number };
@@ -283,7 +302,7 @@ function canvasBlob(canvas: HTMLCanvasElement, type: string, quality?: number): 
 /** PNG: the picture with the header above and the credits below. */
 export async function viewPng(cap: Capture, meta: ViewMeta): Promise<Uint8Array> {
   const head = viewHeader(meta);
-  const foot = viewFooter(cap.attribution, cap.notes);
+  const foot = viewFooter(cap.attribution, cap.notes, meta);
   const W = cap.canvas.width;
   const k = Math.max(1, W / 1100);
   const pad = 14 * k;
@@ -340,7 +359,7 @@ export async function viewPng(cap: Capture, meta: ViewMeta): Promise<Uint8Array>
 
 /** PDF: one landscape Letter page, or more when a tall view would otherwise be too small to read. */
 export async function viewPdf(cap: Capture, meta: ViewMeta): Promise<Uint8Array> {
-  const foot = viewFooter(cap.attribution, cap.notes);
+  const foot = viewFooter(cap.attribution, cap.notes, meta);
   const slices = pdfSlices(cap.canvas.width, cap.canvas.height, pictureBox(meta, foot), cap.cuts, cap.minor);
   const parts: { jpeg: Uint8Array; width: number; height: number; scale: number }[] = [];
   for (const s of slices) {

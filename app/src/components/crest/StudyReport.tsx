@@ -5,6 +5,7 @@
 import { useState } from "react";
 
 import { boannSolverValue, defaultCellM, floodRoute, FLOOD_MODELS } from "@/lib/crest/flood-engines";
+import type { TerrainArea } from "@/lib/crest/layer-of-record";
 import { useProfile } from "@/lib/crest/profile";
 import { aoiBox, DEFAULT_RUN_FIELDS } from "@/lib/crest/run-setup";
 import { useRunStore } from "@/lib/crest/run-store";
@@ -101,7 +102,7 @@ async function jpegOf(canvas: HTMLCanvasElement): Promise<Uint8Array> {
   return new Uint8Array(await blob.arrayBuffer());
 }
 
-export function StudyReportButton({ dam, result, sourceLabel, runOfRecord }: { dam: DamRecord; result: Analysis; sourceLabel: string; runOfRecord?: ResultsOfRecord | null }) {
+export function StudyReportButton({ dam, result, sourceLabel, runOfRecord, terrain }: { dam: DamRecord; result: Analysis; sourceLabel: string; runOfRecord?: ResultsOfRecord | null; terrain?: TerrainArea | null }) {
   const profile = useProfile((s) => s.profile);
   const f = useRunStore((s) => s.fields[dam.id]) ?? DEFAULT_RUN_FIELDS;
   const [busy, setBusy] = useState(false);
@@ -140,6 +141,7 @@ export function StudyReportButton({ dam, result, sourceLabel, runOfRecord }: { d
         sourceLabel,
         modelN: Number(sharedNow().values.manning_n ?? 0.05),
         ref: runOfRecord,
+        terrain,
         hazard: dam.hazardResult ?? null,
         map,
         version: CREST_VERSION_LABEL,

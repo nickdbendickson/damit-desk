@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Crest first-dam setup (DWR_Plugins a233c294, #773).** One flooded area for a terrain layer: when that layer is the
+  record, the dashboard, the guided setup, the report, the Study report, the saved Flood and Report pages and the batch
+  table give its mapped area (0.1 ft or deeper), as the Flood step and the map do. Batch rows saved earlier keep their
+  old, larger figure until the batch runs again. A saved page names where its area and depth come from, and the saved
+  Flood page of a dam with an imported run gives the run's numbers. The dashboard and the report name the deepest water
+  in the valley apart from the depth at the deepest desk receptor. Starter receptors, the made-up ones a bundled sample
+  or an older saved dam still carries, are marked *(sample seed)* on the Screen step, the dashboard and in both reports.
+  The guided map shows North Dakota, and says so, until the dam has a location, typed or drawn; the guided Dam record
+  card accepts a drawn one too. A dam.json or desk file without a crest opens with the crest and breach bottom blank,
+  not 100 and 82 ft, and one without a year with the year blank. When the Flood step's drawing map cannot load, the
+  rest of the desk stays usable.
 - **Adversarial audit fixes (2026-12-19, issues #75-#82).** New study: Escape in the dam search closes its suggestion
   list (or stays with the text field) instead of cancelling the wizard and deleting the draft record. Dashboard: the
   *Acknowledge and continue* gate on a critical volume flag is per dam, so acknowledging one dam no longer opens

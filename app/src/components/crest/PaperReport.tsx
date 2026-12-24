@@ -16,8 +16,10 @@ import {
 } from "@/lib/crest/paper";
 import { saveText } from "@/lib/crest/save";
 import { choiceText, paperStamp, reportLead } from "@/lib/crest/classify-receptors";
+import type { TerrainArea } from "@/lib/crest/layer-of-record";
 import { damChoice } from "@/lib/crest/jurisdiction";
 import type { Analysis, DamRecord } from "@/lib/crest/types";
+import { receptorName } from "@/lib/crest/samples";
 import { CREST_VERSION } from "@/lib/crest/version";
 import { useProfile } from "@/lib/crest/profile";
 import { receptorFilesText } from "@/lib/crest/handoff";
@@ -42,9 +44,10 @@ type Props = {
   bundles?: { nidFetchedUtc?: string | null; state?: string | null };
   /** "Now" for the dates (injected for tests and for a reproducible print); default the clock. */
   now?: Date;
-  /** Acres of the terrain layer when that layer is the record. The schematic acres stay the fallback. */
-  terrainAcres?: number | null;
-  terrainNote?: string;
+  /** The terrain layer's area when that layer is the record. The schematic acres stay the fallback. */
+  terrain?: TerrainArea | null;
+  /** The record is an imported model run: its depth and area come from the run's rasters, not the desk's section. */
+  modelRun?: boolean;
 };
 
 /**
@@ -119,8 +122,8 @@ function PaperSheet({
   runWarnings = [],
   bundles,
   now = new Date(),
-  terrainAcres = null,
-  terrainNote,
+  terrain = null,
+  modelRun = false,
 }: Props) {
   const date = now.toLocaleDateString("en-US", {
     year: "numeric",
@@ -203,21 +206,17 @@ function PaperSheet({
           <tr>
             <th scope="row">Maximum depth in the valley</th>
             <td>{num(result.flood.maxDepthFt, 1)} ft</td>
-            <td>deepest water on the section, not the depth at a desk receptor</td>
+            <td>{modelRun ? "deepest water downstream of the dam in the imported run's depth raster" : "deepest water on the section"}, not the depth at a desk receptor</td>
           </tr>
           <tr>
             <th scope="row">Depth at the deepest desk receptor</th>
             <td>{deepest ? `${num(deepest.depthFt, 2)} ft` : "none wet"}</td>
-            <td>{deepest ? `${deepest.name}${deepest.sampleSeed ? " (sample seed)" : ""}` : "no desk receptor wet"}</td>
+            <td>{deepest ? receptorName(deepest) : "no desk receptor wet"}</td>
           </tr>
           <tr>
             <th scope="row">Inundated area</th>
-            <td>
-              {num(terrainAcres != null && Number.isFinite(terrainAcres) ? terrainAcres : result.flood.acres, 0)} acres
-            </td>
-            <td>
-              {terrainAcres != null && Number.isFinite(terrainAcres) ? terrainNote || "Terrain layer" : result.flood.engineLabel}
-            </td>
+            <td>{num(terrain ? terrain.acres : result.flood.acres, 0)} acres</td>
+            <td>{terrain ? terrain.label : result.flood.engineLabel}</td>
           </tr>
           {metrics.map((m) => (
             <tr key={m.metric} data-testid="paper-receptor-metric">
