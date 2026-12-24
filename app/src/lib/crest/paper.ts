@@ -6,6 +6,7 @@
 import { csvCell } from "./csv.ts";
 import { classifyAlgorithm, receptorFilesText } from "./handoff.ts";
 import { num } from "./format.ts";
+import { receptorName } from "./samples.ts";
 import type { Analysis, HazardResult, SeriesPoint } from "./types.ts";
 import { datumFlags, floodFlags } from "./warnings.ts";
 
@@ -35,12 +36,17 @@ export type PaperRow = {
 
 type Receptor = Analysis["flood"]["receptors"][number];
 
-function row(r: Receptor): PaperRow {
+/** An imported run without a velocity raster (results.ts analysisOfRecord): its receptors' 0 ft/s is no speed at all. */
+export function noVelocity(flood: Pick<Analysis["flood"], "velocityBasis">): boolean {
+  return /: no velocity raster$/.test(flood.velocityBasis);
+}
+
+function row(r: Receptor, noVel: boolean): PaperRow {
   return {
-    name: r.name,
+    name: receptorName(r),
     kind: r.kind,
     depth: r.unresolved ? "unresolved" : r.flooded ? num(r.depthFt, 2) : "dry",
-    vel: r.flooded ? num(r.velocityFps, 2) : "—",
+    vel: r.flooded && !noVel ? num(r.velocityFps, 2) : "—",
     front: r.arrivalHr == null ? "—" : num(r.arrivalHr, 2),
     peak: "—",
     dem: "—",
@@ -60,7 +66,7 @@ export function paperRows(
   cap = PAPER_ROW_CAP,
 ): { rows: PaperRow[]; shown: number; total: number } {
   const all = affected(result);
-  const rows = all.slice(0, cap).map(row);
+  const rows = all.slice(0, cap).map((r) => row(r, noVelocity(result.flood)));
   return { rows, shown: rows.length, total: all.length };
 }
 
@@ -138,7 +144,13 @@ export function receptorSection(
   const alg = classifyAlgorithm(profile, hazard);
   const c = structureCounts(result, hazard);
   const n = (v: number) => v.toLocaleString("en-US");
-  const title = `Desk receptors: ${n(c.desk.wet)} of ${n(c.desk.total)} wet (911 address points and mapped structures)`;
+  const seeds = result.flood.receptors.filter((r) => r.sampleSeed).length;
+  const what = !seeds
+    ? "911 address points and mapped structures"
+    : seeds === c.desk.total
+      ? "starter receptors, not mapped structures"
+      : "911 address points, mapped structures and starter receptors";
+  const title = `Desk receptors: ${n(c.desk.wet)} of ${n(c.desk.total)} wet (${what})`;
   if (!c.classify) return { title, note: null };
   const wet = c.classify.wet == null ? `${n(c.classify.total)} checked` : `${n(c.classify.wet)} of ${n(c.classify.total)} wet`;
   return {
@@ -163,7 +175,7 @@ export function receptorCsv(result: Analysis): string {
   ];
   const lines = [head.join(",")];
   for (const r of [...result.flood.receptors].sort((a, b) => b.depthFt - a.depthFt)) {
-    const p = row(r);
+    const p = row(r, noVelocity(result.flood));
     lines.push(
       [
         p.name,

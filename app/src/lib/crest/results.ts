@@ -207,15 +207,28 @@ export function analysisOfRecord(dam: DamRecord, result: Analysis): { result: An
       needsJudgment: k.judgment,
     };
   });
-  const screen = screenReceptors(receptors, dam.receptors, { judgmentAsProbable: dam.judgmentAsProbable ?? false });
-  screen.reasons = screen.reasons.filter((l) => !DESK_LINES.some((re) => re.test(l)));
+  // The desk holds the screen at Review when it ranked nothing (elevations missing, 911 points not looked up). With no
+  // receptor to rank on the run either, that hold stands: screening an empty list would read Low.
+  const held = !receptors.length && result.screen.level === "Review";
+  const screen = held
+    ? { ...result.screen, reasons: [...result.screen.reasons], judgment: [...result.screen.judgment] }
+    : screenReceptors(receptors, dam.receptors, { judgmentAsProbable: dam.judgmentAsProbable ?? false });
+  // The desk's own "Class of record" line goes too: it is written again below, with the screen's final label.
+  screen.reasons = screen.reasons.filter((l) => !DESK_LINES.some((re) => re.test(l)) && !/^Class of record: /.test(l));
   const st = ref.stats;
-  screen.reasons.push(
-    `Source of record: ${ref.label}, imported ${ref.importedAt.slice(0, 10)} (${ref.files.length} file${ref.files.length === 1 ? "" : "s"}). Receptor depths are the raster's maximum depth at each receptor (no pad subtracted)${st.maxVelocityFps == null ? "; no velocity raster, so TM 11 zones use depth alone" : ""}.`,
-  );
+  const source = `Source of record: ${ref.label}, imported ${ref.importedAt.slice(0, 10)} (${ref.files.length} file${ref.files.length === 1 ? "" : "s"}).`;
+  if (held) screen.reasons.push(`${source} No receptor is ranked on it while the desk holds the screen at Review.`);
+  else
+    screen.reasons.push(
+      `${source} Receptor depths are the raster's maximum depth at each receptor (no pad subtracted)${st.maxVelocityFps == null ? "; no velocity raster, so TM 11 zones use depth alone" : ""}.`,
+    );
   if (receptors.some((r, i) => dam.receptors[i] && dam.receptors[i].lon == null))
     screen.reasons.push("Receptors without a mapped location are sampled where the desk's straight valley puts them, so a miss can be placement, not the model.");
-  screen.reasons.push("This screen uses an imported model run. It is still not an official hazard classification of record.");
+  screen.reasons.push(
+    held
+      ? "This screen is not an official hazard classification of record."
+      : "This screen uses an imported model run. It is still not an official hazard classification of record.",
+  );
   if (dam.classOfRecord) {
     screen.classOfRecord = dam.classOfRecord;
     screen.reasons.unshift(`Class of record: ${dam.classOfRecord}. This screen (${screen.label}) is not the class of record.`);

@@ -2,6 +2,7 @@ import { lazy, Suspense, useMemo, useRef, useState, type ReactNode } from "react
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { MISSING_FIELD } from "@/lib/crest/checklist";
 import { boundsOf, crest, DISCLAIMER } from "@/lib/crest/dashboard";
+import { damLocation } from "@/lib/crest/engine";
 import { floodStrip, type FloodStrip } from "@/lib/crest/floodstrip";
 import {
   type BuildStatus,
@@ -94,6 +95,8 @@ export function HybridSetup({
     });
   };
 
+  // A drawn breach point, dam line or reservoir point locates the dam too, as on the checklist (runLocationProblem).
+  const at = useMemo(() => damLocation(dam), [dam]);
   const points = useMemo<DashPoint[]>(() => {
     const byId = new Map(result.flood.receptors.map((r) => [r.id, r]));
     const pts: DashPoint[] = receptorPoints(dam, result).map((p) => {
@@ -107,36 +110,25 @@ export function HybridSetup({
         label: `${p.name}: ${r ? (r.flooded ? `${num(r.depthFt, 2)} ft` : r.unresolved ? "unresolved" : "dry") : "—"}`,
       };
     });
-    if (dam.lat != null && dam.lon != null && Number.isFinite(dam.lat) && Number.isFinite(dam.lon))
+    if (at)
       pts.unshift({
         id: "dam",
         name: dam.name,
-        lon: dam.lon,
-        lat: dam.lat,
+        lon: at.lon,
+        lat: at.lat,
         color: crest.tealDark,
         ring: true,
         label: `${dam.name} (dam)`,
       });
     return pts;
-  }, [dam, result]);
+  }, [dam, result, at]);
 
   const fit = useMemo(() => {
     const b = boundsOf(depth);
     if (b) return b;
-    if (
-      dam.lat == null ||
-      dam.lon == null ||
-      !Number.isFinite(dam.lat) ||
-      !Number.isFinite(dam.lon)
-    )
-      return null;
-    return {
-      west: dam.lon - 0.03,
-      south: dam.lat - 0.02,
-      east: dam.lon + 0.03,
-      north: dam.lat + 0.02,
-    };
-  }, [depth, dam.lat, dam.lon]);
+    if (!at) return null;
+    return { west: at.lon - 0.03, south: at.lat - 0.02, east: at.lon + 0.03, north: at.lat + 0.02 };
+  }, [depth, at]);
 
   const current = steps.find((s) => s.key === active)!;
   return (
@@ -187,6 +179,7 @@ export function HybridSetup({
         <ClientOnly fallback={<p className="p-4 text-sm text-muted">Loading the map…</p>}>
           <Suspense fallback={<p className="p-4 text-sm text-muted">Loading the map…</p>}>
             <DashboardMap
+              home={dam.id}
               depth={depth}
               points={points}
               arrival={[]}
@@ -197,10 +190,13 @@ export function HybridSetup({
           </Suspense>
         </ClientOnly>
         <FlagStack flags={flags} />
-        {dam.lat == null || dam.lon == null || !Number.isFinite(dam.lat) || !Number.isFinite(dam.lon) ? (
-          <p className="px-3 py-1 text-xs text-muted">No dam location yet. The map shows North Dakota, not a chosen site.</p>
-        ) : null}
       </div>
+      {/* Below the map box, not in it: the map fills that box and would cover the note. */}
+      {!at ? (
+        <p className="px-3 py-1 text-xs text-muted" data-testid="guided-no-location">
+          No dam location yet. The map shows North Dakota, not a chosen site.
+        </p>
+      ) : null}
       <p className="disclaimer">{DISCLAIMER}</p>
     </section>
   );

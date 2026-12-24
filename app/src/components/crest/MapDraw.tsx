@@ -33,6 +33,8 @@ type Props = {
   onChange: (g: DamGeometry) => void;
   /** Approximate flooded strip from the current result (null: none, see `stripMessage`). */
   strip?: FloodStrip | null;
+  /** The imported run's label when `strip` is that run's own depth bands, so the legend does not call them schematic. */
+  stripRun?: string | null;
   stripMessage?: string | null;
   /** PLSS sections the strip touches (null: not looked up / not available, see `plssMessage`). */
   plss?: PlssRow[] | null;
@@ -465,6 +467,7 @@ function Nd911Layer({ pts, on, against }: { pts: Props["nd911"]; on: boolean; ag
 
 function StripLegend({
   strip,
+  stripRun,
   message,
   on,
   setOn,
@@ -483,6 +486,7 @@ function StripLegend({
   setOutlineOn,
 }: {
   strip: FloodStrip | null | undefined;
+  stripRun?: string | null;
   message?: string | null;
   on: boolean;
   setOn: (v: boolean) => void;
@@ -542,7 +546,8 @@ function StripLegend({
             </button>
           </div>
           <div style={{ marginTop: 2, color: "#5c5a52" }}>
-            {FLOOD_STRIP_DISCLAIMER}.{showOutline && on ? " Dashed: the fallback under the terrain outline." : ""}
+            {stripRun ? strip.properties.disclaimer : FLOOD_STRIP_DISCLAIMER}.
+            {showOutline && on ? (stripRun ? ` Dashed: the imported ${stripRun} run.` : " Dashed: the fallback under the terrain outline.") : ""}
           </div>
           {outline ? (
             <>
@@ -571,7 +576,11 @@ function StripLegend({
                   </div>
                 ))}
               <div style={{ color: "#5c5a52" }}>
-                {showOutline ? "Desk depth over the terrain; not a model run." : "Schematic desk depth; not a model run."}
+                {showOutline
+                  ? "Desk depth over the terrain; not a model run."
+                  : stripRun
+                    ? `Depth from the imported ${stripRun} run.`
+                    : "Schematic desk depth; not a model run."}
               </div>
             </div>
           ) : null}
@@ -613,6 +622,7 @@ export function MapDraw({
   lon,
   onChange,
   strip,
+  stripRun,
   stripMessage,
   plss,
   plssMessage,
@@ -655,6 +665,7 @@ export function MapDraw({
     >
       <StripLegend
         strip={strip}
+        stripRun={stripRun}
         message={stripMessage}
         on={on}
         setOn={setOn}

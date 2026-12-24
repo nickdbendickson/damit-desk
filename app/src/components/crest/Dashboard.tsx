@@ -34,6 +34,7 @@ import { outlineState } from "@/lib/crest/outline";
 import { results } from "@/lib/crest/results-client";
 import { receptorPoints, SOURCE_LABEL } from "@/lib/crest/results";
 import { runKey, useResults } from "@/lib/crest/results-store";
+import { receptorName, receptorsAre } from "@/lib/crest/samples";
 import type { Analysis, DamRecord, ResultSource } from "@/lib/crest/types";
 import type { DashPoint } from "./DashboardMap";
 import { ClassifyReceptorsPanel } from "./ClassifyReceptors";
@@ -43,7 +44,7 @@ import { classColor } from "@/lib/crest/classify-list";
 import { useLegendOpen } from "@/lib/crest/legend-open";
 import type { Overlay } from "./ResultsMap";
 import { useAnalysisOfRecord, useStripOfRecord } from "./results-flow";
-import { layerOfRecord, RUNNER_SOURCE } from "@/lib/crest/layer-of-record";
+import { layerOfRecord, RUNNER_SOURCE, terrainAreaOfRecord } from "@/lib/crest/layer-of-record";
 import { triageDam } from "@/lib/crest/triage";
 import { driverIds, hazardDrivers, screenDrivers } from "@/lib/crest/class-drivers";
 import { inspectClassifyReceptor, inspectDeskReceptor } from "@/lib/crest/receptor-inspector";
@@ -270,13 +271,9 @@ export function Dashboard({ dam, result: deskResult }: { dam: DamRecord; result:
         <KpiStack
           dam={dam}
           result={result}
-          inundatedAc={
-            outline.state === "ready" && (record.kind === "routed" || record.kind === "outline")
-              ? (outline.routed?.floodedAc ?? outline.stats.outlineAc)
-              : null
-          }
+          inundatedAc={terrainAreaOfRecord(record, outline)?.acres}
         />
-        <ImpactsTable receptors={searchReceptors(result.flood.receptors, q)} gated={gated} />
+        <ImpactsTable receptors={searchReceptors(result.flood.receptors, q)} are={receptorsAre(result.flood.receptors)} gated={gated} />
         <ClassifyReceptorsPanel dam={dam} result={deskResult} where="dashboard" />
       </div>
 
@@ -440,7 +437,7 @@ function KpiStack({ dam, result, inundatedAc }: { dam: DamRecord; result: Analys
       warn: result.screen.level === "High",
     },
     { l: "Max depth in the valley", v: `${num(result.flood.maxDepthFt, 1)} ft`, warn: false },
-    { l: "Desk receptors flooded (911 / mapped)", v: `${counts.desk.wet} of ${counts.desk.total}`, warn: false },
+    { l: `Desk receptors flooded (${receptorsAre(result.flood.receptors)})`, v: `${counts.desk.wet} of ${counts.desk.total}`, warn: false },
     ...(counts.classify
       ? [{ l: `Structures wet (${classifyAlg})`, v: counts.classify.wet == null ? `${n(counts.classify.total)} checked` : `${n(counts.classify.wet)} of ${n(counts.classify.total)}`, warn: false }]
       : []),
@@ -485,7 +482,8 @@ const COLS: { key: SortKey | null; label: string; title?: string }[] = [
   { key: "ndClass", label: "Class" },
 ];
 
-function ImpactsTable({ receptors, gated }: { receptors: Receptor[]; gated: boolean }) {
+/** `are` names the whole list (receptorsAre), so a search does not change what the heading calls it. */
+function ImpactsTable({ receptors, are, gated }: { receptors: Receptor[]; are: string; gated: boolean }) {
   const [sortKey, setSortKey] = useState<SortKey>("depthFt");
   const [desc, setDesc] = useState(true);
   const [page, setPage] = useState(0);
@@ -501,7 +499,7 @@ function ImpactsTable({ receptors, gated }: { receptors: Receptor[]; gated: bool
   };
   return (
     <div className="pane dash-impacts" data-testid="dash-impacts">
-      <h4>Structure impacts: desk receptors (911 / mapped)</h4>
+      <h4>Structure impacts: desk receptors ({are})</h4>
       <div className="overflow-x-auto">
         <table className="dash-table sticky-first">
           <thead>
@@ -535,7 +533,7 @@ function ImpactsTable({ receptors, gated }: { receptors: Receptor[]; gated: bool
             ) : (
               pg.view.map((r) => (
                 <tr key={r.id} className={"hl-" + cls(r.ndClass)}>
-                  <th scope="row">{r.name}</th>
+                  <th scope="row">{receptorName(r)}</th>
                   <td>{r.unresolved ? "unresolved" : r.flooded ? num(r.depthFt, 2) : "dry"}</td>
                   <td>{r.flooded ? num(r.velocityFps, 2) : "—"}</td>
                   <td>{r.arrivalHr == null ? "—" : num(r.arrivalHr, 2)}</td>

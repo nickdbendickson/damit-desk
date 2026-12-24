@@ -88,6 +88,19 @@ export function layerOfRecord(dam: DamRecord, result: Analysis, outline: Outline
   };
 }
 
+/**
+ * The flooded area to report when a terrain layer is the record: its name and its mapped acres (at least 0.1 ft deep),
+ * the figure the Flood step, the map and the exported polygons carry. The routed layer's own `floodedAc` also counts
+ * wet cells shallower than that, so it is not used here. Null when an imported run or the schematic strip is the
+ * record: the analysis of record (useAnalysisOfRecord) then holds the area.
+ */
+export type TerrainArea = { acres: number; label: string };
+export function terrainAreaOfRecord(layer: LayerOfRecord, outline: OutlineState): TerrainArea | null {
+  if (outline.state !== "ready" || (layer.kind !== "routed" && layer.kind !== "outline")) return null;
+  const acres = outline.stats.outlineAc;
+  return Number.isFinite(acres) ? { acres, label: layer.label } : null;
+}
+
 /** What adoptRunAsRecord needs to know about a loaded run. */
 export type LoadedRun = { source: ResultSource; blocked: boolean };
 

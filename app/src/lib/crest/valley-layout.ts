@@ -202,7 +202,7 @@ export function corridorLayout(flood: Flood): CorridorLayout {
     maxHalfM,
     rows,
     summary: {
-      reach: wetEndKm > 0 ? `${wetAtReachEnd ? "≥ " : ""}${km1(wetEndKm)} km` : "Nothing wet",
+      reach: wetEndKm > 0 ? `${wetAtReachEnd ? "≥ " : ""}${km1(wetEndKm)} km` : stations.length ? "Nothing wet" : "—",
       wet: `${wetRows.length} of ${screened.length}`,
       firstArrival: arrivals.length ? formatArrival(Math.min(...arrivals)) : "—",
       deepest: wetRows.length ? `${deepest.toFixed(1)} ft` : "—",

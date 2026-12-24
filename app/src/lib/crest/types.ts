@@ -463,7 +463,7 @@ export type Analysis = {
       rankReason: string;
       /** The class call needs an engineer (judgment zone, unknown AADT, rail service). */
       needsJudgment: boolean;
-      /** True for the five starter receptors a new record is given, not a mapped address. The shared engine leaves this unset; the desk sets it after analyze(). */
+      /** True for the starter receptors a blank record or a bundled sample is given, not a mapped address. The shared engine leaves this unset; the desk sets it after analyze(). */
       sampleSeed?: boolean;
     }[];
   };

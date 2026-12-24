@@ -120,7 +120,7 @@ export function exportDamJson(dam: DamRecord, analysis: Analysis, shared: Shared
             arrival_max_hr: dam.resultsOfRecord.stats.arrivalMaxHr,
             cell_m: dam.resultsOfRecord.stats.cellM,
             warnings: dam.resultsOfRecord.warnings,
-            note: "The screen above ranks the receptors on this run's rasters. Breach and hydrograph are the desk's.",
+            note: `${analysis.flood.receptors.length ? "The screen above ranks the receptors on this run's rasters." : "No receptor is ranked on this run's rasters."} Breach and hydrograph are the desk's.`,
           },
         }
       : {}),

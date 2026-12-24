@@ -8,7 +8,10 @@
  * layout is tested without a browser. The button is src/components/crest/StudyReport.tsx.
  */
 import { buildPdf, type PdfImage, type PdfPage, type PdfText, wrap } from "./pdf.ts";
+import type { TerrainArea } from "./layer-of-record.ts";
+import { noVelocity } from "./paper.ts";
 import { roughnessOf } from "./routing.ts";
+import { receptorName } from "./samples.ts";
 import { aepWords, channelText, RAIN_ARI, rainDepth, rainRows, rainSourceText } from "./study-inputs.ts";
 import { ACCURACY_PRESETS, riverText, STUDY_TEMPLATES, stormText, type StudyCheck, type StudyChoice } from "./study.ts";
 import type { Analysis, DamRecord, HazardResult, ResultsOfRecord } from "./types.ts";
@@ -45,6 +48,8 @@ export type ReportInput = {
   /** The one Manning's n the flood model uses without land cover (Settings), default 0.05. */
   modelN?: number;
   ref?: ResultsOfRecord | null;
+  /** The terrain layer's area when that layer is the record; depth, speed and reach stay the schematic strip's. */
+  terrain?: TerrainArea | null;
   hazard?: HazardResult | null;
   map?: { jpeg: Uint8Array; width: number; height: number; note?: string } | null;
   version: string;
@@ -303,13 +308,19 @@ export function studyReportPages(o: ReportInput): PdfPage[] {
   // 6 Results.
   L.heading("6. Results");
   const s = o.ref?.stats;
+  const terrain = s ? null : o.terrain;
+  const est = terrain ? "desk estimate, schematic strip" : "desk estimate";
+  // No stations: the desk computed no flood (elevations missing), so its zeros are not results.
+  const none = !s && !result.flood.stations.length;
+  const speed = result.flood.maxVelocityFps;
   const resRows: string[][] = [
     ["Source of record", o.sourceLabel],
     ["Peak breach discharge", n0(b.peakCfs, 0, " cfs")],
-    ["Deepest flood (downstream)", s ? n0(s.peakDepthFt, 1, " ft") : `${n0(result.flood.maxDepthFt, 1, " ft")} (desk estimate)`],
-    ["Wet area", s ? n0(s.wetAc, 0, " ac") : `${n0(result.flood.acres, 0, " ac")} (desk estimate)`],
-    ["Fastest water", s?.maxVelocityFps != null ? n0(s.maxVelocityFps, 1, " ft/s") : `${n0(result.flood.maxVelocityFps, 1, " ft/s")} (desk estimate)`],
-    ["Farthest wet cell", s ? n0(s.farthestKm, 1, " km") : `${n0(result.flood.lengthM / 1000, 1, " km")} (desk reach)`],
+    ["Deepest flood (downstream)", s ? n0(s.peakDepthFt, 1, " ft") : none ? "not computed" : `${n0(result.flood.maxDepthFt, 1, " ft")} (${est})`],
+    ["Wet area", s ? n0(s.wetAc, 0, " ac") : terrain ? `${n0(terrain.acres, 0, " ac")} (${terrain.label})` : none ? "not computed" : `${n0(result.flood.acres, 0, " ac")} (${est})`],
+    // 0 means no speed: a run without a velocity raster, or no wet receptor. Say so, not a false 0.0.
+    ["Fastest water", s ? n0(s.maxVelocityFps, 1, " ft/s") : speed ? `${n0(speed, 1, " ft/s")} (${est})` : "not estimated"],
+    ["Farthest wet cell", s ? n0(s.farthestKm, 1, " km") : none ? "not computed" : `${n0(result.flood.lengthM / 1000, 1, " km")} (${terrain ? "desk reach, schematic strip" : "desk reach"})`],
   ];
   if (s?.arrivalMaxHr != null) resRows.push(["Latest arrival", n0(s.arrivalMaxHr, 1, " h")]);
   L.table(["Measure", "Value"], [190, BODY_W - 190], resRows);
@@ -318,18 +329,20 @@ export function studyReportPages(o: ReportInput): PdfPage[] {
   // 7 Structures and roads.
   L.heading("7. Affected structures and roads");
   const wet = result.flood.receptors.filter((r) => r.flooded && !r.unresolved).sort((a, b2) => b2.depthFt - a.depthFt);
-  if (!wet.length) L.para("No structure or road on the record is wet in the source of record.");
+  // No receptor ranked and the screen held at Review (elevations missing, 911 points not looked up): not a dry result.
+  if (!result.flood.receptors.length && result.screen.level === "Review") L.para(`Structures and roads were not screened: ${result.screen.label}.`);
+  else if (!wet.length) L.para("No structure or road on the record is wet in the source of record.");
   else {
     L.para(`${wet.length.toLocaleString("en-US")} wet (deepest first${wet.length > 40 ? ", first 40 shown" : ""}).`, 9);
     L.table(
       ["Name", "Kind", "km down", "Depth ft", "Speed ft/s", "Arrival h", "Counts as"],
       [150, 50, 52, 52, 56, 52, BODY_W - 412],
       wet.slice(0, 40).map((r) => [
-        r.name,
+        receptorName(r),
         r.kind,
         n0(r.distanceKm, 1),
         n0(r.depthFt, 1),
-        n0(r.velocityFps, 1),
+        noVelocity(result.flood) ? "-" : n0(r.velocityFps, 1),
         r.arrivalHr == null ? "-" : n0(r.arrivalHr, 1),
         r.ndClass ? `${r.ndClass}${r.zone ? `, TM 11 ${r.zone}` : ""}${r.needsJudgment ? ", needs a call" : ""}` : "does not count",
       ]),
@@ -378,6 +391,8 @@ export type SketchPlan = {
   damLine: { x: number; y: number }[];
   aoi: { x: number; y: number }[];
   marks: SketchMark[];
+  /** What the marks' colours mean. */
+  key: string;
   /** Scale bar: its length in pixels and what it stands for. */
   bar: { px: number; label: string };
 };
@@ -437,6 +452,9 @@ export function sketchPlan(dam: DamRecord, result: Analysis, w = 1200, h = 750):
     damLine: lineLL.map((p) => at(p[0], p[1])),
     aoi: aoiLL.map((p) => at(p[0], p[1])),
     marks,
+    key: result.flood.receptors.length
+      ? "Wet structures and roads: amber < 2 ft, red 2-6 ft, dark red > 6 ft; grey dry. No basemap."
+      : "Structures and roads in grey: not screened, so neither wet nor dry. No basemap.",
     bar: { px: nice * s, label: nice >= 1000 ? `${nice / 1000} km` : `${nice} m` },
   };
 }

@@ -690,7 +690,8 @@ export async function runStructure(s: Structure, deps: BatchDeps = {}): Promise<
         : "The 911 address points could not be looked up, so the structures in reach are unknown.";
       tri = { ...tri, recommendation: "uncertain", label: RECOMMENDATION_LABEL.uncertain, reasons: [why, ...tri.reasons], summary: `${RECOMMENDATION_LABEL.uncertain} (${tri.confidence} confidence). ${why}` };
     }
-    const routedAc = built.ok ? (built.cache.routed?.floodedAc ?? built.cache.stats.outlineAc) : null;
+    // The mapped area (0.1 ft or deeper), as the Flood step, the dashboard and the report give it.
+    const mappedAc = built.ok ? built.cache.stats.outlineAc : null;
     const flooded = result.flood.receptors.filter((r) => r.flooded && r.kind !== "road").length;
     return {
       row: {
@@ -701,7 +702,7 @@ export async function runStructure(s: Structure, deps: BatchDeps = {}): Promise<
         releasedAcFt: Number.isFinite(result.breach.volumeAcFt) ? Math.round(result.breach.volumeAcFt * 10) / 10 : null,
         peakCfs: Number.isFinite(result.breach.peakCfs) ? Math.round(result.breach.peakCfs) : null,
         layer: built.ok ? built.layer : null,
-        floodedAc: routedAc != null ? Math.round(routedAc * 10) / 10 : null,
+        floodedAc: mappedAc != null ? Math.round(mappedAc * 10) / 10 : null,
         screen: result.screen.level,
         screenLabel: result.screen.label,
         structuresInside: inside,

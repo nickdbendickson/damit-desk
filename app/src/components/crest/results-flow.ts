@@ -187,7 +187,9 @@ export function useStripOfRecord(dam: DamRecord, result: Analysis): {
 } {
   const run = useResults((s) => (dam.resultsOfRecord ? s.runs[runKey(dam.id, dam.resultsOfRecord.source)] : undefined));
   return useMemo(() => {
-    const desk = floodStrip(dam, result);
+    const drawn = floodStrip(dam, result);
+    // No stations: the desk computed no flood (elevations missing), which is not the same as a shallow one.
+    const desk = result.flood.stations.length ? drawn : { ...drawn, reason: `No flood strip: the desk flood is ${result.flood.engineLabel}.` };
     const rec = dam.resultsOfRecord;
     if (!rec) return { strip: desk.strip, reason: desk.reason, basis: "the schematic desk strip", pending: false, fromRun: false };
     if (run?.strip)

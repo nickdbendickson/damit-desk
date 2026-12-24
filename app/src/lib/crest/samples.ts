@@ -1,3 +1,4 @@
+import { isGenericSeed } from "./seeds.ts";
 import type { Analysis, DamGeometry, DamRecord, GeoJSONFeature, ReceptorSeed } from "./types";
 
 const point = (lon: number, lat: number): GeoJSONFeature => ({
@@ -246,9 +247,23 @@ export function blankDam(): DamRecord {
   };
 }
 
-/** Mark the starter receptors on an analysis. The shared engine stays free of this label. */
+/** The receptors the bundled samples start with. By id, so a sample already saved on a desk is labelled too. */
+const SAMPLE_SEED_IDS = new Set(SAMPLE_DAMS.flatMap((d) => d.receptors.map((r) => r.id)));
+
+/** A receptor's name for a list or a report, with the mark a starter receptor carries. */
+export function receptorName(r: { name: string; sampleSeed?: boolean }): string {
+  return r.sampleSeed ? `${r.name} (sample seed)` : r.name;
+}
+
+/** What a short heading calls a list of desk receptors: starter receptors are not 911 points or mapped structures. */
+export function receptorsAre(list: readonly { sampleSeed?: boolean }[]): string {
+  const seeds = list.filter((r) => r.sampleSeed).length;
+  return !seeds ? "911 / mapped" : seeds === list.length ? "starter" : "911 / mapped / starter";
+}
+
+/** Mark the starter receptors (a blank record's or a bundled sample's) on an analysis. The shared engine stays free of this label. */
 export function withSampleSeeds(dam: DamRecord, result: Analysis): Analysis {
-  const seeds = new Set(dam.receptors.filter((r) => r.source === "sample").map((r) => r.id));
+  const seeds = new Set(dam.receptors.filter((r) => r.source === "sample" || isGenericSeed(r) || SAMPLE_SEED_IDS.has(r.id)).map((r) => r.id));
   return {
     ...result,
     flood: {

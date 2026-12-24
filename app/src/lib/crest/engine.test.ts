@@ -93,6 +93,15 @@ test("blankDam leaves elevations blank and does not invent a local-datum offset"
   assert.ok(withSampleSeeds(d, a).flood.receptors.every((r) => r.sampleSeed));
 });
 
+test("every starter receptor of a bundled sample is labelled, an added one is not", () => {
+  for (const s of SAMPLE_DAMS) {
+    const mine = { ...s.receptors[0], id: "r-mine", name: "Surveyed house" };
+    const d = { ...s, receptors: [...s.receptors, mine] };
+    const got = withSampleSeeds(d, analyze(d)).flood.receptors.map((r) => [r.id, r.sampleSeed]);
+    assert.deepEqual(got, d.receptors.map((r) => [r.id, r.id !== "r-mine"]), s.name);
+  }
+});
+
 test("the Breach step's duration is the hydrograph's last time (Absaraka desk test 2026-11-21)", () => {
   // The desk showed 2.48 hr next to a hydrograph.csv ending at 1.78 hr: the same series, read at two different
   // states of the record (before and after the surface area). Both come from one routed series.

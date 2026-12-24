@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { dashboardFlags, dashMethod } from "./dashboard.ts";
 import { analyze } from "./engine.ts";
 import { GATE_VOLUME_ACFT } from "./inundation.ts";
-import { adoptRunAsRecord, isLargeFlood, layerOfRecord, runnerWorklist, worklistCsv } from "./layer-of-record.ts";
+import { adoptRunAsRecord, isLargeFlood, layerOfRecord, runnerWorklist, terrainAreaOfRecord, worklistCsv } from "./layer-of-record.ts";
 import type { OutlineState, RoutedSummary } from "./outline.ts";
 import { SAMPLE_DAMS } from "./samples.ts";
 import type { DamRecord, ResultsOfRecord, ResultSource } from "./types.ts";
@@ -38,7 +38,7 @@ const routedSummary: RoutedSummary = {
   notes: [],
 };
 const ready = (layer: "outline" | "routed"): OutlineState =>
-  ({ state: "ready", outline: { type: "FeatureCollection", features: [] }, stats: { hitsCorridor: false }, builtAt: "", message: null, layer, routed: layer === "routed" ? routedSummary : undefined }) as unknown as OutlineState;
+  ({ state: "ready", outline: { type: "FeatureCollection", features: [] }, stats: { hitsCorridor: false, outlineAc: 8200 }, builtAt: "", message: null, layer, routed: layer === "routed" ? routedSummary : undefined }) as unknown as OutlineState;
 const none: OutlineState = { state: "build", message: "not built" };
 
 describe("layer of record", () => {
@@ -61,6 +61,17 @@ describe("layer of record", () => {
     const d = big();
     d.resultsOfRecord = ref("dsswise");
     assert.equal(layerOfRecord(d, analyze(d), ready("routed")).kind, "model");
+  });
+
+  it("the area reported for a terrain layer is the mapped one, and none for an imported run or the strip", () => {
+    const d = big();
+    const area = (o: OutlineState) => terrainAreaOfRecord(layerOfRecord(d, analyze(d), o), o);
+    // Not the routed layer's 9,415 ac, which also counts water shallower than 0.1 ft that the map leaves out.
+    assert.deepEqual(area(ready("routed")), { acres: 8200, label: "Routed terrain flood" });
+    assert.deepEqual(area(ready("outline")), { acres: 8200, label: "Terrain outline" });
+    assert.equal(area(none), null);
+    d.resultsOfRecord = ref();
+    assert.equal(area(ready("routed")), null);
   });
 
   it("without a run, a large dam is flagged as needing the Runner; a small dam is not", () => {
