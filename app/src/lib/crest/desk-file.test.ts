@@ -278,6 +278,17 @@ describe("dam.json", () => {
     assert.equal(untied.d.statedDatum, "");
     assert.ok(Number.isNaN(untied.d.demCrestFt));
     assert.match(untied.notes, /not tied to NAVD88/);
+    // The user's own datum note, which the rule of a real NAVD88 crest ends with, does not make it untied.
+    const own = open({ crest_ft: 1500, crest_datum: "NAVD88", datum_rule: "Elevations treated as NAVD88. 1998 plans, flagged for review; left unconverted." });
+    assert.equal(own.d.statedDatum, "NAVD88");
+    // Every rule the engine gives a crest it could not tie, written by the Report step without the whole record.
+    const local = { ...SAMPLE_DAMS[0], statedDatum: "Local" as const, crestFt: 100, streambedFt: 80 };
+    for (const d of [{ ...local, demCrestFt: Number.NaN }, { ...local, demCrestFt: 90 }, { ...local, demCrestFt: 9000 }]) {
+      const a = analyze(d);
+      const { crest_record: _, ...j } = JSON.parse(exportDamJson(d, a));
+      const r = ok(openDeskFile(JSON.stringify(j)));
+      assert.equal(r.dams[0].statedDatum, "", a.datum.rule);
+    }
     // One note for a breach bottom that cannot be used, and one for each choice the desk does not have.
     const odd = open({ crest_ft: 1500, crest_datum: "NAVD88", streambed_ft: "1478", method: "MacDonald", failure_mode: "overtop", county: 7 });
     assert.equal(odd.d.streambedFt, 1478);

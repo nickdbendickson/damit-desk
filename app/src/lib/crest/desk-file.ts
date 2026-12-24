@@ -279,8 +279,9 @@ export function recordFromDamJson(j: Obj, notes: string[]): DamRecord | null {
   // Only with an elevation it belongs to: the Report step writes crest_datum also when the crest is blank.
   if (crest || bed) {
     const datum = first(j, "crest_datum", "top_of_dam_datum", "streambed_datum");
-    // The Report step writes NAVD88 also for a crest it could not tie; its datum_rule says so.
-    const untied = /flagged for review|left unconverted/i.test(text(j.datum_rule, 4000) ?? "");
+    // The Report step writes NAVD88 also for a crest it could not tie; its datum_rule (engine.ts) says so in its first
+    // words. Only those count: the rule of a real NAVD88 crest ends with the user's own datum note.
+    const untied = /^(0–300 ft crest|NGVD29 stated), but /.test(text(j.datum_rule, 4000) ?? "");
     d.statedDatum = untied ? "" : datumFromText(datum);
     if (!d.statedDatum) {
       const why = untied
