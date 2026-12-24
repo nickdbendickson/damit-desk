@@ -156,6 +156,9 @@ function PaperSheet({
   const reviewList = reviewLoad?.list ?? null;
   const reviewed = reviewList ? reviewList.rows.filter((r) => r.decision) : [];
   const flags = paperFlagsCoded(result, runWarnings);
+  // No stations: the desk computed no flood (elevations missing), so its zeros are not results. A run's figures stand.
+  const none = !modelRun && !result.flood.stations.length;
+  const ranked = result.flood.receptors.length > 0;
   const deepest = [...result.flood.receptors]
     .filter((r) => r.flooded)
     .sort((a, b) => b.depthFt - a.depthFt)[0];
@@ -205,17 +208,21 @@ function PaperSheet({
           </tr>
           <tr>
             <th scope="row">Maximum depth in the valley</th>
-            <td>{num(result.flood.maxDepthFt, 1)} ft</td>
-            <td>{modelRun ? "deepest water downstream of the dam in the imported run's depth raster" : "deepest water on the section"}, not the depth at a desk receptor</td>
+            <td>{none ? "—" : `${num(result.flood.maxDepthFt, 1)} ft`}</td>
+            <td>
+              {none
+                ? result.flood.engineLabel
+                : `${modelRun ? "deepest water downstream of the dam in the imported run's depth raster" : "deepest water on the section"}, not the depth at a desk receptor`}
+            </td>
           </tr>
           <tr>
             <th scope="row">Depth at the deepest desk receptor</th>
-            <td>{deepest ? `${num(deepest.depthFt, 2)} ft` : "none wet"}</td>
-            <td>{deepest ? receptorName(deepest) : "no desk receptor wet"}</td>
+            <td>{deepest ? `${num(deepest.depthFt, 2)} ft` : ranked ? "none wet" : "—"}</td>
+            <td>{deepest ? receptorName(deepest) : ranked ? "no desk receptor wet" : "no desk receptor screened"}</td>
           </tr>
           <tr>
             <th scope="row">Inundated area</th>
-            <td>{num(terrain ? terrain.acres : result.flood.acres, 0)} acres</td>
+            <td>{none && !terrain ? "—" : `${num(terrain ? terrain.acres : result.flood.acres, 0)} acres`}</td>
             <td>{terrain ? terrain.label : result.flood.engineLabel}</td>
           </tr>
           {metrics.map((m) => (
@@ -288,7 +295,12 @@ function PaperSheet({
             </table>
           </div>
         ) : (
-          <p>No mapped structure is wet.</p>
+          // No receptor ranked and the screen held at Review: not a dry result.
+          <p>
+            {!ranked && result.screen.level === "Review"
+              ? `Structures were not screened: ${result.screen.label}.`
+              : "No mapped structure is wet."}
+          </p>
         )}
         {total > shown ? (
           <p className="fine">

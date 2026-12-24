@@ -36,12 +36,17 @@ export type PaperRow = {
 
 type Receptor = Analysis["flood"]["receptors"][number];
 
-function row(r: Receptor): PaperRow {
+/** An imported run without a velocity raster (results.ts analysisOfRecord): its receptors' 0 ft/s is no speed at all. */
+export function noVelocity(flood: Pick<Analysis["flood"], "velocityBasis">): boolean {
+  return /: no velocity raster$/.test(flood.velocityBasis);
+}
+
+function row(r: Receptor, noVel: boolean): PaperRow {
   return {
     name: receptorName(r),
     kind: r.kind,
     depth: r.unresolved ? "unresolved" : r.flooded ? num(r.depthFt, 2) : "dry",
-    vel: r.flooded ? num(r.velocityFps, 2) : "—",
+    vel: r.flooded && !noVel ? num(r.velocityFps, 2) : "—",
     front: r.arrivalHr == null ? "—" : num(r.arrivalHr, 2),
     peak: "—",
     dem: "—",
@@ -61,7 +66,7 @@ export function paperRows(
   cap = PAPER_ROW_CAP,
 ): { rows: PaperRow[]; shown: number; total: number } {
   const all = affected(result);
-  const rows = all.slice(0, cap).map(row);
+  const rows = all.slice(0, cap).map((r) => row(r, noVelocity(result.flood)));
   return { rows, shown: rows.length, total: all.length };
 }
 
@@ -170,7 +175,7 @@ export function receptorCsv(result: Analysis): string {
   ];
   const lines = [head.join(",")];
   for (const r of [...result.flood.receptors].sort((a, b) => b.depthFt - a.depthFt)) {
-    const p = row(r);
+    const p = row(r, noVelocity(result.flood));
     lines.push(
       [
         p.name,

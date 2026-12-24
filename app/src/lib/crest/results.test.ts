@@ -258,6 +258,40 @@ describe("source of record", () => {
     assert.equal(j.source_of_record.peak_depth_ft, 9);
   });
 
+  it("keeps the desk's Review when there is no receptor to rank, instead of reading Low", () => {
+    for (const blank of [{ statedDatum: "" as const }, { crestFt: Number.NaN, streambedFt: Number.NaN }]) {
+      const d = dam();
+      d.resultsOfRecord = ref(d, 6); // the run is 6 ft deep at every receptor
+      assert.equal(analysisOfRecord(d, analyze(d)).result.screen.level, "High");
+      Object.assign(d, blank, { classOfRecord: "Low" });
+      const a = analyze(d);
+      const { result } = analysisOfRecord(d, a);
+      assert.equal(result.flood.receptors.length, 0);
+      assert.equal(result.screen.level, "Review");
+      assert.equal(result.screen.label, "Review (elevations missing)");
+      assert.equal(result.screen.classOfRecord, "Low");
+      assert.equal(result.flood.acres, 100, "the run's own area stays");
+      assert.ok(result.screen.reasons.some((l) => /^Elevations missing/.test(l)));
+      assert.ok(result.screen.reasons.some((l) => /^Source of record: LISFLOOD-FP .* No receptor is ranked on it/.test(l)));
+      assert.ok(!result.screen.reasons.some((l) => /Receptor depths are|uses an imported model run/.test(l)), "nothing was screened on the run");
+      assert.deepEqual(result.screen.reasons.filter((l) => /^Class of record/.test(l)), ["Class of record: Low. This screen (Review (elevations missing)) is not the class of record."]);
+      assert.match(JSON.parse(exportDamJson(d, result)).source_of_record.note, /^No receptor is ranked/);
+      assert.equal(a.screen.reasons.length, 1, "the desk's own analysis is not changed");
+    }
+  });
+
+  it("names the class of record against the Review, not against the Low under it, when the 911 points are not looked up", () => {
+    const d = dam();
+    d.resultsOfRecord = ref(d, 6);
+    Object.assign(d, { receptors: [], receptorSource: "nd911", nd911AutoAdded: undefined, classOfRecord: "ND HIGH" });
+    const { screen } = analysisOfRecord(d, analyze(d)).result;
+    assert.equal(screen.label, "Review (911 points not looked up)");
+    assert.deepEqual(screen.reasons.filter((l) => /^Class of record/.test(l)), ["Class of record: ND HIGH. This screen (Review (911 points not looked up)) is not the class of record."]);
+    // A record that truly has no receptors is still Low: only a hold is kept.
+    Object.assign(d, { receptorSource: undefined });
+    assert.equal(analysisOfRecord(d, analyze(d)).result.screen.level, "Low");
+  });
+
   it("marks receptors outside the run as unresolved and flags disagreements", () => {
     const d = dam();
     const a = analyze(d);

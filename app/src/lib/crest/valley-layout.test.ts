@@ -173,6 +173,8 @@ describe("corridorLayout", () => {
     assert.equal(L.summary.reach, "Nothing wet");
     assert.equal(L.summary.wet, "0 of 0");
     assert.equal(L.summary.firstArrival, "—");
+    // No stations at all: the flood was not computed, which is not a dry result.
+    assert.equal(corridorLayout({ ...f, stations: [] }).summary.reach, "—");
   });
 });
 

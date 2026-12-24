@@ -65,6 +65,13 @@ describe("Style 3 paper report", () => {
     assert.equal(receptorCsv(marked).split("\n").filter((l) => l.includes("(sample seed)")).length, marked.flood.receptors.length);
   });
 
+  it("prints a dash for speed when the imported run has no velocity raster", () => {
+    const still = { ...result, flood: { ...result.flood, velocityBasis: "LISFLOOD-FP: no velocity raster", receptors: result.flood.receptors.map((r) => ({ ...r, velocityFps: 0 })) } };
+    const { rows } = paperRows(still);
+    assert.ok(rows.length > 0);
+    assert.ok(rows.every((r) => r.vel === "—"), rows.map((r) => r.vel).join());
+    assert.ok(paperRows(result).rows.some((r) => /^\d/.test(r.vel)));
+  });
   it("caps the printed rows but the CSV has every structure and the disclaimer", () => {
     const many: Analysis = {
       ...result,

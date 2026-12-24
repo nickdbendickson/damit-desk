@@ -1217,6 +1217,8 @@ function FloodStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof 
   useEffect(() => setMounted(true), []);
   const onGeometry = useCallback((geometry: DamGeometry) => update({ geometry }), [update]);
   const { strip, outline, ol, against, lookup, plss, nd911, basis } = useFloodAreas(dam, result);
+  // No stations: the desk computed no flood (elevations missing), so its zeros are not results.
+  const computed = result.flood.stations.length > 0;
   // The saved page's header gives the record's numbers, as the Report's does; the stats on this step stay the strip's.
   const rec = useAnalysisOfRecord(dam, result);
   const view = useRef<HTMLElement>(null);
@@ -1284,12 +1286,14 @@ function FloodStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof 
           <p className="text-sm text-muted">
             Draw the dam line, reservoir point, breach point, and downstream area (DSS-WISE style). Then see the
             schematic flood: {result.flood.engineLabel}. Receptors are seeds on this valley, not an inventory. Desk
-            reach {num(result.flood.lengthM / 1000, 1)} km
-            {result.flood.reachSource === "user"
-              ? " (set by you)"
-              : result.flood.reachSource === "aoi"
-                ? " (to where the valley leaves the downstream area)"
-                : " (to the 0.1 ft wet limit)"}
+            reach {computed ? `${num(result.flood.lengthM / 1000, 1)} km` : "—"}
+            {!computed
+              ? " (not computed)"
+              : result.flood.reachSource === "user"
+                ? " (set by you)"
+                : result.flood.reachSource === "aoi"
+                  ? " (to where the valley leaves the downstream area)"
+                  : " (to the 0.1 ft wet limit)"}
             ; receptors past it{result.flood.aoi?.applied ? " or outside the downstream area" : ""} are unresolved.
           </p>
           <p className="text-xs text-muted">Velocity: {result.flood.velocityBasis}</p>
@@ -1324,6 +1328,7 @@ function FloodStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof 
             result={rec.result}
             terrain={terrainAreaOfRecord(layerOfRecord(dam, result, outline), outline)}
             run={rec.ref ? rec.label : null}
+            mapStrip={strip.strip ? (strip.fromRun ? "run" : "desk") : null}
           />
         </div>
       </div>
@@ -1415,6 +1420,7 @@ function FloodStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof 
                   lon={dam.lon}
                   onChange={onGeometry}
                   strip={strip.strip}
+                  stripRun={strip.fromRun ? rec.label : null}
                   stripMessage={strip.reason}
                   plss={plss.state === "ready" ? plss.table.rows : null}
                   plssMessage={plss.state === "ready" ? null : plss.message}
@@ -1438,8 +1444,8 @@ function FloodStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof 
         <ValleyMap flood={result.flood} />
       </div>
       <div className="grid grid-cols-3 gap-px overflow-hidden rounded-sm bg-line">
-        <Stat k="Schematic max depth" v={`${num(result.flood.maxDepthFt, 1)} ft`} />
-        <Stat k="Schematic wet area" v={`${num(result.flood.acres, 0)} ac`} />
+        <Stat k="Schematic max depth" v={computed ? `${num(result.flood.maxDepthFt, 1)} ft` : "—"} />
+        <Stat k="Schematic wet area" v={computed ? `${num(result.flood.acres, 0)} ac` : "—"} />
         {/* 0 means no receptor velocity was estimated (none entered, or none flooded) — show "—", not a false 0.0. */}
         <Stat k="Fastest seed (est.)" v={result.flood.maxVelocityFps ? `${num(result.flood.maxVelocityFps, 1)} ft/s` : "—"} />
       </div>
@@ -2191,7 +2197,7 @@ function ReportStep({ dam, result: deskResult }: { dam: DamRecord; result: Retur
           <p className="text-sm" data-testid="report-source">
             Source of record: <span className="font-medium">{label}</span>
             {ref
-              ? ` (imported ${ref.importedAt.slice(0, 10)}; ${ref.files.join(", ")}). Depths, wet area, velocities and the screen are from this run; breach and hydrograph are the desk's.`
+              ? ` (imported ${ref.importedAt.slice(0, 10)}; ${ref.files.join(", ")}). ${result.flood.receptors.length ? "Depths, wet area, velocities and the screen are from this run" : "Depth, wet area and velocity are from this run, and no receptor is screened on it"}; breach and hydrograph are the desk's.`
               : terrain
                 ? ` (${terrain.label}). The schematic strip is the fallback.`
                 : " (schematic valley). Import a model run on the Results step to use it instead."}

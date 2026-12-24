@@ -7,7 +7,7 @@ import { describe, it } from "node:test";
 import { analyze } from "./engine.ts";
 import { buildPdf, LETTER_LANDSCAPE, winAnsi, wrap } from "./pdf.ts";
 import { SAMPLE_DAMS } from "./samples.ts";
-import { DISCLAIMER, pdfSlices, pictureBox, RUN_DISCLAIMER, RUN_FLOOD_DISCLAIMER, viewFileName, viewFooter, viewHeader, type ViewMeta, viewPdfPages } from "./viewexport.ts";
+import { DISCLAIMER, pdfSlices, pictureBox, RUN_DISCLAIMER, runFloodDisclaimer, viewFileName, viewFooter, viewHeader, type ViewMeta, viewPdfPages } from "./viewexport.ts";
 
 // An 8 × 4 baseline JPEG (what canvas.toBlob("image/jpeg") gives, only smaller).
 const JPEG = Uint8Array.from(Buffer.from("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAAEAAgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDnKKKK+/PhD//Z", "base64"));
@@ -92,12 +92,28 @@ describe("view export layout", () => {
     // An imported run's figures carry its name. The Report page is all the run's; the Flood page's picture is not.
     assert.match(viewHeader({ ...meta, run: "LISFLOOD-FP" }).results, /Flooded area [\d,]+ ac \(LISFLOOD-FP\) · Max depth [\d.]+ ft \(LISFLOOD-FP\) · /);
     assert.deepEqual(viewFooter("", [], { kind: "report", run: "LISFLOOD-FP" }), [RUN_DISCLAIMER]);
-    assert.deepEqual(viewFooter("", [], { kind: "flood", run: "LISFLOOD-FP" }), [RUN_FLOOD_DISCLAIMER]);
+    // The Flood page's footer says whose strip the map draws, and nothing about a strip when there is none.
+    const foot = (mapStrip: ViewMeta["mapStrip"]) => viewFooter("", [], { kind: "flood", run: "LISFLOOD-FP", mapStrip }).join(" ");
+    assert.match(foot("run"), /The flood strip on the map, when shown, is from the model run loaded in this session/);
+    assert.match(foot("desk"), /The flood strip on the map, when shown, is the desk's schematic one\./);
+    assert.doesNotMatch(foot(null), /strip/);
+    assert.equal(foot(null), runFloodDisclaimer(null));
     assert.deepEqual(viewFooter("", [], { kind: "flood", run: null }), [DISCLAIMER]);
     // A run without a velocity raster has no speed: a dash, never 0.0 ft/s.
     const still = { ...meta.result, flood: { ...meta.result.flood, maxVelocityFps: 0 } };
     assert.match(viewHeader({ ...meta, result: still, run: "LISFLOOD-FP" }).results, / · Max velocity — \(LISFLOOD-FP\) · /);
     assert.match(viewHeader({ ...meta, result: still }).results, / · Max velocity \(est\.\) — · /);
+  });
+
+  it("header: dashes, not zeros, when the desk computed no flood", () => {
+    const bare = { ...structuredClone(dam), statedDatum: "" as const };
+    const result = analyze(bare);
+    assert.equal(result.flood.stations.length, 0);
+    const none = viewHeader({ ...meta, dam: bare, result }).results;
+    assert.match(none, / — cfs · Flooded area — · Max depth — · Max velocity \(est\.\) — · Wet receptors — · Screen: Review \(elevations missing\)$/);
+    // A run's area and depth still stand, but no receptor was ranked on it.
+    const run = { ...result, flood: { ...result.flood, acres: 812, maxDepthFt: 12.3 } };
+    assert.match(viewHeader({ ...meta, result: run, run: "LISFLOOD-FP" }).results, /812 ac \(LISFLOOD-FP\) · Max depth 12\.3 ft \(LISFLOOD-FP\) · .* · Wet receptors — · /);
   });
 
   it("footer: map credits as on the map, capture notes first, the disclaimer last", () => {

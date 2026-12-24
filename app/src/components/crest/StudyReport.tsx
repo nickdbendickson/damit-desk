@@ -93,7 +93,7 @@ function drawSketch(plan: SketchPlan): HTMLCanvasElement {
   g.fillText("N ↑", plan.w - 60, 36);
   g.font = "14px Helvetica, Arial, sans-serif";
   g.fillStyle = "#475569";
-  g.fillText("Wet structures and roads: amber < 2 ft, red 2-6 ft, dark red > 6 ft; grey dry. No basemap.", 30, plan.h - 52);
+  g.fillText(plan.key, 30, plan.h - 52);
   return c;
 }
 

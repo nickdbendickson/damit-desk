@@ -6,7 +6,11 @@
   record, the dashboard, the guided setup, the report, the Study report, the saved Flood and Report pages and the batch
   table give its mapped area (0.1 ft or deeper), as the Flood step and the map do. Batch rows saved earlier keep their
   old, larger figure until the batch runs again. A saved page names where its area and depth come from, and the saved
-  Flood page of a dam with an imported run gives the run's numbers. The dashboard and the report name the deepest water
+  Flood page of a dam with an imported run gives the run's numbers and says whose strip the map draws; the map's legend
+  no longer calls a loaded run's depths schematic. With an imported run and the crest, breach bottom or datum blank, the
+  screen read Low on the dashboard, the Screen step and the reports; it now stays at *Review (elevations missing)*, and
+  the Flood step and both reports show a dash, not zeros, for a flood that was not computed, and say when no structure
+  was screened. A run without a velocity raster shows a dash for speed, not 0. The dashboard and the report name the deepest water
   in the valley apart from the depth at the deepest desk receptor. Starter receptors, the made-up ones a bundled sample
   or an older saved dam still carries, are marked *(sample seed)* on the Screen step, the dashboard and in both reports.
   The guided map shows North Dakota, and says so, until the dam has a location, typed or drawn; the guided Dam record

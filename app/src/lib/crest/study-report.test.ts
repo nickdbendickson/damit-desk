@@ -72,6 +72,24 @@ describe("study report", () => {
     const marked = allText(input({ dam, result: withSampleSeeds(dam, analyze(dam)) }));
     assert.match(marked, /\(sample seed\)/);
   });
+  it("never prints a false zero or an all-clear for a flood that was not computed", () => {
+    const dam: DamRecord = { ...sample(), statedDatum: "" };
+    const t = allText(input({ dam }));
+    assert.equal(t.match(/not computed/g)?.length, 3, "depth, area and reach");
+    assert.match(t, /not estimated/);
+    // With or without receptors on the record: a dam just filled from the inventory has none yet.
+    for (const o of [t, allText(input({ dam: { ...dam, receptors: [] } }))]) {
+      assert.match(o, /were not screened: Review \(elevations missing\)/);
+      assert.doesNotMatch(o, /is wet in the source of record/);
+    }
+    const mapped = { ...dam, lat: 47, lon: -97.4, receptors: dam.receptors.map((r, i) => ({ ...r, lat: 47 + i / 1000, lon: -97.4 })) };
+    assert.match(sketchPlan(mapped, analyze(mapped))!.key, /not screened/);
+    const tied = { ...mapped, statedDatum: sample().statedDatum };
+    assert.match(sketchPlan(tied, analyze(tied))!.key, /grey dry/);
+    // A run without a velocity raster gives no speed, and the desk's is not passed off as the run's.
+    const still = { ...RUN, stats: { ...RUN.stats, maxVelocityFps: null } };
+    assert.doesNotMatch(allText(input({ ref: still })), /ft\/s \(desk estimate\)/);
+  });
   it("names where each input came from", () => {
     const t = allText(input());
     assert.match(t, /Dam height/);
