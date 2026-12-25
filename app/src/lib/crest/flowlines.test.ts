@@ -29,7 +29,7 @@ describe("flowlineUrl and parseFlowlines", () => {
     assert.deepEqual(r.lines, [[[0, 0], [1, 1]], [[2, 2], [3, 3]], [[0, 0], [2, 0]]]);
     assert.ok(r.more);
     assert.ok(parseFlowlines({ features: [], properties: { exceededTransferLimit: true } }).more);
-    assert.deepEqual(parseFlowlines(null), { lines: [], more: false });
+    assert.deepEqual(parseFlowlines(null), { lines: [], more: false, received: 0 });
   });
 });
 
@@ -43,8 +43,34 @@ describe("fetchFlowlines", () => {
     });
     assert.equal(lines.length, 2);
     assert.equal(urls.length, 2);
-    assert.equal(new URL(urls[1]).searchParams.get("resultOffset"), "2000");
+    // the second page starts where the first ended (1 feature received), not at the requested page of 2000
+    assert.equal(new URL(urls[1]).searchParams.get("resultOffset"), "1");
     await assert.rejects(fetchFlowlines([0, 0, 1, 1], async () => ({ ok: false, status: 429, json: async () => ({}) })), /answered 429/);
+  });
+  it("a service with maxRecordCount 1000 (flagged short pages): every line, no gap between pages", async () => {
+    const all = Array.from({ length: 2500 }, (_, i) => ({
+      geometry: { type: "LineString", coordinates: [[i, 0], [i, 1]] },
+    }));
+    const urls: string[] = [];
+    const lines = await fetchFlowlines([0, 0, 1, 1], async (url) => {
+      urls.push(url);
+      const off = Number(new URL(url).searchParams.get("resultOffset"));
+      const feats = all.slice(off, off + 1000); // the server's own limit, below the requested 2000
+      const more = off + 1000 < all.length;
+      return { ok: true, status: 200, json: async () => ({ features: feats, exceededTransferLimit: more }) };
+    });
+    assert.deepEqual(urls.map((u) => new URL(u).searchParams.get("resultOffset")), ["0", "1000", "2000"]);
+    assert.equal(lines.length, 2500, "lines 1000..1999 were skipped when the offset advanced by 2000");
+    assert.deepEqual(lines[1500], [[1500, 0], [1500, 1]]);
+  });
+  it("stops on an empty flagged page so a stuck service cannot spin", async () => {
+    const urls: string[] = [];
+    const lines = await fetchFlowlines([0, 0, 1, 1], async (url) => {
+      urls.push(url);
+      return { ok: true, status: 200, json: async () => ({ features: [], exceededTransferLimit: true }) };
+    });
+    assert.equal(urls.length, 1);
+    assert.equal(lines.length, 0);
   });
 });
 

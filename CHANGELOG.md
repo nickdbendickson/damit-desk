@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Crest: ArcGIS lookups advance `resultOffset` by the records received, not by the requested page size (a service whose maxRecordCount is lower skipped the records between the two).** `fetchNd911` asked page n from `n * 2000` while continuing on a flagged short page, so a service limited to 1,000 rows lost records 1,000-1,999 of every page; `fetchPlss` had the same gap with a page of 1,000. Both now continue from the count received, and the too-many-pages message names the pages and records read. The 3DHP flowline fetch had the same skip (`offset += 2000`) and now advances by the features received, stops on an empty flagged page, and keeps paging on a full page when `f=geojson` omits `exceededTransferLimit`. Port of DWR_Plugins 29cf3636 and 8ac0962a. Tests in `nd911.test.ts`, `plss.test.ts` and `flowlines.test.ts`.
 - **Crest first-dam setup (DWR_Plugins a233c294, #773).** One flooded area for a terrain layer: when that layer is the
   record, the dashboard, the guided setup, the report, the Study report, the saved Flood and Report pages and the batch
   table give its mapped area (0.1 ft or deeper), as the Flood step and the map do. Batch rows saved earlier keep their
