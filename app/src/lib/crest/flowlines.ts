@@ -44,43 +44,33 @@ export function flowlineUrl(bbox: readonly [number, number, number, number], off
   return `${FLOWLINE_SERVICE}/query?${q.toString()}`;
 }
 
-/** The lines out of a GeoJSON page (LineString and MultiLineString), the feature count received, and whether the service says more remain. */
-export function parseFlowlines(j: unknown): { lines: FlowLine[]; more: boolean; received: number } {
+/** The lines out of a GeoJSON page (LineString and MultiLineString), and whether the service says more remain. */
+export function parseFlowlines(j: unknown): { lines: FlowLine[]; more: boolean } {
   const o = j as { features?: { geometry?: { type?: string; coordinates?: unknown } }[]; exceededTransferLimit?: boolean; properties?: { exceededTransferLimit?: boolean } };
-  const feats = o?.features ?? [];
   const lines: FlowLine[] = [];
-  for (const f of feats) {
+  for (const f of o?.features ?? []) {
     const g = f?.geometry;
     const ok = (p: unknown): p is [number, number] => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]);
     if (g?.type === "LineString" && Array.isArray(g.coordinates)) lines.push((g.coordinates as unknown[]).filter(ok).map((p) => [p[0], p[1]]));
     else if (g?.type === "MultiLineString" && Array.isArray(g.coordinates))
       for (const l of g.coordinates as unknown[][]) if (Array.isArray(l)) lines.push(l.filter(ok).map((p) => [p[0], p[1]]));
   }
-  return { lines: lines.filter((l) => l.length >= 2), more: !!(o?.exceededTransferLimit ?? o?.properties?.exceededTransferLimit), received: feats.length };
+  return { lines: lines.filter((l) => l.length >= 2), more: !!(o?.exceededTransferLimit ?? o?.properties?.exceededTransferLimit) };
 }
 
 /** Read the waterbody connectors crossing a box from 3DHP, page by page. Throws on a failed read. */
 export async function fetchFlowlines(bbox: readonly [number, number, number, number], fetchFn?: Fetch): Promise<FlowLine[]> {
   const f = fetchFn ?? (fetch as unknown as Fetch);
   const out: FlowLine[] = [];
-  const pageSize = 2000;
-  // resultOffset advances by the features actually received, not by pageSize: a service whose maxRecordCount is
-  // below 2000 answers a flagged short page, and jumping by 2000 would skip the records in between.
-  let offset = 0;
-  while (offset < FLOWLINE_MAX_FEATURES) {
+  for (let offset = 0; offset < FLOWLINE_MAX_FEATURES; offset += 2000) {
     const ctl = typeof AbortController !== "undefined" ? new AbortController() : null;
     const timer = ctl ? setTimeout(() => ctl.abort(), 60_000) : null;
     try {
-      const res = await f(flowlineUrl(bbox, offset, pageSize), ctl ? { signal: ctl.signal } : undefined);
+      const res = await f(flowlineUrl(bbox, offset), ctl ? { signal: ctl.signal } : undefined);
       if (!res.ok) throw new Error(`The 3DHP flowline service answered ${res.status}.`);
       const page = parseFlowlines(await res.json());
       out.push(...page.lines);
-      // Keep paging while the service flags more OR it returned a full page: f=geojson can omit
-      // exceededTransferLimit, so a full page is the reliable "there may be more" signal. An empty page ends
-      // the loop even if the flag is set, so a stuck service cannot spin.
-      const more = page.more || page.received >= pageSize;
-      if (!more || page.received === 0) break;
-      offset += page.received;
+      if (!page.more) break;
     } finally {
       if (timer) clearTimeout(timer);
     }

@@ -96,7 +96,7 @@
     "src/lib/crest/fill.ts": "ed8f231aeb2c05e97beb8b4068bfff44a5f526bad50a3ea70f68eff4d10a5253",
     "src/lib/crest/flood-engines.ts": "e45181d88baa5dd80a3ecb4e9664b4a1c4399668bd128edef5af8fbb53b303c4",
     "src/lib/crest/floodstrip.ts": "d0e1ac44ad7af9e8f3bd303d5f8d91cc56dde73cbe474233f8f159a80e850728",
-    "src/lib/crest/flowlines.ts": "9915a73125d3d173f92fe3201f6e3ca7058df6e81100adbade2dfa37d3bead15",
+    "src/lib/crest/flowlines.ts": "72afa6dc3d34bb47cf0e4fe27b3d96eaded31eebe3c61fa7e8e2627949009b82",
     "src/lib/crest/format.ts": "a4e6e8dff2d56ed51c10a65f5c7ac7578a361c1e73e511dbc855758baa0ef68d",
     "src/lib/crest/geo-simplify.ts": "e62feab76962250296caaff5961ff7887660428b66a6ab91ffb9cb12ca2f1bb6",
     "src/lib/crest/guided.ts": "0be428e678160aa4662407b5d7ed27065607aa07abbf0c12df19bb4a878a424c",
