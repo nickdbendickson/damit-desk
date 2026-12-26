@@ -141,7 +141,7 @@ export const SAMPLE_DAMS: DamRecord[] = ([
     demCrestFt: 1071.09,
     classOfRecord: "ND MEDIUM (NID hazard Significant)",
     sampleNote:
-      "Sample with generic receptor seeds, not the DWR-2801 benchmark structures. The generic Farmstead falls in the ACER TM 11 judgment zone, so this desk screen reads Medium by rule (judgment-zone homes are Medium). With the old option (judgment zone counted as probable loss of life) it reads High (flagged). The desk screen is not the class of record (ND MEDIUM / TM11 Significant).",
+      "Sample with generic receptor seeds, not the DWR-2801 benchmark structures. The generic Farmstead falls in the ACER TM 11 judgment zone, so this desk screen reads Medium by rule (judgment-zone homes are Medium). With the old option (judgment zone counted as probable loss of life) it reads High (flagged). The desk screen is not the class of record (ND MEDIUM; NID hazard Significant).",
     lat: 46.98364,
     lon: -97.39064,
     geometry: ND00199_GEOMETRY,
