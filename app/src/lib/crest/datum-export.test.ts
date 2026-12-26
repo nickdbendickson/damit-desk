@@ -265,6 +265,9 @@ describe("sample note, DEM crest check and store key", () => {
     assert.match(a.screen.classOfRecord ?? "", /^ND MEDIUM \(NID hazard Significant\)/);
     assert.match(a.screen.reasons[0], /^Class of record: ND MEDIUM .*is not the class of record\.$/);
     assert.match(sample.sampleNote ?? "", /generic receptor seeds.*Medium by rule.*High \(flagged\).*not the class of record/);
+    assert.match(sample.sampleNote ?? "", /ACER TM 11 judgment zone/);
+    assert.doesNotMatch(sample.sampleNote ?? "", /TM11/);
+    assert.match(sample.sampleNote ?? "", /NID hazard Significant/);
     const old = analyze({ ...sample, judgmentAsProbable: true });
     assert.equal(old.screen.level, "High");
     assert.equal(old.screen.label, "High (flagged: judgment zone)");
