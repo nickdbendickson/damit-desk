@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **ND00199 sample note: class of record wording.** The Screen note still said the class of record was "ND MEDIUM / TM11 Significant". It now matches the sample's class of record: ND MEDIUM, NID hazard Significant. The TM 11 judgment-zone wording in the same note is unchanged.
+- **ND00199 sample note: class of record wording.** The Screen note still said the class of record was "ND MEDIUM / TM11 Significant". It now matches the sample's class of record: ND MEDIUM, NID hazard Significant. The TM 11 judgment-zone wording in the same note is unchanged. A saved desk whose ND00199 note is still the old text is updated in place (store version 6); an edited note is kept.
 - **Crest: ArcGIS lookups advance `resultOffset` by the records received, not by the requested page size (a service whose maxRecordCount is lower skipped the records between the two).** `fetchNd911` asked page n from `n * 2000` while continuing on a flagged short page, so a service limited to 1,000 rows lost records 1,000-1,999 of every page; `fetchPlss` had the same gap with a page of 1,000. Both now continue from the count received, and the too-many-pages message names the pages and records read. Port of DWR_Plugins 29cf3636 and 8ac0962a. Tests in `nd911.test.ts` and `plss.test.ts`. The 3DHP flowline fetch still advances by 2,000: `flowlines.ts` is shared engine core and must stay byte-identical with damit.
 - **Crest first-dam setup (DWR_Plugins a233c294, #773).** One flooded area for a terrain layer: when that layer is the
   record, the dashboard, the guided setup, the report, the Study report, the saved Flood and Report pages and the batch

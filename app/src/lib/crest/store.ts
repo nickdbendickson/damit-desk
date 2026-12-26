@@ -215,10 +215,12 @@ export const useDesk = create<DeskState>()(
     // NID ID). The fictional samples stay.
     // version 5 (field test 2026-12-01): the bundled samples carry isSample (the "Sample" badge) and the desk keeps
     // each dam's step (stepByDam, guidedByDam).
+    // version 6 (nightly audit 2026-12-26): the ND00199 sample note no longer claims "TM11 Significant"; an unedited
+    // old note is updated in place.
     {
       name: "crest-desk-v2",
       skipHydration: true,
-      version: 5,
+      version: 6,
       migrate: migrateDesk,
       storage: createJSONStorage(() => deskStorage),
       partialize: (s) => persistedDesk(s) as unknown as DeskState,
@@ -273,6 +275,8 @@ export function applyPatch(d: DamRecord, patch: Partial<DamRecord>): DamRecord {
 const OLD_ND00199_CLASS = "ND MEDIUM / TM11 Significant (DWR-2801 benchmark)";
 const OLD_ND00199_DATUM_NOTE =
   "Crest converted from NGVD29 1070.0 ft (DWR Dams file; +1.09 ft VERTCON at the site); do not shift again.";
+const OLD_ND00199_SAMPLE_NOTE =
+  "Sample with generic receptor seeds, not the DWR-2801 benchmark structures. The generic Farmstead falls in the ACER TM 11 judgment zone, so this desk screen reads Medium by rule (judgment-zone homes are Medium). With the old option (judgment zone counted as probable loss of life) it reads High (flagged). The desk screen is not the class of record (ND MEDIUM / TM11 Significant).";
 
 /** Persisted desk state from an older version -> current. Only rewrites an unedited ND00199 sample. */
 export function migrateDesk(persisted: unknown, version: number): DeskState {
@@ -317,6 +321,12 @@ export function migrateDesk(persisted: unknown, version: number): DeskState {
     // The records with a bundled sample's own id are those samples (a user record never takes one of these ids).
     const ids = new Set(SAMPLE_DAMS.map((d) => d.id));
     state.dams = state.dams.map((d) => (ids.has(d.id) && d.isSample !== true ? { ...d, isSample: true } : d));
+  }
+  if (version < 6 && Array.isArray(state.dams)) {
+    const now = SAMPLE_DAMS.find((d) => d.id === "nd00199");
+    state.dams = state.dams.map((d) =>
+      now && d.id === "nd00199" && d.sampleNote === OLD_ND00199_SAMPLE_NOTE ? { ...d, sampleNote: now.sampleNote } : d,
+    );
   }
   state.stepByDam ??= {};
   state.guidedByDam ??= {};

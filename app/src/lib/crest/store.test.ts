@@ -78,6 +78,24 @@ describe("migrateDesk", () => {
     assert.ok(Number.isNaN(state.dams[1].demCrestFt));
     assert.equal(state.dams[2].demCrestFt, 1612);
   });
+
+  it("v6: an unedited ND00199 sample note loses the TM11 Significant claim; an edited note is kept", () => {
+    const now = SAMPLE_DAMS.find((d) => d.id === "nd00199")!;
+    const oldNote =
+      "Sample with generic receptor seeds, not the DWR-2801 benchmark structures. The generic Farmstead falls in the ACER TM 11 judgment zone, so this desk screen reads Medium by rule (judgment-zone homes are Medium). With the old option (judgment zone counted as probable loss of life) it reads High (flagged). The desk screen is not the class of record (ND MEDIUM / TM11 Significant).";
+    const persisted = {
+      dams: [
+        { ...now, sampleNote: oldNote },
+        { ...now, id: "nd00199-edited", sampleNote: "my note" },
+      ],
+      activeId: "nd00199",
+      step: "setup",
+    };
+    const state = migrateDesk(persisted, 5);
+    assert.equal(state.dams[0].sampleNote, now.sampleNote);
+    assert.doesNotMatch(String(state.dams[0].sampleNote), /TM11/);
+    assert.equal(state.dams[1].sampleNote, "my note");
+  });
 });
 
 describe("applyPatch (Docs & QA on #57: a stale NGVD29 note after the crest is retyped)", () => {
