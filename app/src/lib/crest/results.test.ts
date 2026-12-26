@@ -287,9 +287,9 @@ describe("source of record", () => {
     const { screen } = analysisOfRecord(d, analyze(d)).result;
     assert.equal(screen.label, "Review (911 points not looked up)");
     assert.deepEqual(screen.reasons.filter((l) => /^Class of record/.test(l)), ["Class of record: ND HIGH. This screen (Review (911 points not looked up)) is not the class of record."]);
-    // A record that truly has no receptors is still Low: only a hold is kept.
+    // A record that truly has no receptors is held too: nothing was screened (engine 2026.12.25).
     Object.assign(d, { receptorSource: undefined });
-    assert.equal(analysisOfRecord(d, analyze(d)).result.screen.level, "Low");
+    assert.equal(analysisOfRecord(d, analyze(d)).result.screen.label, "Review (no structures or roads listed)");
   });
 
   it("marks receptors outside the run as unresolved and flags disagreements", () => {
