@@ -75,7 +75,9 @@ Get layers
   or download a USGS 3DEP DEM and NHD streams for the drawn area.
 
 Write the dam folder
-  <work>/dams/<id>/ with dam.json, the drawn geometries, hydrograph.csv,
+  <work>/dams/<id>/ (the NID ID; for a dam added by hand, which has none, the
+  record's own desk-... id, whether its NID box is blank or still says NEW)
+  with dam.json, the drawn geometries, hydrograph.csv,
   inputs/breach_hydrograph.csv, the LISFLOOD .par .bci .bdy, and the flood
   strip. No model is started.
 

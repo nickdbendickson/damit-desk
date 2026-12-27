@@ -197,7 +197,7 @@ import { ClassBanner } from "./ClassBanner";
 import { useRationaleExport } from "./use-rationale-export";
 import { parseDriving } from "@/lib/crest/class-drivers";
 import { explainFailure, type Failure } from "@/lib/crest/job-errors";
-import { clearPatch, flagOf, foreignRasters, foreignText, KIND_PATH, parseJobs, rastersRow, reattachJob, unansweredRasters } from "@/lib/crest/run-jobs";
+import { clearPatch, damFolderKeys, flagOf, foreignRasters, foreignText, KIND_PATH, parseJobs, rastersRow, reattachJob, runTimeKey, unansweredRasters } from "@/lib/crest/run-jobs";
 
 // Leaflet touches `window` when it loads, so the map is a client-only chunk.
 const MapDraw = lazy(() => import("./MapDraw").then((m) => ({ default: m.MapDraw })));
@@ -2659,8 +2659,10 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
     const changed = lastPanelDam.id !== "";
     lastPanelDam.id = dam.id;
     if (!changed) return;
-    setForeignRasters(dam.id, flagOf(foreignRasters(runFields(dam.id), [dam.id, dam.nid ?? ""])));
-  }, [dam.id, dam.nid]);
+    // Its own folder is never <work>/dams/NEW (run-jobs.ts damFolderKeys): an older desk filed every dam whose NID box
+    // said NEW there, so a path in it is asked about too.
+    setForeignRasters(dam.id, flagOf(foreignRasters(runFields(dam.id), damFolderKeys({ id: dam.id, nid: dam.nid, nidId: dam.nidId }))));
+  }, [dam.id, dam.nid, dam.nidId]);
   useEffect(() => {
     if (handoffInfos[profile] || !hasDesktopServer()) return;
     let live = true;
@@ -3181,7 +3183,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
           <AccuracyDial value={dial} onChange={setAccuracy} name={`accuracy-${dam.id}`} />
         </div>
         <div className="mt-1">
-          <RunEstimateLine damKey={dam.nid || dam.id} model={f.model} solver={f.model === "boann" ? f.boannSolver : undefined} cellM={dam.lisflood?.cellSizeM} />
+          <RunEstimateLine damKey={runTimeKey(dam)} model={f.model} solver={f.model === "boann" ? f.boannSolver : undefined} cellM={dam.lisflood?.cellSizeM} />
         </div>
         <details className="mt-3" data-testid="run-inputs" onToggle={(e) => setInputsOpen((e.currentTarget as HTMLDetailsElement).open)}>
           <summary className="cursor-pointer text-sm text-water">

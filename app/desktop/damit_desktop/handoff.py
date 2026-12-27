@@ -99,6 +99,54 @@ def nd_structure_id(dam: dict | None) -> str:
     return raw if raw and OTHER_INVENTORY_RE.match(raw) else ""
 
 
+#: What an older desk (and Crest before it) put in the NID box of a dam added by hand, and what a dam.json with no id
+#: still opens as (src/lib/crest/desk-file.ts recordFromDamJson). A placeholder every such record shares, never an id:
+#: handoff_ids does not take it (it is not an NID ID), and nothing else may name a folder, a dam or a run by it.
+PLACEHOLDER_NID = "NEW"
+
+
+def is_placeholder_nid(value) -> bool:
+    """True when the NID box holds the "NEW" placeholder (any case, padded), not an id."""
+    return str(value or "").strip().upper() == PLACEHOLDER_NID
+
+
+def dam_folder_name(dam: dict | None) -> str:
+    """The name every job files this dam under in the work folder (dams/<name>, dem/<name>, landcover/<name>): the id
+    it is handed off under (handoff_ids), made safe for a path.
+
+    One rule for all of them, so a dam's studies, DEM and land cover sit with its dam.json, and two records share a
+    folder only when they share an NID ID. The design-storm and river-flood studies and the two downloads used to take
+    whatever the NID box held, so every dam whose box said NEW was filed in dams/NEW, dem/NEW and landcover/NEW, the
+    second one's study over the first one's (DWR_Plugins #811)."""
+    return safe_name(handoff_ids(dam)["dam_id"])
+
+
+def old_placeholder_folder_note(work: Path, dam: dict | None) -> str | None:
+    """What to say about <work>/dams/NEW when this dam's NID box says NEW; None for any other dam, or when there is no
+    such folder.
+
+    An earlier Crest handed every dam added by hand off as "NEW", and an earlier DamIT Desk ran the storm and river
+    studies of every dam whose NID box said NEW there, so that folder may hold another dam. It is never written to or
+    read for this dam; the note says whose name is on it."""
+    if not is_placeholder_nid((dam or {}).get("nid")):
+        return None
+    dams = Path(work) / "dams"
+    old, own = dams / PLACEHOLDER_NID, dams / dam_folder_name(dam)
+    if own.name.upper() == PLACEHOLDER_NID or not old.is_dir():
+        return None
+    name = None
+    try:
+        name = json.loads((old / "dam.json").read_text(encoding="utf-8"))["fields"]["name"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    whose = f" (its dam.json is for {name.strip()})" if isinstance(name, str) and name.strip() else ""
+    return (
+        f"{old} was written by an earlier Crest or DamIT Desk, which used that one folder for every dam whose NID box "
+        f"said NEW{whose}. It was not used or changed: this dam is in {own}. Results in the old folder may be another "
+        "dam's, so run this dam again rather than taking them from there."
+    )
+
+
 def nid_problem(dam: dict | None) -> str | None:
     """Why the plugins would refuse this record (None when they accept it).
 
@@ -457,6 +505,9 @@ def write_dam_folder(work: Path, dam: dict, analysis: dict, append_status: bool 
     folder = Path(work) / "dams" / safe_name(dam_id)
     folder.mkdir(parents=True, exist_ok=True)
     notes: list[str] = []
+    old = old_placeholder_folder_note(Path(work), dam)
+    if old:
+        notes.append(old)
     geom = dam.get("geometry") if isinstance(dam.get("geometry"), dict) else {}
     breach = _point(geom.get("breachPoint"))
     reservoir = _point(geom.get("reservoirPoint"))

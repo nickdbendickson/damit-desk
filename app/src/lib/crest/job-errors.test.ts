@@ -129,6 +129,37 @@ describe("per-dam raster paths", () => {
   });
 });
 
+describe("a dam added by hand: the NEW in its NID box is not its folder or its key", () => {
+  // DWR_Plugins #811: an older desk put "NEW" in the NID box of every dam added by hand, so <work>/dams/NEW held
+  // whichever of them ran last. The desk server files each one under its own id now (handoff.py dam_folder_name).
+  it("a path in <work>/dams/NEW is from another dam, for a dam whose NID box says NEW", async () => {
+    const { damFolderKeys, foreignRasters } = await import("./run-jobs.ts");
+    assert.deepEqual(damFolderKeys({ id: "desk-aaaaaa", nid: "NEW" }), ["desk-aaaaaa"]);
+    assert.deepEqual(damFolderKeys({ id: "desk-aaaaaa", nid: " new " }), ["desk-aaaaaa"]);
+    assert.deepEqual(damFolderKeys({ id: "desk-aaaaaa", nid: "" }), ["desk-aaaaaa"]);
+    assert.deepEqual(damFolderKeys({ id: "nid-nd00199-1", nid: "ND00199", nidId: "ND00199" }), ["nid-nd00199-1", "ND00199"]);
+    assert.deepEqual(damFolderKeys({ id: "desk-aaaaaa", nid: "", nidId: "ND00199" }), ["desk-aaaaaa", "ND00199"]);
+    assert.deepEqual(damFolderKeys({ id: "desk-aaaaaa", nid: "DWR-16431" }), ["desk-aaaaaa", "DWR-16431"]);
+    const fields = {
+      ...DEFAULT_RUN_FIELDS,
+      depth: "C:\\w\\dams\\NEW\\storm\\Depth (Max).tif",
+      velocity: "C:\\w\\dams\\desk-aaaaaa\\storm\\Velocity (Max).tif",
+    };
+    const found = foreignRasters(fields, damFolderKeys({ id: "desk-aaaaaa", nid: "NEW" }));
+    assert.deepEqual(found.map((f) => [f.key, f.folder]), [["depth", "NEW"]]);
+    assert.deepEqual(foreignRasters(fields, damFolderKeys({ id: "desk-bbbbbb", nid: "NEW" })).map((f) => f.key), ["depth", "velocity"]);
+  });
+
+  it("the run-time estimate of a dam is not kept under NEW", async () => {
+    const { runTimeKey } = await import("./run-jobs.ts");
+    for (const nid of ["NEW", " new ", ""]) assert.equal(runTimeKey({ id: "desk-aaaaaa", nid }), "desk-aaaaaa", nid);
+    assert.notEqual(runTimeKey({ id: "desk-aaaaaa", nid: "NEW" }), runTimeKey({ id: "desk-bbbbbb", nid: "NEW" }));
+    // whatever else is in the NID box stays the key, as the desk server keeps it (jobtimes.py dam_key)
+    assert.equal(runTimeKey({ id: "desk-aaaaaa", nid: "ND00199" }), "ND00199");
+    assert.equal(runTimeKey({ id: "desk-aaaaaa", nid: "NEWDALE" }), "NEWDALE");
+  });
+});
+
 describe("run-panel fields are kept per dam", () => {
   it("a path typed for one dam is not in another dam's fields", async () => {
     const { runFields, setRunFields } = await import("./run-store.ts");

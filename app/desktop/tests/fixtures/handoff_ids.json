@@ -1,0 +1,17 @@
+{
+  "about": "The ids a desk record is handed off under: dam.json's dam_id, the dam folder, DAM_ID and only_ids. Read by app/desktop/tests/test_new_dam_ids.py (handoff.py handoff_ids, in both profiles) and by app/src/lib/crest/desk-file.test.ts (nid-dams.ts handoffIds and the Report step's dam.json), so the page and the desktop server cannot drift apart. Every case here is the same in both profiles; a DWR structure id (DWR-16431), which only the North Dakota profile hands off as a dam id, is not in this list.",
+  "cases": [
+    { "why": "added by hand on an older desk: the NID box says NEW", "dam": { "id": "desk-aaaaaa", "nid": "NEW" }, "dam_id": "desk-aaaaaa", "nid_id": null, "is_new": false, "is_sample": false },
+    { "why": "a second such dam: its own id, not the first one's", "dam": { "id": "desk-bbbbbb", "nid": "NEW" }, "dam_id": "desk-bbbbbb", "nid_id": null, "is_new": false, "is_sample": false },
+    { "why": "the placeholder in any case, padded", "dam": { "id": "desk-aaaaaa", "nid": " new " }, "dam_id": "desk-aaaaaa", "nid_id": null, "is_new": false, "is_sample": false },
+    { "why": "added by hand today: the NID box is blank", "dam": { "id": "desk-aaaaaa", "nid": "" }, "dam_id": "desk-aaaaaa", "nid_id": null, "is_new": false, "is_sample": false },
+    { "why": "a second blank one", "dam": { "id": "desk-bbbbbb", "nid": "" }, "dam_id": "desk-bbbbbb", "nid_id": null, "is_new": false, "is_sample": false },
+    { "why": "a proposed dam (the New dam box) whose NID box says NEW", "dam": { "id": "desk-aaaaaa", "nid": "NEW", "isNew": true }, "dam_id": "desk-aaaaaa", "nid_id": null, "is_new": true, "is_sample": false },
+    { "why": "a proposed dam with a blank NID box", "dam": { "id": "desk-bbbbbb", "nid": "", "isNew": true }, "dam_id": "desk-bbbbbb", "nid_id": null, "is_new": true, "is_sample": false },
+    { "why": "an NID ID typed in the box is the id", "dam": { "id": "desk-aaaaaa", "nid": "ND00199" }, "dam_id": "ND00199", "nid_id": "ND00199", "is_new": false, "is_sample": false },
+    { "why": "typed in lower case", "dam": { "id": "desk-aaaaaa", "nid": "nd00199" }, "dam_id": "ND00199", "nid_id": "ND00199", "is_new": false, "is_sample": false },
+    { "why": "picked from the NID, the box left as it was", "dam": { "id": "desk-aaaaaa", "nid": "NEW", "nidId": "ND00199" }, "dam_id": "ND00199", "nid_id": "ND00199", "is_new": false, "is_sample": false },
+    { "why": "a word that starts with NEW is not the placeholder, and not an NID ID either", "dam": { "id": "desk-aaaaaa", "nid": "NEWDALE" }, "dam_id": "desk-aaaaaa", "nid_id": null, "is_new": false, "is_sample": false },
+    { "why": "a built-in fictional sample", "dam": { "id": "local-sample", "nid": "SAMPLE-4031" }, "dam_id": "local-sample", "nid_id": null, "is_new": false, "is_sample": true }
+  ]
+}

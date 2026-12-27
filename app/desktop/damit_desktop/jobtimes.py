@@ -34,6 +34,19 @@ def timed_kind(kind: str, model: str = "boann", screen_engine: str = "boann") ->
     return kind
 
 
+def dam_key(dam: dict | None) -> str:
+    """The key a dam's job times are kept under: what is in its NID box, else the desk record's own id.
+
+    Never the "NEW" placeholder (handoff.PLACEHOLDER_NID), which every dam added by hand on an older desk shares:
+    under it a second new dam's estimate read "this dam's last run here" for the first dam's run (DWR_Plugins #811).
+    The page sends the same key with GET /api/estimate (src/lib/crest/run-jobs.ts runTimeKey)."""
+    from damit_desktop.handoff import is_placeholder_nid
+
+    dam = dam or {}
+    nid = dam.get("nid")
+    return str((None if is_placeholder_nid(nid) else nid) or dam.get("id") or "")
+
+
 def _read(path: Path) -> list[dict]:
     try:
         rows = json.loads(path.read_text(encoding="utf-8"))

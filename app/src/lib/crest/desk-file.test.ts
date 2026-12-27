@@ -2,6 +2,7 @@
 // when it carries crest_record, inputs-only otherwise), a bad file is refused with a reason, and opening a file never
 // overwrites a dam on the desk.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import {
@@ -16,6 +17,7 @@ import {
 import { nextBlockers } from "./checklist.ts";
 import { analyze } from "./engine.ts";
 import { exportDamJson } from "./export.ts";
+import { handoffIds } from "./nid-dams.ts";
 import { blankDam, emptyDam, SAMPLE_DAMS } from "./samples.ts";
 import type { DamRecord } from "./types.ts";
 
@@ -25,6 +27,46 @@ const ok = (r: ReturnType<typeof openDeskFile>) => {
 };
 /** What a record looks like after JSON (NaN -> null) and back through the reader (null -> NaN). */
 const viaJson = (d: DamRecord) => JSON.parse(JSON.stringify(d));
+
+describe("dam.json export: a dam added by hand goes out under its own id, never NEW", () => {
+  const out = (d: DamRecord) => JSON.parse(exportDamJson(d, analyze(d)));
+  const idOf = (d: DamRecord) => out(d).dam_id;
+
+  it("two new records go out under their own ids, the NID box blank or the old NEW; a typed NID ID stays", () => {
+    const [a, b] = [blankDam(), blankDam()];
+    assert.equal(a.nid, "");
+    assert.notEqual(a.id, b.id);
+    assert.deepEqual([idOf(a), idOf(b)], [a.id, b.id]);
+    for (const nid of ["NEW", " new "]) assert.deepEqual([idOf({ ...a, nid }), idOf({ ...b, nid })], [a.id, b.id], nid);
+    assert.equal(idOf({ ...a, nid: "ND00199" }), "ND00199");
+  });
+
+  it("two dam.json files with no id open as NEW, and each goes out under its own record's id", () => {
+    const open = (name: string) => ok(openDeskFile(JSON.stringify({ name, height_ft: 20, storage_acft: 300 }))).dams[0];
+    const [a, b] = [open("Dam A"), open("Dam B")];
+    assert.deepEqual([a.nid, b.nid], ["NEW", "NEW"]);
+    assert.notEqual(a.id, b.id);
+    assert.deepEqual([idOf(a), idOf(b)], [a.id, b.id]);
+    assert.deepEqual([out(a).name, out(b).name], ["Dam A", "Dam B"]);
+  });
+
+  // The desktop server writes dam.json too (desktop/damit_desktop/handoff.py handoff_ids). Both are held to one list
+  // of cases, read by desktop/tests/test_new_dam_ids.py as well, so the two cannot drift apart.
+  it("agrees with the desktop server on every case of the shared list", () => {
+    type Case = { why: string; dam: { id: string; nid: string; nidId?: string; isNew?: boolean }; dam_id: string; nid_id: string | null; is_new: boolean; is_sample: boolean };
+    const file = new URL("../../../desktop/tests/fixtures/handoff_ids.json", import.meta.url);
+    const { cases } = JSON.parse(readFileSync(file, "utf8")) as { cases: Case[] };
+    assert.ok(cases.length >= 10);
+    for (const c of cases) {
+      const d: DamRecord = { ...blankDam(), ...c.dam };
+      assert.deepEqual(handoffIds(d), { damId: c.dam_id, nidId: c.nid_id, isNew: c.is_new, isSample: c.is_sample }, c.why);
+      const j = out(d);
+      assert.equal(j.dam_id, c.dam_id, c.why);
+      assert.equal(j.is_new, c.is_new, c.why);
+      assert.equal(j.is_sample === true, c.is_sample, c.why);
+    }
+  });
+});
 
 describe("desk file", () => {
   it("round-trips the whole desk, including a terrain layer and blank outlet levels", () => {

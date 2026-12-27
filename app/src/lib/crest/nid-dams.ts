@@ -83,8 +83,21 @@ export function isSampleRecord(dam: Pick<DamRecord, "isSample">): boolean {
 }
 
 /**
+ * What an older desk (and Crest before it) put in the NID box of a dam added by hand, and what a dam.json with no id
+ * still opens as (desk-file.ts recordFromDamJson). A placeholder every such record shares, never an id (the same word
+ * as desktop/damit_desktop/handoff.py PLACEHOLDER_NID): handoffIds does not take it, and nothing else may name a
+ * folder, a dam or a run by it.
+ */
+export const PLACEHOLDER_NID = "NEW";
+export function isPlaceholderNid(v: unknown): boolean {
+  return String(v ?? "").trim().toUpperCase() === PLACEHOLDER_NID;
+}
+
+/**
  * The ids a record goes out under (same rule as desktop/damit_desktop/handoff.py handoff_ids): dam_id is the NID ID
- * when the record has one (nidId, else nid), else the desk record's own id, never a made-up NID ID.
+ * when the record has one (nidId, else nid), else the desk record's own id, never a made-up NID ID. Two dams added by
+ * hand therefore never share one: a blank NID box, or the old "NEW", gives each its own record id (held to the
+ * desktop server's answer by desktop/tests/fixtures/handoff_ids.json).
  */
 export function handoffIds(dam: { id: string; nid?: string; nidId?: string; isNew?: boolean }): {
   damId: string;

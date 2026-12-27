@@ -19,6 +19,7 @@ import { analyze } from "@/lib/crest/engine";
 import { prefillPatch as ndPrefill } from "@/lib/crest/nd-dams";
 import { prefillPatch as nidPrefill } from "@/lib/crest/nid-dams";
 import { useProfile } from "@/lib/crest/profile";
+import { runTimeKey } from "@/lib/crest/run-jobs";
 import { aoiBox } from "@/lib/crest/run-setup";
 import { setRunFields } from "@/lib/crest/run-store";
 import { applyDefaults } from "@/lib/crest/settings";
@@ -314,7 +315,7 @@ export function NewStudyWizard({ onClose, onDone }: { onClose: () => void; onDon
                 </div>
               ) : null}
               <RunEstimateLine
-                damKey={dam.nid || dam.id}
+                damKey={runTimeKey(dam)}
                 model={ACCURACY_PRESETS[accuracy].model}
                 solver={ACCURACY_PRESETS[accuracy].solver}
                 cellM={ACCURACY_PRESETS[accuracy].cellM}

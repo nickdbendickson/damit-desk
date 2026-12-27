@@ -206,7 +206,8 @@ Needs QGIS 3.28–4.x with the DamIT plugins installed. The buttons do nothing i
   download a USGS 3DEP DEM and NHD streams and waterbodies for the drawn area (United States).
 - **Write the dam folder** — `<work>/dams/<id>/` with `dam.json` (`damit/dam_record`, including the jurisdiction
   choice), the drawn geometries, both hydrographs, the LISFLOOD `.par` / `.bci` / `.bdy` and the flood strip. Starts
-  nothing.
+  nothing. `<id>` is the NID ID; a dam added by hand has none, so it goes under its record's own `desk-…` id,
+  whether its NID box is blank or still says NEW.
 - **Write folder and run screening** — the preflight algorithm, then the screening chain **only if READY**, for this
   dam only (DamIT Screener 0.2.0 runs its 2D screening flood on the mapped structures and writes a preliminary
   class). A missing algorithm or a FAIL stops there. Cancel stops `qgis_process`; `DAMIT_SCREENING_TIMEOUT_S` sets a

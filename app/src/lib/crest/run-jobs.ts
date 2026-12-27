@@ -3,7 +3,9 @@
  * (GET /api/jobs), which running job to reattach to after a reload, the request path of a job kind, and which typed
  * raster paths belong to a dam's own folder. Pure functions; desk.tsx does the fetching.
  */
+import { isPlaceholderNid } from "./nid-dams.ts";
 import type { ReadyRow, RunFields } from "./run-setup.ts";
+import type { DamRecord } from "./types.ts";
 
 export type JobState = "running" | "ok" | "failed" | "cancelled" | "partial";
 
@@ -79,6 +81,27 @@ export function reattachJob(jobs: JobSummary[]): JobSummary | null {
 /** The name the desk server gives a dam folder (handoff.safe_name): non-word characters except "-" and " " → "_". */
 export function damFolderName(id: string): string {
   return id.replace(/[^\w\- ]+/g, "_").trim() || "dam";
+}
+
+/**
+ * The names this dam's own folder under <work>/dams can have: the record's id, and the id in its NID box or from its
+ * NID pick (the desk server files a dam under its NID ID, in the North Dakota profile a DWR id, else the record's own
+ * id: handoff.py dam_folder_name). Never the "NEW" placeholder: <work>/dams/NEW is where an older desk put every dam
+ * added by hand, so a file in it may be another dam's and is asked about like any other foreign path.
+ */
+export function damFolderKeys(dam: Pick<DamRecord, "id" | "nid" | "nidId">): string[] {
+  const boxed = [dam.nid ?? "", dam.nidId ?? ""].filter((k) => k.trim() && !isPlaceholderNid(k));
+  return [...new Set([dam.id, ...boxed])];
+}
+
+/**
+ * The key a dam's run times are kept under on this computer (GET /api/estimate `dam`): what is in its NID box, else
+ * the record's own id, as the desk server keeps them (jobtimes.py dam_key). Never the "NEW" placeholder, which every
+ * dam added by hand on an older desk shares: under it a second new dam's estimate read "this dam's last run here"
+ * for the first dam's run.
+ */
+export function runTimeKey(dam: Pick<DamRecord, "id" | "nid">): string {
+  return (dam.nid && !isPlaceholderNid(dam.nid) ? dam.nid : "") || dam.id;
 }
 
 const parts = (p: string) => p.replace(/\\/g, "/").split("/").filter(Boolean);

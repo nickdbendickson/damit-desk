@@ -343,7 +343,7 @@ def start_job(
            "profile": desk_profile.normalize(profile)}
     # The time estimate: what this kind of job took on this computer before (jobtimes.py), never a guess.
     times = job_times_path()
-    dam_key = str((dam or {}).get("nid") or (dam or {}).get("id") or "")
+    dam_key = jobtimes.dam_key(dam)
     started = time.time()
     timed = jobtimes.timed_kind(kind, model, screen_engine)
     variant = job_variant(timed, dam)
