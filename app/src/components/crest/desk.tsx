@@ -396,15 +396,9 @@ export function Desk() {
   // Recomputed when the server's VERTCON shift for the dam's point arrives (the engine reads it from the cache).
   const vtick = useVertconPrefetch(dam);
   const result = useMemo(() => (void vtick, withSampleSeeds(dam, analyze(dam))), [dam, vtick]);
-  // "Restore samples" adds the missing samples; it never removes or replaces a dam (field test 2026-12-01).
-  const restoreClick = () => {
-    const n = restore();
-    setOpenNote(
-      n
-        ? `Added ${n} sample dam${n === 1 ? "" : "s"} to the list. Your dams were not changed.`
-        : "Every sample is already on the desk. Nothing was changed.",
-    );
-  };
+  // "Restore samples" adds the missing samples; it never removes or replaces a dam (field test 2026-12-01), so there
+  // is nothing to confirm. The note says what was added (desk-file.ts restoreSamples).
+  const restoreClick = () => setOpenNote(restore());
   useResultsSync(dam, result);
   const recordAnalysis = useAnalysisOfRecord(dam, result).result;
 

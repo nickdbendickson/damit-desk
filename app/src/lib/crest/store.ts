@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
+import { restoreSamples } from "./desk-file.ts";
 import { deleteOutline, loadOutlines, outlineSync, withoutOutline } from "./outline-store.ts";
 import { emptyDam, SAMPLE_DAMS } from "./samples.ts";
 import { applyDefaults } from "./settings.ts";
@@ -26,8 +27,11 @@ type DeskState = {
   addDam: (dam: DamRecord) => void;
   /** Set the desk to these dams (a desk file opened and merged, desk-file.ts) and select one. */
   setDams: (dams: DamRecord[], activeId: string) => void;
-  /** Add the samples that are not on the desk (never removes or replaces a dam); returns how many were added. */
-  restore: () => number;
+  /**
+   * Add back the samples that are not on the desk (desk-file.ts restoreSamples); never removes or replaces a dam.
+   * Returns the note to show over the desk.
+   */
+  restore: () => string;
 };
 
 /**
@@ -145,15 +149,6 @@ export function persistedDesk(s: Pick<DeskState, "dams" | "activeId" | "step"> &
   return { dams: s.dams.map(withoutOutline), activeId: s.activeId, step: s.step, stepByDam: s.stepByDam ?? {}, guidedByDam: s.guidedByDam ?? {} };
 }
 
-/**
- * "Restore samples" (field test 2026-12-01: it replaced every dam on the desk with the samples, no confirm): the samples
- * whose record is not on the desk, added after the user's dams. Nothing is removed or replaced; an edited sample stays.
- */
-export function restoreSamples(dams: readonly DamRecord[]): DamRecord[] {
-  const have = new Set(dams.map((d) => d.id));
-  return SAMPLE_DAMS.filter((d) => !have.has(d.id)).map((d) => structuredClone(d));
-}
-
 export const useDesk = create<DeskState>()(
   persist(
     (set, get) => ({
@@ -194,13 +189,12 @@ export const useDesk = create<DeskState>()(
         if (!dams.length) return;
         set({ dams, activeId: dams.some((d) => d.id === activeId) ? activeId : dams[0].id, step: "setup" });
       },
+      // "Restore samples" (field test 2026-12-01: it replaced every dam on the desk with the samples, no confirm).
       restore: () => {
         const { dams, stepByDam } = get();
-        const added = restoreSamples(dams);
-        if (!added.length) return 0;
-        const activeId = added[0].id;
-        set({ dams: [...dams, ...added], activeId, step: stepByDam?.[activeId] ?? "setup" });
-        return added.length;
+        const r = restoreSamples(dams);
+        if (r.firstId) set({ dams: r.dams, activeId: r.firstId, step: stepByDam?.[r.firstId] ?? "setup" });
+        return r.note;
       },
     }),
     // v2 (2026-10-29): the ND00199 sample changed (912 ft / H 28 -> 1072.24 NAVD88 / H 27.50; round 2 moved it to 1071.09, migrated below) and the

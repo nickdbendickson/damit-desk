@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { activeDam, applyPatch, migrateDesk } from "./store.ts";
 import { analyze } from "./engine.ts";
 import type { DamRecord } from "./types.ts";
-import { SAMPLE_DAMS } from "./samples.ts";
+import { emptyDam, SAMPLE_DAMS } from "./samples.ts";
 
 describe("migrateDesk", () => {
   // A corrupted localStorage value must fall back to the samples, not be cast blindly to DeskState and crash
@@ -264,6 +264,114 @@ describe("desk storage: a stale tab never clobbers a newer tab's save (audit H17
       assert.equal(useSaveStatus.getState().stale, false);
     } finally {
       resetDeskSync();
+    }
+  });
+});
+
+describe("Restore samples never costs the user a dam", () => {
+  // The desk is this browser's only copy, and dropping a dam from it also deletes its terrain layer from IndexedDB.
+  const site = { ...emptyDam(), name: "Site visit dam", heightFt: 31 } as DamRecord;
+  const start = async (dams: DamRecord[]) => {
+    const { useDesk } = await import("./store.ts");
+    useDesk.setState({ dams, activeId: dams[0].id, step: "record", stepByDam: {}, guidedByDam: {} });
+    return useDesk;
+  };
+  const reset = (d: Awaited<ReturnType<typeof start>>) => d.setState({ dams: SAMPLE_DAMS, activeId: SAMPLE_DAMS[0].id, step: "setup", stepByDam: {}, guidedByDam: {} });
+
+  it("keeps the user's own dams and brings back the samples that are missing", async () => {
+    const desk = await start([site, SAMPLE_DAMS[1]]);
+    try {
+      const note = desk.getState().restore();
+      const dams = desk.getState().dams;
+      assert.equal(dams[0], site, "the user's dam is still there, untouched");
+      assert.equal(dams[1], SAMPLE_DAMS[1]);
+      assert.deepEqual(dams.map((d) => d.id).sort(), [site.id, ...SAMPLE_DAMS.map((d) => d.id)].sort());
+      assert.equal(note, "Added 2 sample dams to the list. Your dams were not changed.");
+      assert.equal(desk.getState().activeId, SAMPLE_DAMS[0].id, "the first sample added is opened");
+    } finally {
+      reset(desk);
+    }
+  });
+
+  it("an edited sample stays as edited and the original comes back beside it, once", async () => {
+    const edited = { ...SAMPLE_DAMS[0], crestFt: 1000 };
+    const desk = await start([edited, SAMPLE_DAMS[1], SAMPLE_DAMS[2]]);
+    try {
+      const note = desk.getState().restore();
+      const dams = desk.getState().dams;
+      assert.equal(dams[0], edited);
+      assert.equal(dams.length, 4);
+      assert.equal(dams[3].name, `${SAMPLE_DAMS[0].name} (original sample)`);
+      assert.equal(dams[3].crestFt, SAMPLE_DAMS[0].crestFt);
+      assert.equal(dams[3].isSample, true, "it is a bundled sample, so it keeps the Sample badge");
+      assert.equal(new Set(dams.map((d) => d.id)).size, 4);
+      assert.equal(desk.getState().activeId, dams[3].id);
+      assert.equal(
+        note,
+        `Added 1 sample dam to the list. Your dams were not changed. "${SAMPLE_DAMS[0].name} (original sample)" is the sample as it shipped; the one you changed is still in the list.`,
+      );
+      const again = desk.getState().restore();
+      assert.equal(desk.getState().dams.length, 4, "a second click does not pile up copies");
+      assert.equal(again, "Every sample is already on the desk. Nothing was changed.");
+    } finally {
+      reset(desk);
+    }
+  });
+
+  it("a sample that only gained a lookup, a terrain layer or a job's result is not an edited one", async () => {
+    const built = {
+      ...SAMPLE_DAMS[0],
+      outline: { fingerprint: "f" },
+      nd911: { points: [] },
+      plss: { sections: [] },
+      rainfall: { source: "NOAA Atlas 14", durations: [], ari: [], depthIn: [] },
+      streamstats: { source: "USGS StreamStats", state: "ND", regions: [], peaks: [], outOfRange: [] },
+      crossings: { source: "NHD", crossings: [] },
+      hazardResult: { suggestedClass: "Medium", classifiedAt: "2026-12-01T00:00:00Z", choiceKey: "k", receptorKey: "r", choiceText: "t" },
+      screeningResult: { state: "done", label: "Low", reason: null, at: "2026-12-01T00:00:00Z" },
+    } as unknown as DamRecord;
+    const desk = await start([built, SAMPLE_DAMS[1], SAMPLE_DAMS[2]]);
+    try {
+      const note = desk.getState().restore();
+      assert.deepEqual(desk.getState().dams, [built, SAMPLE_DAMS[1], SAMPLE_DAMS[2]]);
+      assert.equal(note, "Every sample is already on the desk. Nothing was changed.");
+      assert.equal(desk.getState().activeId, built.id, "nothing added, so the open dam and step stay");
+      assert.equal(desk.getState().step, "record");
+    } finally {
+      reset(desk);
+    }
+  });
+
+  it("a renamed sample, one opened from a file under another id, and one read back from this browser are still the samples", async () => {
+    const renamed = { ...SAMPLE_DAMS[0], name: "renamed sample" };
+    const fromFile = { ...SAMPLE_DAMS[1], id: "desk-abc123", name: `${SAMPLE_DAMS[1].name} (from file)` };
+    // The saved desk is JSON: a blank outlet level (NaN) is stored as null.
+    const saved = JSON.parse(JSON.stringify(SAMPLE_DAMS[2])) as DamRecord;
+    const desk = await start([renamed, fromFile, saved]);
+    try {
+      const note = desk.getState().restore();
+      assert.deepEqual(desk.getState().dams, [renamed, fromFile, saved]);
+      assert.equal(note, "Every sample is already on the desk. Nothing was changed.");
+    } finally {
+      reset(desk);
+    }
+  });
+
+  it("an imported run, a model setting or a changed receptor list makes it an edited sample", async () => {
+    for (const patch of [
+      { resultsOfRecord: { source: "lisflood", label: "LISFLOOD-FP", samples: [] } },
+      { lisflood: { cellSizeM: 20 } },
+      { startPool: "normal" },
+      { receptors: SAMPLE_DAMS[0].receptors.slice(1) },
+      { landcover: { path: "C:/work/landcover/nd00199/nlcd.tif", use: true, source: "NLCD 2021 Land Cover" } },
+    ] as unknown as Partial<DamRecord>[]) {
+      const desk = await start([{ ...SAMPLE_DAMS[0], ...patch }, SAMPLE_DAMS[1], SAMPLE_DAMS[2]]);
+      try {
+        desk.getState().restore();
+        assert.equal(desk.getState().dams.length, 4, Object.keys(patch)[0]);
+      } finally {
+        reset(desk);
+      }
     }
   });
 });

@@ -13,6 +13,7 @@ import {
   mergeSummary,
   openDeskFile,
   recordFromFile,
+  restoreSamples,
 } from "./desk-file.ts";
 import { nextBlockers } from "./checklist.ts";
 import { analyze } from "./engine.ts";
@@ -376,6 +377,56 @@ describe("merging an opened file into the desk", () => {
     const m = mergeIntoDesk(desk, only, "replace", "missing");
     assert.deepEqual(m.dams, only);
     assert.equal(m.activeId, "desk-only");
+  });
+});
+
+describe("Restore samples (restoreSamples)", () => {
+  const mine = { ...emptyDam(), id: "desk-mine", name: "Mine" };
+
+  it("adds the missing samples after the dams that are there, and changes none of them", () => {
+    const existing = [mine, SAMPLE_DAMS[2]];
+    const r = restoreSamples(existing);
+    assert.deepEqual(r.dams.map((d) => d.id), ["desk-mine", "prairie", "nd00199", "local-sample"]);
+    assert.equal(r.dams[0], mine);
+    assert.equal(r.dams[1], SAMPLE_DAMS[2]);
+    assert.deepEqual(r.dams.slice(2), [SAMPLE_DAMS[0], SAMPLE_DAMS[1]]);
+    assert.equal(r.firstId, "nd00199");
+    assert.equal(r.note, "Added 2 sample dams to the list. Your dams were not changed.");
+    assert.deepEqual(existing, [mine, SAMPLE_DAMS[2]], "the list handed in is not changed");
+    // An emptied desk gets all of them back.
+    assert.deepEqual(restoreSamples([mine]).dams.slice(1), SAMPLE_DAMS);
+  });
+
+  it("the original of an edited sample comes back under an id nothing on the desk has", () => {
+    const a = { ...SAMPLE_DAMS[0], heightFt: 40 };
+    const b = { ...SAMPLE_DAMS[1], receptors: [] };
+    const taken = { ...mine, id: "desk-taken" };
+    const ids = ["desk-taken", "nd00199", "desk-free1", "desk-free1", "desk-free2"];
+    const r = restoreSamples([a, b, taken, SAMPLE_DAMS[2]], () => ids.shift()!);
+    assert.deepEqual(r.dams.map((d) => d.id), ["nd00199", "local-sample", "desk-taken", "prairie", "desk-free1", "desk-free2"]);
+    assert.deepEqual(r.dams.slice(4).map((d) => d.name), [`${SAMPLE_DAMS[0].name} (original sample)`, `${SAMPLE_DAMS[1].name} (original sample)`]);
+    assert.deepEqual({ ...r.dams[4], id: "nd00199", name: SAMPLE_DAMS[0].name }, SAMPLE_DAMS[0]);
+    assert.equal(r.firstId, "desk-free1");
+    assert.equal(
+      r.note,
+      `Added 2 sample dams to the list. Your dams were not changed. "${SAMPLE_DAMS[0].name} (original sample)" and "${SAMPLE_DAMS[1].name} (original sample)" are the samples as they shipped; the ones you changed are still in the list.`,
+    );
+    // The copies are the samples from then on: a second click adds nothing.
+    assert.deepEqual(restoreSamples(r.dams), { dams: r.dams, firstId: null, note: "Every sample is already on the desk. Nothing was changed." });
+  });
+
+  it("a desk saved to a file and opened again still has its samples", () => {
+    const opened = openDeskFile(deskFileText(SAMPLE_DAMS, SAMPLE_DAMS[0].id));
+    assert.ok(opened.ok);
+    assert.equal(restoreSamples(opened.dams).firstId, null);
+  });
+
+  it("the samples are the same in every profile: a sample filled with another dam is not that sample any more", () => {
+    const refilled = { ...SAMPLE_DAMS[0], nid: "ND00486", nidId: "ND00486", isSample: undefined, sampleNote: undefined, receptors: [] };
+    const r = restoreSamples([refilled, SAMPLE_DAMS[1], SAMPLE_DAMS[2]], () => "desk-back");
+    assert.equal(r.dams.length, 4);
+    assert.equal(r.dams[3].id, "desk-back");
+    assert.equal(r.dams[3].isSample, true);
   });
 });
 

@@ -10,11 +10,12 @@
  *                  Write-the-dam-folder dam.json, carries the engineering inputs only and comes back as a new record
  *                  from those, with a note saying what the file did not hold.
  *   mergeIntoDesk  adds the opened dams to the desk without overwriting anything, or replaces the desk with them.
+ *   restoreSamples "Restore samples": adds back the bundled samples that are missing, by the same no-overwrite rule.
  *
  * A file is data from outside: every record is rebuilt field by field onto an empty record (emptyDam, never blankDam
  * with its placeholder numbers), wrong types are dropped with a note, and nothing in it is run or rendered as markup.
  */
-import { blankDam, emptyDam } from "./samples.ts";
+import { blankDam, emptyDam, SAMPLE_DAMS } from "./samples.ts";
 import { parseStudy } from "./study.ts";
 import { parseCrossings, parseLandcover, parseRainfall, parseStreamStats } from "./study-inputs.ts";
 import type { BreachMethod, DamRecord, DatumName, EngineName, FailureMode } from "./types.ts";
@@ -488,4 +489,67 @@ export function mergeSummary(
   if (m.unchanged) parts.push(`${n(m.unchanged, "dam")} already on the desk, unchanged`);
   const what = file.kind === "desk" ? "Desk file opened" : "dam.json opened";
   return `${what}: ${parts.join("; ")}.`;
+}
+
+/**
+ * A sample as it shipped, whatever id or name it has now and whatever was looked up, built or run for it since: the
+ * terrain layer, the saved 911 / PLSS, rainfall, StreamStats and stream-crossing lookups, and the last QGIS screening
+ * and classify results. None of those is an input the user changed. An imported run, a model setting, downloaded land
+ * cover (it changes the run's roughness) and the receptor list are.
+ */
+const asSample = (d: DamRecord): DamRecord => ({
+  ...d,
+  id: "",
+  name: "",
+  outline: undefined,
+  nd911: undefined,
+  plss: undefined,
+  rainfall: undefined,
+  streamstats: undefined,
+  crossings: undefined,
+  hazardResult: undefined,
+  screeningResult: undefined,
+});
+
+/**
+ * "Restore samples": the bundled samples that are not on the desk any more, added after the dams that are. Nothing on
+ * the desk is removed or changed, so there is nothing to confirm. A sample the user has edited stays as edited, and
+ * the original comes back beside it as a second record (new id, name ending "(original sample)"); that copy is the
+ * sample again on the next click, so copies never pile up. The samples are the same in every profile.
+ */
+export function restoreSamples(
+  existing: readonly DamRecord[],
+  makeId: () => string = () => blankDam().id,
+): {
+  dams: DamRecord[];
+  /** The first sample added, or null when there was none to add. */
+  firstId: string | null;
+  /** The note shown over the desk. */
+  note: string;
+} {
+  const ids = new Set(existing.map((d) => d.id));
+  const back: DamRecord[] = [];
+  const originals: string[] = [];
+  for (const s of SAMPLE_DAMS) {
+    if (existing.some((d) => same(asSample(d), asSample(s)))) continue;
+    let landed = structuredClone(s);
+    if (ids.has(s.id)) {
+      let id = makeId();
+      while (ids.has(id)) id = makeId();
+      landed = { ...landed, id, name: `${s.name} (original sample)` };
+      originals.push(`"${landed.name}"`);
+    }
+    ids.add(landed.id);
+    back.push(landed);
+  }
+  if (!back.length) return { dams: [...existing], firstId: null, note: "Every sample is already on the desk. Nothing was changed." };
+  const many = originals.length > 1;
+  const beside = originals.length
+    ? ` ${many ? `${originals.slice(0, -1).join(", ")} and ${originals[originals.length - 1]} are the samples as they` : `${originals[0]} is the sample as it`} shipped; the one${many ? "s" : ""} you changed ${many ? "are" : "is"} still in the list.`
+    : "";
+  return {
+    dams: [...existing, ...back],
+    firstId: back[0].id,
+    note: `Added ${back.length} sample dam${back.length === 1 ? "" : "s"} to the list. Your dams were not changed.${beside}`,
+  };
 }
