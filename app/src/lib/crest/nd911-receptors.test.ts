@@ -183,6 +183,32 @@ describe("911 homes are sampled at the house, not on the desk's straight valley"
     assert.deepEqual(Object.keys(nd911LookupPatch(next, d.nd911!)), ["nd911"]);
   });
 
+  it("a renewed lookup with a structure the checked run was never tested with takes the run's mark back", async () => {
+    const d: DamRecord = { ...(await setUp()), nd911RunKey: "checked" };
+    const old = d.nd911!;
+    const [w, s, e, n] = old.bbox;
+    const at = (lon: number, lat: number, nguid = "{NEW-1}") => ({ ...old.points[0], nguid, lon, lat });
+    const inside = at(w + (e - w) * 0.37, s + (n - s) * 0.41);
+    const mark = (points: Nd911Cache["points"], rec: DamRecord = d, bbox = old.bbox) => ({ ...rec, ...nd911LookupPatch(rec, { ...old, bbox, points }) }).nd911RunKey;
+    assert.equal(mark(old.points), "checked", "nothing new: an ordinary look up again keeps the mark");
+    assert.equal(mark(old.points.slice(1)), "checked", "one fewer is nothing new");
+    assert.equal(mark([...old.points, inside]), undefined, "a new house inside the box the run was checked in");
+    // A larger box brings structures the first lookup never covered: the run's own flood lies inside the first box.
+    assert.equal(mark([...old.points, at(e + 0.01, n + 0.01)], d, [w, s, e + 0.02, n + 0.02]), "checked");
+    // On the record already, or left out by the user: the screen knows it.
+    const id = "nd911-NEW-1";
+    assert.equal(mark([...old.points, inside], { ...d, nd911Removed: [...(d.nd911Removed ?? []), id] }), "checked");
+    assert.equal(mark([...old.points, inside], { ...d, receptors: [...d.receptors, { ...d.receptors[0], id }] }), "checked");
+    // The same structure at another place was not tested there, unless the screen has it.
+    const p = { ...old.points[0], nguid: "{MOVED}" };
+    const had: DamRecord = { ...d, nd911: { ...old, points: [...old.points, p] } };
+    assert.equal(mark([...old.points, { ...p, lon: inside.lon, lat: inside.lat }], had), undefined);
+    assert.equal(mark([...old.points, p], had), "checked");
+    // No lookup to compare with, and a record with no mark: nothing is claimed, and nothing is added to the patch.
+    assert.equal(mark([...old.points, inside], { ...d, nd911: undefined }), undefined);
+    assert.ok(!("nd911RunKey" in nd911LookupPatch({ ...d, nd911RunKey: undefined }, { ...old, points: [...old.points, inside] })));
+  });
+
   it("the pads are read at the house: its own location, else the saved lookup's", async () => {
     for (const keepLoc of [true, false]) {
       const d0 = await setUp(keepLoc);

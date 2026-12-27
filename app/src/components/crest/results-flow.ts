@@ -1,7 +1,7 @@
 /**
- * Results step plumbing: importing a run into the results worker, keeping its numbers and receptor samples in step
- * with the record (breach, direction, receptors), and the analysis / strip of the source of record that the Screen,
- * PLSS list, Report and exports use.
+ * Results step plumbing: keeping an imported run's numbers and receptor samples in step with the record (breach,
+ * direction, receptors), and the analysis / strip of the source of record that the Screen, PLSS list, Report and
+ * exports use. The import itself is in run-import.ts.
  */
 import { useEffect, useMemo } from "react";
 import type { analyze } from "@/lib/crest/engine";
@@ -9,75 +9,19 @@ import { floodStrip, type FloodStrip, type StripCommon } from "@/lib/crest/flood
 import { CREST_VERSION } from "@/lib/crest/version";
 import { adoptRunAsRecord } from "@/lib/crest/layer-of-record";
 import type { RunFlood } from "@/lib/crest/nd911";
-import type { InFile } from "@/lib/crest/raster-engine";
-import { wantFile } from "@/lib/crest/raster-meta";
 import { results } from "@/lib/crest/results-client";
-import { allChecks, analysisOfRecord, receptorPoints, recordFlood, refFromRun, resultsContext } from "@/lib/crest/results";
-import { runKey, runsOfDam, useResults } from "@/lib/crest/results-store";
+import { allChecks, analysisOfRecord, recordFlood, refFromRun, resultsContext } from "@/lib/crest/results";
+import { runKey, thisTurn, useResults } from "@/lib/crest/results-store";
+import { dropRun, dropRunsOf, importRun, pickFiles, pointsFor } from "@/lib/crest/run-import";
 import { useDesk } from "@/lib/crest/store";
-import type { DamRecord, ResultsOfRecord, ResultSource } from "@/lib/crest/types";
+import type { DamRecord, ResultsOfRecord } from "@/lib/crest/types";
 
 // The checks of a loaded run and the run as the record keeps it are rules, not plumbing: results.ts has them.
 export { allChecks, refFromRun };
 
 type Analysis = ReturnType<typeof analyze>;
 
-const pathOf = (f: File) => (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
-
-/** The files of a pick that the engine reads (result grids, dam.json, zips); the rest are not even read. */
-export function pickFiles(list: FileList | File[]) {
-  const all = [...list];
-  return { use: all.filter((f) => wantFile(pathOf(f))), total: all.length };
-}
-
-function pointsFor(dam: DamRecord, result: Analysis) {
-  return receptorPoints(dam, result).map((p) => ({ id: p.id, lon: p.lon, lat: p.lat }));
-}
-
-export async function importRun(dam: DamRecord, result: Analysis, source: ResultSource, list: File[], crs: string) {
-  const key = runKey(dam.id, source);
-  const { patch } = useResults.getState();
-  const inputs = list.map(pathOf);
-  patch(key, { damId: dam.id, source, status: "loading", progress: `Reading ${list.length} file${list.length === 1 ? "" : "s"}…`, error: undefined, inputs, strip: undefined, stripKey: undefined });
-  try {
-    const files: InFile[] = [];
-    for (const f of list) files.push({ name: pathOf(f), buf: await f.arrayBuffer() });
-    const rc = resultsContext(dam, result);
-    const summary = await results.import({ type: "import", key, source, files, crs, ctx: rc.ctx }, (progress) =>
-      useResults.getState().patch(key, { damId: dam.id, source, progress }),
-    );
-    const points = pointsFor(dam, result);
-    const samples = await results.sample({ type: "sample", key, points });
-    patch(key, {
-      damId: dam.id,
-      source,
-      status: "ready",
-      progress: undefined,
-      summary,
-      samples,
-      ctxKey: JSON.stringify(rc.ctx),
-      pointsKey: JSON.stringify(points),
-      importedAt: new Date().toISOString(),
-    });
-  } catch (e) {
-    patch(key, { damId: dam.id, source, status: "error", progress: undefined, error: (e as Error).message });
-  }
-}
-
-export function dropRun(dam: DamRecord, source: ResultSource) {
-  const key = runKey(dam.id, source);
-  useResults.getState().remove(key);
-  // A saved source of record stays (its numbers and samples are on the record); it just cannot resample.
-  void results.drop(key).catch(() => {});
-}
-
-/**
- * Every run loaded under this record, for when it is filled with another dam (NdDamPicker / NidDamPicker, "Apply to
- * this record"): left loaded, the first dam's run would be adopted as the source of record again (useResultsSync).
- */
-export function dropRunsOf(dam: DamRecord) {
-  for (const run of runsOfDam(useResults.getState().runs, dam.id)) dropRun(dam, run.source);
-}
+export { dropRun, dropRunsOf, importRun, pickFiles };
 
 const sameRef = (a: ResultsOfRecord | undefined, b: ResultsOfRecord | null) =>
   !!a && !!b && JSON.stringify({ ...a, importedAt: "" }) === JSON.stringify({ ...b, importedAt: "" });
@@ -111,19 +55,21 @@ export function useResultsSync(dam: DamRecord, result: Analysis) {
     const { patch } = useResults.getState();
     for (const run of Object.values(runs)) {
       if (run.damId !== dam.id || run.status !== "ready") continue;
+      // What is asked for below is saved only while this run is still the one loaded (results-store.ts thisTurn).
+      const still = thisTurn(run.key);
       if (rc.ctx && run.ctxKey !== ctxKey) {
         patch(run.key, { damId: run.damId, source: run.source, ctxKey, status: "loading", progress: "Rescanning for the new breach location…" });
         void results
           .rescan({ type: "rescan", key: run.key, ctx: rc.ctx })
-          .then((summary) => patch(run.key, { damId: run.damId, source: run.source, summary, status: "ready", progress: undefined, strip: undefined, stripKey: undefined }))
-          .catch((e: Error) => patch(run.key, { damId: run.damId, source: run.source, status: "error", error: e.message }));
+          .then((summary) => still() && patch(run.key, { damId: run.damId, source: run.source, summary, status: "ready", progress: undefined, strip: undefined, stripKey: undefined }))
+          .catch((e: Error) => still() && patch(run.key, { damId: run.damId, source: run.source, status: "error", error: e.message }));
         continue;
       }
       if (run.pointsKey !== pointsKey) {
         patch(run.key, { damId: run.damId, source: run.source, pointsKey });
         void results
           .sample({ type: "sample", key: run.key, points })
-          .then((samples) => patch(run.key, { damId: run.damId, source: run.source, samples }))
+          .then((samples) => still() && patch(run.key, { damId: run.damId, source: run.source, samples }))
           .catch(() => {});
         continue;
       }
@@ -149,7 +95,7 @@ export function useResultsSync(dam: DamRecord, result: Analysis) {
           patch(run.key, { damId: run.damId, source: run.source, stripKey: ctxKey, strip: undefined });
           const land = (strip: FloodStrip | null) => {
             const now = useResults.getState().runs[run.key];
-            if (now?.stripKey === ctxKey && now.importedAt === run.importedAt) patch(run.key, { damId: run.damId, source: run.source, strip });
+            if (still() && now?.stripKey === ctxKey && now.importedAt === run.importedAt) patch(run.key, { damId: run.damId, source: run.source, strip });
           };
           void results
             .strip({ type: "strip", key: run.key, ctx: rc.ctx, common: stripCommon(dam, result, run.summary!.label), direction: rc.direction ?? "" })

@@ -17,8 +17,9 @@
     missing ones or leave them out, all together or one at a time.
   - *A run of record is tested against its own flood.* While its rasters are not loaded, another run is loaded over it, or
     it gives no flood strip below the dam, the screen holds at Review and says which. Once its flood was tested and
-    nothing is missing the record remembers that. It forgets it when a later test finds structures missing, or when the
-    dam point or the downstream direction changes. **An existing dam with an imported run reads Review until that run is
+    nothing is missing the record remembers that. It forgets it when a later test finds structures missing, when the
+    points are looked up again and bring a structure the run was not tested with, or when the dam point or the
+    downstream direction changes. **An existing dam with an imported run reads Review until that run is
     imported once more.**
   - *An imported run is read at the house.* A home from a 911 or NSI point keeps its own location, so the run is read
     there and not where the desk's straight valley put the home; a wet house could read dry. A home with no saved
@@ -29,13 +30,17 @@
     rainfall, land cover, StreamStats peaks, crossings, river peak flow and typed raster paths stayed on the record, so the
     new dam was screened and run on them. They are now cleared or put back to the defaults, and the confirm box lists each
     one, with the structures, reach length and judgment-zone option it already cleared unsaid. It waits while a job runs
-    for that record, and a lookup still on its way for the first dam is not saved. The New study wizard clears the river
-    peak whichever way the second dam is picked. A dam whose NID ID was typed in lower case or with a space is no longer
+    for that record, and what is still on its way for the first dam is not saved: a lookup, an automatic breach point, a
+    run being imported, or the search for a run's rasters. *Import this run* refuses a run made before the record was
+    filled. The New study wizard clears the river peak whichever way the second dam is picked, and its search box fills
+    the new study only; it could write over another dam opened from the wizard. A dam whose NID ID was typed in lower case or with a space is no longer
     taken for another dam.
   - *Dams added by hand no longer share a folder.* Every dam whose NID box still said NEW had its storm and river studies,
     downloaded DEM and land cover written to one `NEW` folder, so a second dam's results replaced the first one's, and its
     run-time estimate read the first dam's last run. Each now uses its own record id. An old `dams/NEW` folder is left as
     it is and named in the log: run those dams again instead of taking results from it.
+  - *A run imported twice at once is ready once.* Only the last import is kept. The other one could leave the screen at
+    "the run is being read" until the run was imported again.
   - *Restore samples only adds.* A sample you changed stays, and the original is added beside it once as *(original
     sample)*. A sample that was renamed, or came from an earlier desk's file, is recognised.
   - `rationale.json`: `deskScreen.consistent` is true for a screen held at Review on the record itself. It read false,

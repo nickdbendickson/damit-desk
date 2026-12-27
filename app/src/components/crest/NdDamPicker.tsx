@@ -77,7 +77,7 @@ export function NdDamPicker({
   onApplied?: (picked: NdDam, otherDam: boolean) => void;
 }) {
   const { data, error } = useNdData();
-  const update = useDesk((s) => s.update);
+  const updateDam = useDesk((s) => s.updateDam);
   const addDam = useDesk((s) => s.addDam);
   const setStep = useDesk((s) => s.setStep);
   const [county, setCounty] = useState("");
@@ -255,13 +255,14 @@ export function NdDamPicker({
               onClick={() => {
                 // Another dam: the first dam's run must not stay loaded, or it is adopted as the record again, and
                 // the raster paths typed for it are cleared, so Classify never reads them for this one. Its last
-                // Structure Review outcome is kept by record id, and would be shown as this dam's.
+                // Structure Review outcome is kept by record id, and would be shown as this dam's. The record filled is the
+                // one this picker was given: in the New study wizard its draft, which need not be the open one.
                 if (confirm.otherDam) {
                   dropRunsOf(dam);
                   clearRefillRasters(dam.id, confirm.patch.nidId);
                   dropReviewOf(dam.id);
                 }
-                update(confirm.patch);
+                updateDam(dam.id, confirm.patch);
                 onApplied?.(picked, confirm.otherDam);
                 setPicked(null);
               }}

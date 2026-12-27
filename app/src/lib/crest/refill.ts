@@ -13,7 +13,8 @@
  * the record again, and the raster paths typed for the first dam's Classify are cleared by it too (run-store.ts
  * clearRefillRasters): they are kept per record in this browser, not on the record. So is the first dam's last
  * Structure Review outcome, kept by record id for the session (structure-review.ts dropReviewOf). An answer still on
- * its way for the first dam is not saved when it lands (siteOf), and the New study wizard drops the river peak it
+ * its way for the first dam is not saved when it lands (siteOf; for a run being read or its rasters being searched for,
+ * results-store.ts nextTurn and fillOf), and the New study wizard drops the river peak it
  * holds for the first dam whichever way the second is picked (wizardAfterPick).
  */
 import type { RiverChoice } from "./study.ts";

@@ -35,6 +35,35 @@ export function runsOfDam(runs: Record<string, RunState>, damId: string): RunSta
   return Object.values(runs).filter((r) => r.damId === damId);
 }
 
+/**
+ * Whose turn a run's key is in this session. Reading, rescanning, sampling and building the strip of a run take seconds,
+ * and each answer is saved under the run's key, which names the desk record and not the dam. A new import or a drop
+ * (also the one "Apply to this record" makes with another dam) starts a new turn; an answer asked for in an earlier one
+ * is not saved. `patch` makes a run that is not there, so a late answer would bring a dropped run back.
+ */
+const turns = new Map<string, number>();
+
+/** The present turn of this key: true for as long as no import or drop came after. */
+export function thisTurn(key: string): () => boolean {
+  const n = turns.get(key) ?? 0;
+  return () => (turns.get(key) ?? 0) === n;
+}
+
+/** Starts a new turn of this key (an import or a drop) and returns its check. */
+export function nextTurn(key: string): () => boolean {
+  turns.set(key, (turns.get(key) ?? 0) + 1);
+  return thisTurn(key);
+}
+
+const fills = new Map<string, number>();
+
+/**
+ * How often this desk record was filled with another dam in this session (run-import.ts dropRunsOf). A record keeps its
+ * id when it is filled, so what was started for it before (a job's run, a search for rasters) is told apart by this.
+ */
+export const fillOf = (damId: string): number => fills.get(damId) ?? 0;
+export const countFill = (damId: string): void => void fills.set(damId, fillOf(damId) + 1);
+
 export const useResults = create<ResultsState>()((set) => ({
   runs: {},
   patch: (key, p) =>

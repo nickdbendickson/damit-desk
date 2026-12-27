@@ -123,6 +123,7 @@ import { saveText } from "@/lib/crest/save";
 import { demTieOffer, isSampleRecord, needsDemTie, unlinkPatch } from "@/lib/crest/nid-dams";
 import { onOutlineSaveChange, outlineSaveError } from "@/lib/crest/outline-store";
 import { siteOf } from "@/lib/crest/refill";
+import { fillOf } from "@/lib/crest/results-store";
 import { activeDam, hydrateDesk, useDesk, useSaveStatus } from "@/lib/crest/store";
 import { DeskFiles } from "./DeskFiles";
 import type {
@@ -1250,6 +1251,7 @@ class MapPanelBoundary extends Component<{ children: ReactNode }, { error: strin
 
 function FloodStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof analyze> }) {
   const update = useDesk((s) => s.update);
+  const updateDam = useDesk((s) => s.updateDam);
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
   const onGeometry = useCallback((geometry: DamGeometry) => update({ geometry }), [update]);
@@ -1272,10 +1274,15 @@ function FloodStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof 
   const pickAuto = async () => {
     setAuto({ busy: true, note: null, error: null });
     const id = dam.id;
+    // The terrain is read at this dam. A record filled with another dam meanwhile keeps its id, and the first dam's
+    // breach point would put the second one's flood and structures at the first (refill.ts siteOf).
+    const site = siteOf(dam);
     const r = await autoBreachPoint(dam);
     if (useDesk.getState().activeId !== id) return setAuto({ busy: false, note: null, error: null });
+    if (siteOf(useDesk.getState().dams.find((d) => d.id === id)) !== site)
+      return setAuto({ busy: false, note: null, error: "The dam or its location changed while the terrain was read, so no breach point was set. Pick it again." });
     if (r.ok) {
-      update({ geometry: r.geometry });
+      updateDam(id, { geometry: r.geometry });
       setMapRev((v) => v + 1);
       setAuto({ busy: false, note: r.note, error: null });
     } else setAuto({ busy: false, note: null, error: r.reason });
@@ -2374,6 +2381,9 @@ const handoff = {
     path: string;
     damId: string;
     damName: string;
+    /** How often that record had been filled with another dam when the job ended (results-store.ts fillOf): once it is
+     * filled again, this job's run is no longer the record's dam's. */
+    fill: number;
     folder: string;
     work: string;
     /** What went wrong in plain words and its fix (job-errors.ts), for a job that did not finish well. */
@@ -2483,6 +2493,7 @@ function pollJob(jobId: string, ctx: PollCtx): void {
       path,
       damId: ctx.damId,
       damName: ctx.damName,
+      fill: fillOf(ctx.damId),
       folder: "",
       work: "",
       failure: null,
@@ -2547,6 +2558,7 @@ function pollJob(jobId: string, ctx: PollCtx): void {
           path,
           damId: forDam,
           damName: typeof found.damName === "string" && found.damName ? found.damName : ctx.damName,
+          fill: fillOf(forDam),
           folder: typeof found.folder === "string" ? found.folder : "",
           work: typeof found.work === "string" ? found.work : "",
           failure: ok || cancelled ? null : explainFailure(handoff.log, extra),
@@ -2689,6 +2701,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
   const [dlOpen, setDlOpen] = useState(false);
   /** One line under the result banner: Open folder / Open in QGIS / Import this run outcomes. */
   const [runNote, setRunNote] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
   // Install / Locate: the path box (Locate…), the ANUGA confirm with its size, the suite package folder a job asked for.
   const [engineUi, setEngineUi] = useState<{ locate: EngineJob | null; path: string; confirmAnuga: boolean; needsPackage: EngineJob | null; pkg: string }>({
     locate: null,
@@ -2756,14 +2769,18 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
   const runLabel = dam.resultsOfRecord?.label ? `the imported ${dam.resultsOfRecord.label} run` : "the imported run";
   const autofill = useCallback(async () => {
     if (!hasDesktopServer() || handoff.busy) return;
-    if (handoff.autoFor !== dam.id) handoff.autoNote = "";
-    handoff.autoFor = dam.id;
+    // The search takes up to half a minute. Its answer is this dam's only while the record is not filled with another
+    // dam (it keeps its id) and names the same run: the first dam's depth raster would be classified as the second's.
+    const asked = `${dam.id} ${fillOf(dam.id)}`;
+    if (handoff.autoFor !== asked) handoff.autoNote = "";
+    handoff.autoFor = asked;
     const names = runFiles.map((x) => x.split(/[\\/]/).pop() ?? x).join(",");
     try {
       const r = await fetch(`/api/handoff/autofill?names=${encodeURIComponent(names)}`, { headers: crestApiHeaders() });
       if (!r.ok) return;
       const auto = (await r.json()) as Autofill;
-      if (handoff.autoFor !== dam.id) return;
+      const now = useDesk.getState().dams.find((d) => d.id === dam.id);
+      if (handoff.autoFor !== asked || `${dam.id} ${fillOf(dam.id)}` !== asked || (now?.resultsOfRecord?.files ?? []).join("|") !== runKeyText) return;
       const plan = fillPlan({ ...runFields(dam.id), dem: "terrain choice" }, runFiles, auto, runLabel);
       const { dem: _dem, ...fill } = plan.set;
       void _dem;
@@ -3083,9 +3100,14 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
       .catch((e: Error) => setRunNote(`QGIS could not be started: ${e.message}`));
   /** Import this run: the run's Depth / Velocity / WSE / Arrival rasters into the Results step, as "Load a
    * LISFLOOD-FP run…" does with files picked by hand. */
-  const importThisRun = async (folder: string, damId: string) => {
+  const importThisRun = async (done: NonNullable<typeof handoff.done>) => {
+    const { folder, damId } = done;
     const target = useDesk.getState().dams.find((d) => d.id === damId);
     if (!target) return setRunNote("That dam is no longer on the desk.");
+    const gone = () => fillOf(done.damId) !== done.fill;
+    const notKept = `This run is for ${done.damName || "the dam this record held before"}. The record has been filled with another dam since, so the run was not imported.`;
+    if (gone()) return setRunNote(notKept);
+    setImporting(true);
     setRunNote("Reading the run's rasters…");
     try {
       const list = await getServer<{ files: { name: string; path: string }[] }>(`/api/run/files?folder=${encodeURIComponent(folder)}`);
@@ -3096,11 +3118,15 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
         if (!r.ok) throw new Error(`${f.name}: HTTP ${r.status}`);
         files.push(new File([await r.blob()], f.name, { type: "image/tiff" }));
       }
-      await importRun(target, analyze(target), "lisflood", files, "auto");
+      if (gone()) return setRunNote(notKept);
+      const kept = await importRun(target, analyze(target), "lisflood", files, "auto");
+      if (!kept) return setRunNote(gone() ? notKept : "This import was not kept: the run was removed, or imported again, while it was read.");
       setRunNote(`Imported ${files.map((f) => f.name).join(", ")} into Results for ${target.name}.`);
       if (useDesk.getState().activeId === damId) setStep("results");
     } catch (e) {
       setRunNote(`The run could not be imported: ${(e as Error).message}`);
+    } finally {
+      setImporting(false);
     }
   };
 
@@ -3596,7 +3622,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
                   : handoff.done.ok
                     ? `${handoff.done.label} finished in ${elapsedText(0, handoff.done.secs)}.`
                     : `${handoff.done.label} stopped after ${elapsedText(0, handoff.done.secs)}.${failure?.cause ? "" : " See the log below."}`}
-              {handoff.done.damId && handoff.done.damId !== dam.id ? ` (for ${handoff.done.damName || "another dam"}; its results were saved there)` : ""}
+              {handoff.done.fill !== fillOf(handoff.done.damId) ? ` (for ${handoff.done.damName || "another dam"}; its record has been filled with another dam since)` : handoff.done.damId && handoff.done.damId !== dam.id ? ` (for ${handoff.done.damName || "another dam"}; its results were saved there)` : ""}
             </span>
             <button type="button" className="shrink-0 text-muted underline" onClick={() => ((handoff.done = null), bump((n) => n + 1))} aria-label="Dismiss">
               Dismiss
@@ -3680,8 +3706,8 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
               {server && handoff.done.folder && (handoff.done.path === "/api/model" || handoff.done.path === "/api/storm" || handoff.done.path === "/api/river" || handoff.done.path === "/api/classify") ? (
                 <p className="flex flex-wrap gap-2">
                   {(handoff.done.path === "/api/model" || handoff.done.path === "/api/storm" || handoff.done.path === "/api/river") && handoff.done.ok ? (
-                    <button type="button" className={btn2} data-testid="import-this-run" onClick={() => void importThisRun(handoff.done!.folder, handoff.done!.damId)}>
-                      Import this run
+                    <button type="button" className={btn2} data-testid="import-this-run" disabled={importing} onClick={() => void importThisRun(handoff.done!)}>
+                      {importing ? "Importing…" : "Import this run"}
                     </button>
                   ) : null}
                   {handoffInfo?.qgisLauncher ? (

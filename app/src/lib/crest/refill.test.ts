@@ -492,8 +492,11 @@ describe("filling a record with another dam: the shared rule", () => {
     for (const f of ["NdDamPicker.tsx", "NidDamPicker.tsx"]) {
       const s = src(f);
       assert.match(s, /prefillPatch\(picked, data, dam, refillDefaults\(applyDefaults\(blankDam\(\), sharedNow\(\)\.values\), dam\)\)/, f);
-      assert.match(s, /if \(confirm\.otherDam\) \{\s+dropRunsOf\(dam\);\s+clearRefillRasters\(dam\.id, confirm\.patch\.nidId\);\s+dropReviewOf\(dam\.id\);\s+\}\s+update\(confirm\.patch\);\s+onApplied\?\.\(picked, confirm\.otherDam\);/, f);
+      assert.match(s, /if \(confirm\.otherDam\) \{\s+dropRunsOf\(dam\);\s+clearRefillRasters\(dam\.id, confirm\.patch\.nidId\);\s+dropReviewOf\(dam\.id\);\s+\}\s+updateDam\(dam\.id, confirm\.patch\);\s+onApplied\?\.\(picked, confirm\.otherDam\);/, f);
       assert.match(s, /<p>\{confirmText\(refillListed\(confirm\.replaced, confirm\.otherDam, typed, confirm\.patch\.nidId\)\)\}<\/p>/, f);
+      // In the wizard the record passed in is its draft, which need not be the open one ("Open the existing record" and
+      // "New record from NID" open another): a patch of the open record filled the wrong dam.
+      assert.doesNotMatch(s, /[^.\w]update\(confirm\.patch\)/, f);
       assert.match(s, /const typed = useRunStore\(\(s\) => s\.fields\[dam\.id\]\);/, f);
     }
     const wizard = src("NewStudy.tsx");
@@ -511,6 +514,7 @@ describe("filling a record with another dam: the shared rule", () => {
     assert.match(src("RiverSettings.tsx"), late);
     assert.match(src("StudyInputs.tsx"), late);
     assert.match(src("desk.tsx"), late);
-    assert.match(src("results-flow.ts"), /for \(const run of runsOfDam\(useResults\.getState\(\)\.runs, dam\.id\)\) dropRun\(dam, run\.source\);/);
+    const lib = readFileSync(new URL("./run-import.ts", import.meta.url), "utf8");
+    assert.match(lib, /for \(const run of runsOfDam\(useResults\.getState\(\)\.runs, dam\.id\)\) dropRun\(dam, run\.source\);/);
   });
 });

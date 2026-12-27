@@ -481,13 +481,33 @@ export function nd911Location(dam: Pick<DamRecord, "nd911">, seed: ReceptorSeed)
   return p && Number.isFinite(p.lon) && Number.isFinite(p.lat) ? { lon: p.lon, lat: p.lat } : null;
 }
 
-/** A finished lookup saved on the record. The homes already added take their location from the old one first. */
+/**
+ * True when a new lookup holds a structure that the run of record was never tested with: not in the saved lookup at
+ * that place, not on the record and not left out. Only inside the saved lookup's box: the run was marked when its own
+ * flood lay inside it (nd911State "ready"), so what a larger box adds outside is not in that flood.
+ */
+function untestedInRun(dam: DamRecord, cache: Nd911Cache): boolean {
+  const old = dam.nd911;
+  const idOf = (p: Nd911Cache["points"][number]) => seedId(p.nguid, p.lon, p.lat);
+  const placeOf = (p: Nd911Cache["points"][number]) => `${idOf(p)} ${p.lon.toFixed(5)} ${p.lat.toFixed(5)}`;
+  const tested = new Set(old?.points.map(placeOf));
+  const known = new Set([...dam.receptors.map((r) => r.id), ...(dam.nd911Removed ?? [])]);
+  return cache.points.some((p) => !known.has(idOf(p)) && !tested.has(placeOf(p)) && (!old || bboxContains(old.bbox, [p.lon, p.lat, p.lon, p.lat])));
+}
+
+/**
+ * A finished lookup saved on the record. The homes already added take their location from the old one first. A checked
+ * run's mark (nd911RunKey) is taken back when the lookup brings a structure the run was not tested with: with its
+ * rasters not loaded the run can not be tested again, and the dam read Low with that structure inside its flood. With
+ * them loaded, nd911Check tests it at once and writes the mark again.
+ */
 export function nd911LookupPatch(dam: DamRecord, cache: Nd911Cache): Partial<DamRecord> {
   const receptors = dam.receptors.map((r) => {
     const at = Number.isFinite(r.lon) && Number.isFinite(r.lat) ? null : (nd911Location(dam, r) ?? nd911Location({ nd911: cache }, r));
     return at ? { ...r, ...at } : r;
   });
-  return { nd911: cache, ...(receptors.some((r, i) => r !== dam.receptors[i]) ? { receptors } : {}) };
+  const unmark = dam.nd911RunKey !== undefined && untestedInRun(dam, cache);
+  return { nd911: cache, ...(unmark ? { nd911RunKey: undefined } : {}), ...(receptors.some((r, i) => r !== dam.receptors[i]) ? { receptors } : {}) };
 }
 
 /** Receptors with the chosen rows added (rows already added are left as they are). */

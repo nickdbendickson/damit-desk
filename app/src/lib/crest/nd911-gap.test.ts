@@ -693,7 +693,7 @@ describe("the desk shows what it holds", () => {
     assert.match(flow, /if \(flood === "own" && run\?\.strip\) return \{ strip: run\.strip, .*fromRun: true, flood \};/);
     assert.equal(flow.match(/fromRun: true/g)?.length, 1);
     assert.match(flow, /patch\(run\.key, \{ damId: run\.damId, source: run\.source, stripKey: ctxKey, strip: undefined \}\);/);
-    assert.match(flow, /if \(now\?\.stripKey === ctxKey && now\.importedAt === run\.importedAt\) patch\(run\.key, \{ damId: run\.damId, source: run\.source, strip \}\);/);
+    assert.match(flow, /if \(still\(\) && now\?\.stripKey === ctxKey && now\.importedAt === run\.importedAt\) patch\(run\.key, \{ damId: run\.damId, source: run\.source, strip \}\);/);
   });
   it("the Flood step says the screen holds for the structures off the record only when it does", () => {
     // With a run of record that is not loaded and was checked, the list is against the terrain layer or the desk

@@ -31,7 +31,7 @@ import type { DamRecord } from "@/lib/crest/types";
 
 const small = "inline-flex h-8 items-center rounded-sm border border-line bg-paper px-3 text-xs disabled:cursor-not-allowed disabled:opacity-50";
 
-type LcJob = { id: string; done: boolean; ok: boolean; log: string };
+type LcJob = { id: string; damId: string; done: boolean; ok: boolean; log: string };
 
 /** NOAA Atlas 14 at the dam: fetched when the record has none (and there is a desk server), then kept on it. */
 function useRainfall(dam: DamRecord): string | null {
@@ -87,7 +87,7 @@ export function StudyInputs({ dam, compact = false }: { dam: DamRecord; compact?
       });
       if (!r.ok) throw new Error(((await r.json().catch(() => ({}))) as { error?: string }).error ?? `HTTP ${r.status}`);
       const { id } = (await r.json()) as { id: string };
-      setJob({ id, done: false, ok: false, log: "Starting…" });
+      setJob({ id, damId: dam.id, done: false, ok: false, log: "Starting…" });
     } catch (e) {
       setLcErr(`The download did not start: ${(e as Error).message}`);
     }
@@ -95,16 +95,16 @@ export function StudyInputs({ dam, compact = false }: { dam: DamRecord; compact?
 
   useEffect(() => {
     if (!job || job.done) return;
-    const damId = dam.id;
     const t = window.setInterval(async () => {
       try {
         const f = (await (await fetch(`/api/job?id=${job.id}`, { headers: crestApiHeaders() })).json()) as Record<string, unknown>;
-        const next: LcJob = { id: job.id, done: Boolean(f.done), ok: Boolean(f.ok), log: String(f.log ?? "") };
+        const next: LcJob = { id: job.id, damId: job.damId, done: Boolean(f.done), ok: Boolean(f.ok), log: String(f.log ?? "") };
         setJob(next);
         if (!next.done) return;
         window.clearInterval(t);
         if (next.ok && typeof f.landcover === "string") {
-          updateDam(damId, {
+          // The dam it was started for, whichever is open now.
+          updateDam(job.damId, {
             landcover: {
               path: f.landcover,
               use: true,
@@ -123,7 +123,7 @@ export function StudyInputs({ dam, compact = false }: { dam: DamRecord; compact?
       }
     }, 1000);
     return () => window.clearInterval(t);
-  }, [job, dam.id, updateDam]);
+  }, [job, updateDam]);
 
   const getCrossings = useCallback(async () => {
     const { id, lat, lon } = dam;
