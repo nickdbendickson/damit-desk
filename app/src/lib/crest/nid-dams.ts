@@ -388,6 +388,7 @@ export function prefillPatch(
       receptorSource: d.nid.toUpperCase().startsWith("ND") ? "nd911" : "nsi",
       nd911AutoAdded: undefined,
       nd911Removed: undefined,
+      nd911RemovedPartial: undefined,
       nd911RunKey: undefined,
       nd911: undefined,
       judgmentAsProbable: false,

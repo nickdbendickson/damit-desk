@@ -232,11 +232,88 @@ for (const { source, points, one, short, page } of SOURCES) {
       assert.equal(left.receptors.length, legacy.receptors.length);
       assert.equal(gapOn(left, layer), null);
       assert.equal(nd911AutoPatch(left, nd911State(left, layer, true), desk), null);
-      // Only some of them: still not settled, still held.
+      assert.deepEqual([added.nd911RemovedPartial, left.nd911RemovedPartial], [undefined, undefined], "a settled list is whole");
+      // Only some of them: still not settled, still held. The list is started, as partial, and nothing is added by itself.
       assert.ok(rows.length > 1);
       const some = { ...legacy, ...nd911AddPatch(legacy, rows.slice(0, 1), desk, st.table) };
-      assert.equal(some.nd911Removed, undefined);
+      assert.deepEqual(some.nd911Removed, []);
+      assert.equal(some.nd911RemovedPartial, true);
+      assert.equal(nd911AutoPatch(some, nd911State(some, layer, true), desk), null, "nothing is added by itself yet");
       assert.equal(gapOn(some, layer)!.homes, rows.length - 1);
+    });
+
+    it("homes taken out one at a time stay out, and the count goes down to nothing", () => {
+      const st = nd911State(legacy, layer, true);
+      assert.ok(st.state === "ready");
+      // One that was on the record, then each missing one by itself.
+      const ids = [legacy.receptors[0].id, ...st.table.rows.filter((r) => !r.added).map((r) => seedId(r.nguid, r.lon, r.lat))];
+      const wide = boxed(0.02);
+      let d = legacy;
+      ids.forEach((id, i) => {
+        const now = nd911State(d, layer, true);
+        assert.ok(now.state === "ready");
+        d = { ...d, ...nd911LeaveOutPatch(d, [id], now.table) };
+        assert.ok(d.nd911Removed!.includes(id), "what the user left out was not kept");
+        assert.ok(!d.receptors.some((r) => r.id === id));
+        assert.equal(gapOn(d, layer)?.homes ?? 0, newHomes - i, "a home taken out is not counted as missing");
+        const last = i === ids.length - 1;
+        assert.equal(!!d.nd911RemovedPartial, !last);
+        assert.equal(nd911AutoPatch(d, nd911State(d, layer, true), desk), null);
+        // Until the last one is settled the desk adds nothing and looks nothing up by itself; after it, it does again.
+        assert.equal(wantsNd911Lookup(d, nd911State(d, wide, true)), last);
+      });
+      assert.deepEqual([...d.nd911Removed!].sort(), [...ids].sort());
+      assert.equal(gapOn(d, layer), null);
+      assert.ok(!("nd911RemovedPartial" in JSON.parse(JSON.stringify(d))), "a whole list is saved without the mark");
+    });
+
+    it("every home taken out at once is kept too, and the homes never added stay counted", () => {
+      const st = nd911State(legacy, layer, true);
+      assert.ok(st.state === "ready");
+      const d = { ...legacy, ...nd911LeaveOutPatch(legacy, undefined, st.table) };
+      assert.deepEqual(d.receptors, []);
+      assert.deepEqual(d.nd911Removed, legacy.receptors.map((r) => r.id));
+      assert.equal(d.nd911RemovedPartial, true);
+      assert.equal(gapOn(d, layer)!.homes, newHomes);
+      assert.equal(nd911AutoPatch(d, nd911State(d, layer, true), desk), null);
+      // Adding the rest settles it: the ones taken out stay out, and the list is whole.
+      const now = nd911State(d, layer, true);
+      assert.ok(now.state === "ready");
+      const done = { ...d, ...nd911AddPatch(d, nd911Pending(d, now.table), desk, now.table) };
+      assert.equal(done.receptors.length, newHomes);
+      assert.deepEqual(done.nd911Removed, d.nd911Removed);
+      assert.equal(done.nd911RemovedPartial, undefined);
+      assert.equal(gapOn(done, layer), null);
+    });
+
+    it("the partial list is saved with the record: a desk file, the Report step's dam.json and the desk's own storage", () => {
+      const st = nd911State(legacy, layer, true);
+      assert.ok(st.state === "ready");
+      const id = legacy.receptors[0].id;
+      const d = { ...legacy, ...nd911LeaveOutPatch(legacy, [id], st.table) };
+      const file = openDeskFile(deskFileText([d], d.id));
+      const json = openDeskFile(exportDamJson(d, analyze(d)));
+      assert.ok(file.ok && json.ok && json.kind === "record");
+      assert.deepEqual([file.notes, json.notes], [[], []]);
+      const stored = migrateDesk(JSON.parse(JSON.stringify(persistedDesk({ dams: [d], activeId: d.id, step: "flood" }))), 6).dams[0];
+      for (const back of [file.dams[0], json.dams[0], stored]) {
+        assert.deepEqual(back.nd911Removed, [id]);
+        assert.equal(back.nd911RemovedPartial, true);
+        assert.equal(nd911AutoPatch(back, nd911State(back, layer, true), desk), null);
+        assert.equal(gapOn(back, layer)!.homes, newHomes);
+      }
+    });
+
+    it("a mark that is not true or false is dropped with a note", () => {
+      const st = nd911State(legacy, layer, true);
+      assert.ok(st.state === "ready");
+      const d = { ...legacy, ...nd911LeaveOutPatch(legacy, [legacy.receptors[0].id], st.table) };
+      const j = JSON.parse(deskFileText([d], d.id));
+      j.dams[0].nd911RemovedPartial = "yes";
+      const file = openDeskFile(JSON.stringify(j));
+      assert.ok(file.ok);
+      assert.equal(file.dams[0].nd911RemovedPartial, undefined);
+      assert.equal(file.notes.filter((n) => /"nd911RemovedPartial" was not a usable value/.test(n)).length, 1, JSON.stringify(file.notes));
     });
   });
 
@@ -394,13 +471,14 @@ for (const { source, points, one, short, page } of SOURCES) {
       }
     });
 
-    it("filling the record with another dam drops both, in either picker", () => {
-      const fills = [ndPrefill(nd.byNid.get("ND00486")!, nd, settled), nidPrefill(nid.byNid.get("ND00486")!, nid, settled)];
+    it("filling the record with another dam drops both, and the partial mark, in either picker", () => {
+      const partial: DamRecord = { ...settled, nd911RemovedPartial: true };
+      const fills = [ndPrefill(nd.byNid.get("ND00486")!, nd, partial), nidPrefill(nid.byNid.get("ND00486")!, nid, partial)];
       for (const { patch, otherDam } of fills) {
         assert.equal(otherDam, true);
-        const next = { ...settled, ...patch };
-        assert.deepEqual([next.nd911Removed, next.nd911RunKey, next.nd911AutoAdded, next.nd911, next.receptors], [undefined, undefined, undefined, undefined, []]);
-        assert.ok("nd911Removed" in patch && "nd911RunKey" in patch);
+        const next = { ...partial, ...patch };
+        assert.deepEqual([next.nd911Removed, next.nd911RemovedPartial, next.nd911RunKey, next.nd911AutoAdded, next.nd911, next.receptors], [undefined, undefined, undefined, undefined, undefined, []]);
+        assert.ok("nd911Removed" in patch && "nd911RemovedPartial" in patch && "nd911RunKey" in patch);
       }
     });
   });
