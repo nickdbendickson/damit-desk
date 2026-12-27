@@ -6,6 +6,7 @@
 import { rankReceptor, WET_FT } from "./acer.ts";
 import { downstreamDirection, fromLocal, type XY } from "./aoi.ts";
 import { damLocation, screenReceptors } from "./engine.ts";
+import { applyHolds, reviewHolds } from "./screen-holds.ts";
 import { bandFor, DEPTH_BANDS, type FloodStrip, type StripCommon, type StripFeature } from "./floodstrip.ts";
 import type { Analysis, DamRecord, ReceptorKind, ReceptorSample, ResultSource, ResultsOfRecord, RunStats } from "./types.ts";
 
@@ -184,7 +185,9 @@ const DESK_LINES = [
 
 /**
  * The analysis as the source of record sees it: the desk analysis unchanged, or the receptors ranked on the
- * imported raster's values and the screen rerun on them. Breach and hydrograph stay the desk's.
+ * imported raster's values and the screen rerun on them. Breach and hydrograph stay the desk's, and so do the desk's
+ * Review holds (screen-holds.ts): a run says how deep the water is at the receptors listed, not that the list, the
+ * crest or the elevations are right.
  */
 export function analysisOfRecord(dam: DamRecord, result: Analysis): { result: Analysis; ref: ResultsOfRecord | null; label: string } {
   const ref = dam.resultsOfRecord ?? null;
@@ -207,17 +210,18 @@ export function analysisOfRecord(dam: DamRecord, result: Analysis): { result: An
       needsJudgment: k.judgment,
     };
   });
-  // The desk holds the screen at Review when it ranked nothing (elevations missing, 911 points not looked up). With no
-  // receptor to rank on the run either, that hold stands: screening an empty list would read Low.
-  const held = !receptors.length && result.screen.level === "Review";
-  const screen = held
+  // The desk's holds reach the run's screen one of two ways. When the desk ranked nothing (elevations missing, an empty
+  // list) there is no receptor to rank on the run either: the desk's own screen stands, with the holds analyze() put on
+  // it. Otherwise the receptors are screened again on the run, and the holds are put back on that screen below.
+  const unranked = !receptors.length && result.screen.level === "Review";
+  const screen = unranked
     ? { ...result.screen, reasons: [...result.screen.reasons], judgment: [...result.screen.judgment] }
     : screenReceptors(receptors, dam.receptors, { judgmentAsProbable: dam.judgmentAsProbable ?? false });
   // The desk's own "Class of record" line goes too: it is written again below, with the screen's final label.
   screen.reasons = screen.reasons.filter((l) => !DESK_LINES.some((re) => re.test(l)) && !/^Class of record: /.test(l));
   const st = ref.stats;
   const source = `Source of record: ${ref.label}, imported ${ref.importedAt.slice(0, 10)} (${ref.files.length} file${ref.files.length === 1 ? "" : "s"}).`;
-  if (held) screen.reasons.push(`${source} No receptor is ranked on it while the desk holds the screen at Review.`);
+  if (unranked) screen.reasons.push(`${source} No receptor is ranked on it while the desk holds the screen at Review.`);
   else
     screen.reasons.push(
       `${source} Receptor depths are the raster's maximum depth at each receptor (no pad subtracted)${st.maxVelocityFps == null ? "; no velocity raster, so TM 11 zones use depth alone" : ""}.`,
@@ -225,10 +229,11 @@ export function analysisOfRecord(dam: DamRecord, result: Analysis): { result: An
   if (receptors.some((r, i) => dam.receptors[i] && dam.receptors[i].lon == null))
     screen.reasons.push("Receptors without a mapped location are sampled where the desk's straight valley puts them, so a miss can be placement, not the model.");
   screen.reasons.push(
-    held
+    unranked
       ? "This screen is not an official hazard classification of record."
       : "This screen uses an imported model run. It is still not an official hazard classification of record.",
   );
+  if (!unranked) applyHolds(screen, reviewHolds(dam, result), "on the imported run");
   if (dam.classOfRecord) {
     screen.classOfRecord = dam.classOfRecord;
     screen.reasons.unshift(`Class of record: ${dam.classOfRecord}. This screen (${screen.label}) is not the class of record.`);
