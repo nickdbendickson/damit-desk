@@ -18,7 +18,7 @@
 import type { DamRecord, NidHazard, NidRef, Provenance } from "./types.ts";
 import { classificationForState } from "./jurisdiction.ts";
 import { loadBundle } from "./data-bundle.ts";
-import { type FreshSettings, otherDamReset, REFILL_LABEL } from "./refill.ts";
+import { type FreshSettings, isSameDam, otherDamReset, REFILL_LABEL } from "./refill.ts";
 import type { Warning } from "./warnings.ts";
 
 export type NidDam = {
@@ -299,9 +299,9 @@ export const ELEVATION_FIELDS = [
   "normalPoolFt",
 ] as const;
 
-/** True when `current` already is NID dam `d` (its NID ID, else its typed NID field, is d's NID ID). */
+/** True when `current` already is NID dam `d` (its NID ID, else its typed NID field, is d's NID ID; refill.ts isSameDam). */
 export function isSameNidDam(d: Pick<NidDam, "nid">, current: Pick<DamRecord, "nid" | "nidId"> | undefined): boolean {
-  return Boolean(current) && (current!.nidId ?? current!.nid) === d.nid;
+  return isSameDam(d, current);
 }
 
 /**

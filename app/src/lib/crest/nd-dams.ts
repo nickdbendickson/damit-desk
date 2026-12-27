@@ -19,7 +19,7 @@
  */
 import type { DamRecord, NidHazard, NidRef, Provenance } from "./types.ts";
 import { loadBundle } from "./data-bundle.ts";
-import { type FreshSettings, otherDamReset, REFILL_LABEL } from "./refill.ts";
+import { type FreshSettings, isSameDam, otherDamReset, REFILL_LABEL } from "./refill.ts";
 import type { Warning } from "./warnings.ts";
 
 export type NdDam = {
@@ -438,7 +438,7 @@ export function prefillPatch(
   };
   const replaced = ["name", "nid", "county", "year", "lat", "lon", "heightFt", "lengthFt", "storageAcFt", "drainageMi2"];
   replaced.push("crestFt", "streambedFt", "demCrestFt", "statedDatum", "spillwayFt", "normalPoolFt");
-  const otherDam = !current || (current.nidId ?? current.nid) !== d.nid;
+  const otherDam = !isSameDam(d, current);
   if (otherDam) {
     Object.assign(patch, {
       surfaceAreaAc: undefined,

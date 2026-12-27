@@ -30,6 +30,11 @@ type ResultsState = {
 
 export const runKey = (damId: string, source: ResultSource) => `${damId}:${source}`;
 
+/** Every run loaded under one desk record, whatever its state (results-flow.ts dropRunsOf). */
+export function runsOfDam(runs: Record<string, RunState>, damId: string): RunState[] {
+  return Object.values(runs).filter((r) => r.damId === damId);
+}
+
 export const useResults = create<ResultsState>()((set) => ({
   runs: {},
   patch: (key, p) =>

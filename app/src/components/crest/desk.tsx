@@ -2582,7 +2582,7 @@ async function reattachRunningJob(): Promise<void> {
     handoff.startedAt = j.startedAt ? j.startedAt * 1000 : Date.now();
     handoff.log = `${String(snap?.log || "")}\n(The desk was reloaded; it took up this ${handoff.label} for ${j.damName || "a dam"} again.)\n`;
     handoff.done = null;
-    jobStarted(path);
+    jobStarted(path, j.damId || null);
     pollJob(j.id, {
       path,
       damId: j.damId,
@@ -2829,7 +2829,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
           handoff.progress = null;
           handoff.estimate = null;
           handoff.done = null;
-          jobStarted(path);
+          jobStarted(path, dam.id);
           bump((n) => n + 1);
           // Classify: the downstream receptors (and downstream area) go to damit:classify, so the chosen preset or custom
           // methods judge them. The keys tie the result to this choice and these receptors.

@@ -15,6 +15,7 @@
  */
 import { distanceM } from "./dam-search.ts";
 import { locationProblem } from "./guided.ts";
+import type { FreshSettings } from "./refill.ts";
 import { aoiPastDem, demEstimate, LARGE_DEM_CELLS, type DemCheck, type Fix, type ReadyRow, type RowLine, type RunFields, type Tone } from "./run-setup.ts";
 import { channelText, rainDepth } from "./study-inputs.ts";
 import type { Analysis, DamRecord, FailureMode } from "./types.ts";
@@ -138,6 +139,15 @@ export function accuracyOf(f: Pick<RunFields, "model" | "boannSolver" | "purpose
     if (cell === 4) return "everyday";
   }
   return "custom";
+}
+
+/**
+ * What a record filled with another dam goes back to (refill.ts otherDamReset), as the pickers hand it over: the
+ * starting pool and Manning's n of `blank`, a new record with the shared defaults applied, and on a record with a
+ * study the cell size of the study's own dial position.
+ */
+export function refillDefaults(blank: Pick<DamRecord, "startPool" | "roughness">, current: Pick<DamRecord, "study">): FreshSettings {
+  return { startPool: blank.startPool, roughness: blank.roughness, ...(current.study ? { studyCellM: ACCURACY_PRESETS[current.study.accuracy].cellM } : {}) };
 }
 
 // ---- the study on the record -----------------------------------------------------------------------------------

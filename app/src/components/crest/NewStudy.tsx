@@ -19,6 +19,7 @@ import { analyze } from "@/lib/crest/engine";
 import { prefillPatch as ndPrefill } from "@/lib/crest/nd-dams";
 import { prefillPatch as nidPrefill } from "@/lib/crest/nid-dams";
 import { useProfile } from "@/lib/crest/profile";
+import { riverWithoutPeak } from "@/lib/crest/refill";
 import { runTimeKey } from "@/lib/crest/run-jobs";
 import { aoiBox } from "@/lib/crest/run-setup";
 import { setRunFields } from "@/lib/crest/run-store";
@@ -33,6 +34,7 @@ import {
   DEFAULT_RIVER,
   DEFAULT_STORM,
   nearestDam,
+  refillDefaults,
   STUDY_TEMPLATES,
   STUDY_TYPES,
   studyChecks,
@@ -152,10 +154,14 @@ export function NewStudyWizard({ onClose, onDone }: { onClose: () => void; onDon
     const p = nd ? ndData?.dams.find((d) => d.nid === nid) : nidData?.dams.find((d) => d.nid === nid);
     if (!p) return;
     // The draft keeps the shared defaults it started from (goNext), whichever dam is picked and however often.
-    const fresh = applyDefaults(emptyDam(), sharedNow().values);
-    const patch = nd && ndData ? ndPrefill(p, ndData, dam, fresh).patch : nidData ? nidPrefill(p, nidData, dam, fresh).patch : null;
-    if (!patch) return;
+    const fresh = refillDefaults(applyDefaults(emptyDam(), sharedNow().values), dam);
+    const filled = nd && ndData ? ndPrefill(p, ndData, dam, fresh) : nidData ? nidPrefill(p, nidData, dam, fresh) : null;
+    if (!filled) return;
+    const patch = filled.patch;
     updateDam(dam.id, patch);
+    // Another dam than the one picked before: what the Inputs step loaded for the first one is cleared by the patch
+    // (refill.ts otherDamReset). The river's peak flow is in the wizard's own state until Create study, so it goes here.
+    if (filled.otherDam) setRiver(riverWithoutPeak);
     setPickedNid(nid);
     const nm = p.name ?? p.otherNames;
     setNote(`Picked ${nm && !nm.includes(nid) ? `${nm} (${nid})` : (nm ?? nid)} from the ${nd ? "NID and DWR lists" : "NID"}. Check its values on the Record step after Create study.`);

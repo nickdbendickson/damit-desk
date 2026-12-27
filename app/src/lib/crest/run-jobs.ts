@@ -173,13 +173,22 @@ export function flagOf(list: ForeignRaster[]): FlaggedRasters {
 }
 
 /**
- * A record filled with another dam ("Apply to this record"): the typed raster paths to ask Keep / Clear about. Every
+ * A record filled with another dam ("Apply to this record"): the typed raster paths that go with the first dam. Every
  * one outside the new dam's own folder, <work>/dams/<its NID ID>; the record's own id is not its folder here, since
- * what was filed under it was the first dam's.
+ * what was filed under it was the first dam's. The picker clears them (run-store.ts clearRefillRasters).
  */
 export function refillRasters(fields: Pick<RunFields, RasterKey>, nid: string | undefined): FlaggedRasters {
   const key = (nid ?? "").trim();
   return flagOf(foreignRasters(fields, key && !isPlaceholderNid(key) ? [key] : []));
+}
+
+/**
+ * The confirm dialog's entries for "Apply to this record": the picker's own (prefillPatch `replaced`), and
+ * "rasterPaths" (refill.ts REFILL_LABEL) when the fill is another dam and the run panel holds raster paths typed for
+ * the first one. `fields` is the record's run-panel fields, absent when it has none.
+ */
+export function refillListed(replaced: string[], otherDam: boolean, fields: Pick<RunFields, RasterKey> | undefined, nid: string | undefined): string[] {
+  return otherDam && fields && Object.keys(refillRasters(fields, nid)).length ? [...replaced, "rasterPaths"] : replaced;
 }
 
 /** The flagged paths not answered yet: still in their field as they were flagged (a path typed again or changed since

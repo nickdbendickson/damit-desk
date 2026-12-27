@@ -13,7 +13,7 @@ import type { InFile } from "@/lib/crest/raster-engine";
 import { wantFile } from "@/lib/crest/raster-meta";
 import { results } from "@/lib/crest/results-client";
 import { analysisOfRecord, type Check, receptorPoints, recordChecks, resultsContext } from "@/lib/crest/results";
-import { runKey, type RunState, useResults } from "@/lib/crest/results-store";
+import { runKey, runsOfDam, type RunState, useResults } from "@/lib/crest/results-store";
 import { useDesk } from "@/lib/crest/store";
 import type { DamRecord, ResultsOfRecord, ResultSource } from "@/lib/crest/types";
 
@@ -73,7 +73,7 @@ export function dropRun(dam: DamRecord, source: ResultSource) {
  * this record"): left loaded, the first dam's run would be adopted as the source of record again (useResultsSync).
  */
 export function dropRunsOf(dam: DamRecord) {
-  for (const run of Object.values(useResults.getState().runs)) if (run.damId === dam.id) dropRun(dam, run.source);
+  for (const run of runsOfDam(useResults.getState().runs, dam.id)) dropRun(dam, run.source);
 }
 
 /** Raster checks plus the record checks (dam match, coverage, edge). */

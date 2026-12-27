@@ -9,13 +9,15 @@ import { describe, it } from "node:test";
 import { confirmText as ndConfirmText, loadNdData, prefillPatch as ndPrefill } from "./nd-dams.ts";
 import { confirmText as nidConfirmText, loadNidData, newRecordPatch, prefillPatch as nidPrefill } from "./nid-dams.ts";
 import { type PipelineAnalysis, STEP_DONE } from "./pipeline.ts";
-import { type FreshSettings, otherDamReset, REFILL_LABEL } from "./refill.ts";
-import { refillRasters, unansweredRasters } from "./run-jobs.ts";
+import { type FreshSettings, otherDamReset, REFILL_LABEL, riverWithoutPeak } from "./refill.ts";
+import { runsOfDam, type RunState } from "./results-store.ts";
+import { refillListed, refillRasters } from "./run-jobs.ts";
 import { DEFAULT_RUN_FIELDS } from "./run-setup.ts";
-import { flagRefillRasters, runFields, setRunFields, useRunStore } from "./run-store.ts";
+import { clearRefillRasters, runFields, setForeignRasters, setRunFields, useRunStore } from "./run-store.ts";
 import { blankDam, emptyDam, SAMPLE_DAMS } from "./samples.ts";
 import { applyDefaults, SUITE_VALUES } from "./settings.ts";
 import { applyPatch } from "./store.ts";
+import { ACCURACY_PRESETS, DEFAULT_RIVER, refillDefaults } from "./study.ts";
 import type { DamRecord } from "./types.ts";
 
 const nd = await loadNdData();
@@ -31,8 +33,28 @@ const PATHS: Path[] = [
 const run = { source: "lisflood", label: "LISFLOOD-FP (first dam)", samples: [] } as unknown as DamRecord["resultsOfRecord"];
 const screening = { state: "done", label: "Low", reason: null, at: "2026-12-20T00:00:00Z" } as DamRecord["screeningResult"];
 const hazard = { suggestedClass: "Low", classifiedAt: "2026-12-20T00:00:00Z", choiceKey: "k", receptorKey: "r", choiceText: "t" } as DamRecord["hazardResult"];
+/** What the New study inputs loaded at the first dam (StudyInputs.tsx, RiverSettings.tsx), and Structure Review's rule for it. */
+const rainfall = { source: "NOAA Atlas 14", lat: 46.98364, lon: -97.39064, durations: ["24-hr"], ari: [100], depthIn: [[5.1]] } as DamRecord["rainfall"];
+const landcover = { path: "C:\\w\\landcover\\ND00199\\nlcd_2021.tif", use: true, source: "NLCD 2021 Land Cover" } as DamRecord["landcover"];
+const streamstats = { source: "USGS StreamStats", state: "ND", regions: [], peaks: [{ aepPercent: 1, ari: 100, cfs: 5200 }], outOfRange: [], lat: 46.98364, lon: -97.39064 } as DamRecord["streamstats"];
+const crossings = { source: "NHD and TIGER", crossings: [{ lat: 46.97, lon: -97.38, road: "County Road 4" }] } as DamRecord["crossings"];
 /** Everything otherDamReset clears, as fields of the record. */
-const CLEARED = ["resultsOfRecord", "sourceOfRecordChoice", "screeningResult", "hazardResult", "lisflood", "startPool", "startPoolFt", "roughness", "demCheckedKeep"] as const;
+const CLEARED = [
+  "resultsOfRecord",
+  "sourceOfRecordChoice",
+  "screeningResult",
+  "hazardResult",
+  "habitableRule",
+  "lisflood",
+  "startPool",
+  "startPoolFt",
+  "roughness",
+  "demCheckedKeep",
+  "rainfall",
+  "landcover",
+  "streamstats",
+  "crossings",
+] as const;
 
 for (const { name, fill, confirmText } of PATHS) {
   /** A record of ND00199 with an imported run, a screening, a class and model settings of its own. */
@@ -43,11 +65,16 @@ for (const { name, fill, confirmText } of PATHS) {
     sourceOfRecordChoice: "desk",
     screeningResult: screening,
     hazardResult: hazard,
+    habitableRule: "reviewed",
     lisflood: { cellSizeM: 20, pointX: 600000, pointY: 5200000 },
     startPool: "elevation",
     startPoolFt: 1060,
     roughness: { nChannel: 0.08, nFloodplain: 0.12 },
     demCheckedKeep: true,
+    rainfall,
+    landcover,
+    streamstats,
+    crossings,
   });
 
   describe(`filling a record with another dam: ${name}`, () => {
@@ -68,6 +95,11 @@ for (const { name, fill, confirmText } of PATHS) {
         /starting pool \(back to the shared default\)/,
         /Manning's n \(back to the shared default\)/,
         /your check of the crest against the DEM \(cleared\)/,
+        /habitable-structure rule from Structure Review \(back to the default\)/,
+        /NOAA Atlas 14 rainfall \(cleared\)/,
+        /land cover \(cleared\)/,
+        /StreamStats peak flows \(cleared\)/,
+        /streams and road crossings \(cleared\)/,
       ])
         assert.match(text, re);
       // No step reads done on the first dam's results any more.
@@ -85,7 +117,34 @@ for (const { name, fill, confirmText } of PATHS) {
       const kept = { ...cur, ...same.patch } as DamRecord;
       for (const k of CLEARED) assert.deepEqual(kept[k], cur[k], k);
       assert.equal(kept.resultsOfRecord, run);
-      assert.doesNotMatch(confirmText(same.replaced), /model run|screening|Classify|flood-model|starting pool|Manning|against the DEM/);
+      assert.doesNotMatch(confirmText(same.replaced), /model run|screening|Classify|flood-model|starting pool|Manning|against the DEM|habitable|rainfall|land cover|StreamStats|crossings|peak flow/);
+    });
+
+    it("leaves nothing the study inputs loaded at the first dam: its rainfall, land cover, peak flows and crossings", () => {
+      // What the next run would have used with nothing said: the first dam's Atlas 14 depths for the storm
+      // (storm.py), its land-cover raster as the run's Manning's n (qgis_run.py manning.nlcd), and its StreamStats
+      // peak as the river's inflow. Rainfall is only fetched when the record has none (StudyInputs.tsx).
+      const river = { peakCfs: 5000, tpHr: 9, baseCfs: 200, peakSource: "USGS StreamStats 100-year (1% AEP)" };
+      const cur: DamRecord = { ...first(), study: { type: "river", accuracy: "everyday", river } as DamRecord["study"], lisflood: { cellSizeM: 4 } };
+      const { patch, replaced } = fill("ND00486", cur);
+      const next = applyPatch(cur, patch);
+      for (const k of ["rainfall", "landcover", "streamstats", "crossings", "habitableRule"] as const) assert.equal(next[k], undefined, k);
+      // The study is the user's set-up and stays, without the first dam's peak flow: 0 is "not set", which stops Run.
+      assert.deepEqual(next.study, { type: "river", accuracy: "everyday", river: { peakCfs: 0, tpHr: 9, baseCfs: 200 } });
+      assert.match(confirmText(replaced), /river study's peak flow \(cleared\)/);
+      assert.deepEqual(riverWithoutPeak(river), { peakCfs: 0, tpHr: 9, baseCfs: 200 });
+      assert.deepEqual(riverWithoutPeak({ ...DEFAULT_RIVER }), DEFAULT_RIVER);
+      // A peak typed by hand for the first dam's river goes the same way; one that was never set is not listed.
+      const typed = fill("ND00486", { ...cur, study: { ...cur.study!, river: { peakCfs: 800, tpHr: 6, baseCfs: 0 } } });
+      assert.equal(typed.patch.study!.river!.peakCfs, 0);
+      assert.match(confirmText(typed.replaced), /river study's peak flow/);
+      const unset = fill("ND00486", { ...cur, study: { ...cur.study!, river: { ...DEFAULT_RIVER } } });
+      assert.ok(!("study" in unset.patch));
+      assert.doesNotMatch(confirmText(unset.replaced), /river study's peak flow/);
+      // The rule a first Classify left as "legacy" is the default already: cleared, not listed.
+      const legacy = fill("ND00486", { ...first(), habitableRule: "legacy" });
+      assert.equal(applyPatch({ ...first(), habitableRule: "legacy" }, legacy.patch).habitableRule, undefined);
+      assert.doesNotMatch(confirmText(legacy.replaced), /habitable/);
     });
 
     it("a refilled record starts from the shared defaults, and a new one keeps the ones it was given", () => {
@@ -142,6 +201,47 @@ for (const { name, fill, confirmText } of PATHS) {
       assert.equal(fill("ND00486", { ...cur, lisflood: { pointX: 1, pointY: 2 } }).patch.lisflood, undefined);
     });
 
+    it("a cell size typed for the first dam goes back to the study's dial, as the pickers ask for it", () => {
+      const blank = applyDefaults(blankDam(), SUITE_VALUES);
+      for (const accuracy of ["screen", "everyday", "final"] as const) {
+        const study = { type: "storm", accuracy } as DamRecord["study"];
+        const dial = ACCURACY_PRESETS[accuracy].cellM;
+        const cur: DamRecord = { ...first(), study, lisflood: { cellSizeM: 37, pointX: 600000, pointY: 5200000 } };
+        const fresh = refillDefaults(blank, cur);
+        assert.deepEqual(fresh, { startPool: blank.startPool, roughness: blank.roughness, studyCellM: dial });
+        const { patch, replaced } = fill("ND00486", cur, fresh);
+        assert.deepEqual(patch.lisflood, { cellSizeM: dial }, accuracy);
+        const text = confirmText(replaced);
+        assert.match(text, /flood-model cell size \(back to the study's setting\)/);
+        assert.match(text, /flood-model dam point \(cleared\)/);
+        // Already on the dial: nothing changes and nothing is listed.
+        const on = fill("ND00486", { ...cur, lisflood: { cellSizeM: dial } }, fresh);
+        assert.deepEqual(on.patch.lisflood, { cellSizeM: dial });
+        assert.doesNotMatch(confirmText(on.replaced), /flood-model/);
+        // Left blank (the Runner's own default) stays blank.
+        assert.equal(fill("ND00486", { ...cur, lisflood: {} }, fresh).patch.lisflood, undefined);
+      }
+      // A record with no study has no dial: the cell size is cleared with the point, as before.
+      const plain = refillDefaults(blank, first());
+      assert.ok(!("studyCellM" in plain));
+      assert.equal(fill("ND00486", first(), plain).patch.lisflood, undefined);
+      assert.match(confirmText(fill("ND00486", first(), plain).replaced), /flood-model cell size and dam point \(cleared\)/);
+    });
+
+    it("the same dam is the same dam however its NID box was typed", () => {
+      // The desk files a record under its NID ID trimmed and in capitals (nid-dams.ts handoffIds), so "nd00199" is
+      // ND00199's own record: picking ND00199 for it must not drop its run and settings as another dam's.
+      for (const typed of ["nd00199", " ND00199 ", "Nd00199"]) {
+        const cur: DamRecord = { ...first(), nidId: undefined, nid: typed };
+        const same = fill("ND00199", cur);
+        assert.equal(same.otherDam, false, JSON.stringify(typed));
+        assert.equal({ ...cur, ...same.patch }.resultsOfRecord, run);
+        assert.equal(fill("ND00486", cur).otherDam, true);
+      }
+      assert.equal(fill("ND00199", { ...first(), nidId: undefined, nid: "" }).otherDam, true);
+      assert.equal(fill("ND00199", { ...first(), nidId: "ND00486", nid: "nd00199" }).otherDam, true, "the NID pick comes before the box");
+    });
+
     it("a record that holds none of these lists nothing more than before", () => {
       const { replaced } = fill("ND00486", SAMPLE_DAMS[0]);
       for (const k of Object.keys(REFILL_LABEL)) assert.ok(!replaced.includes(k), k);
@@ -165,6 +265,9 @@ describe("filling a record with another dam: the shared rule", () => {
     };
     const want = otherDamReset(cur);
     assert.deepEqual(want.replaced, ["resultsOfRecord", "screeningResult", "hazardResult", "lisflood", "startPool", "roughness", "demCheckedKeep"]);
+    const all = otherDamReset({ ...cur, habitableRule: "reviewed", rainfall, landcover, streamstats, crossings, study: { type: "river", accuracy: "screen", river: { peakCfs: 10, tpHr: 6, baseCfs: 0 } } });
+    assert.deepEqual(all.replaced.slice(all.replaced.indexOf("demCheckedKeep")), ["demCheckedKeep", "habitableRule", "rainfall", "landcover", "streamstats", "crossings", "riverPeak"]);
+    for (const k of all.replaced) assert.ok(REFILL_LABEL[k], k);
     for (const { name, fill, confirmText } of PATHS) {
       const got = fill("ND00486", cur);
       for (const k of Object.keys(want.patch) as (keyof DamRecord)[]) {
@@ -184,7 +287,7 @@ describe("filling a record with another dam: the shared rule", () => {
     }
   });
 
-  it("the raster paths typed for the first dam are asked about: Keep / Clear, and Classify clears them unanswered", () => {
+  it("the raster paths typed for the first dam are cleared with it, and the confirm text says so", () => {
     const fields = {
       ...DEFAULT_RUN_FIELDS,
       depth: "C:\\w\\dams\\ND00199\\storm\\Depth (Max).tif",
@@ -195,31 +298,58 @@ describe("filling a record with another dam: the shared rule", () => {
     // Only what is already in the new dam's folder is its own; the record's id is not (the first dam was filed there).
     assert.deepEqual(Object.keys(refillRasters(fields, "ND00486")), ["depth", "velocity", "wse"]);
     assert.deepEqual(Object.keys(refillRasters(fields, " nd00486 ")), ["depth", "velocity", "wse"]);
-    // No NID ID to file the new dam under (none, or the old NEW placeholder): every path is asked about.
+    // No NID ID to file the new dam under (none, or the old NEW placeholder): every path goes.
     for (const none of [undefined, "", " ", "NEW"]) assert.deepEqual(Object.keys(refillRasters(fields, none)), ["depth", "velocity", "wse", "arrival"], String(none));
     assert.deepEqual(refillRasters(DEFAULT_RUN_FIELDS, "ND00486"), {});
-    // As the pickers do it, on the record's own run-panel fields: the flags are what the run panel and Classify read.
-    setRunFields("desk-aaaaaa", { depth: fields.depth, wse: fields.wse });
-    flagRefillRasters("desk-aaaaaa", "ND00486");
-    const flagged = useRunStore.getState().foreign["desk-aaaaaa"];
-    assert.deepEqual(flagged, { depth: fields.depth, wse: fields.wse });
-    assert.deepEqual(unansweredRasters(runFields("desk-aaaaaa"), flagged).map((f) => [f.key, f.folder]), [["depth", "ND00199"], ["wse", "D:/models/run7"]]);
-    // A record with no typed paths gets no flags, and old flags of it are forgotten.
-    setRunFields("desk-aaaaaa", { depth: "", wse: "" });
-    flagRefillRasters("desk-aaaaaa", "ND00486");
-    assert.equal(useRunStore.getState().foreign["desk-aaaaaa"], undefined);
+    // The confirm dialog names them, for another dam only, and only when there are some.
+    const listed = refillListed(["name"], true, fields, "ND00486");
+    assert.deepEqual(listed, ["name", "rasterPaths"]);
+    assert.match(nidConfirmText(listed), /raster paths typed for Classify \(cleared\)/);
+    assert.match(ndConfirmText(listed), /raster paths typed for Classify \(cleared\)/);
+    assert.deepEqual(refillListed(["name"], false, fields, "ND00199"), ["name"]);
+    assert.deepEqual(refillListed(["name"], true, DEFAULT_RUN_FIELDS, "ND00486"), ["name"]);
+    assert.deepEqual(refillListed(["name"], true, undefined, "ND00486"), ["name"]);
+    assert.deepEqual(refillListed(["name"], true, { ...DEFAULT_RUN_FIELDS, arrival: fields.arrival }, "ND00486"), ["name"]);
+    // As the pickers do it, on the record's own run-panel fields. They are cleared at once: a flag that waits for
+    // Keep / Clear lasts for the session only, and after a reload Classify read the first dam's depth raster unasked.
+    setRunFields("desk-aaaaaa", { depth: fields.depth, wse: fields.wse, arrival: fields.arrival, railLookup: "C:\\w\\rail.csv" });
+    setForeignRasters("desk-aaaaaa", { depth: fields.depth });
+    assert.deepEqual(clearRefillRasters("desk-aaaaaa", "ND00486"), ["depth", "wse"]);
+    const after = runFields("desk-aaaaaa");
+    assert.deepEqual([after.depth, after.wse, after.arrival, after.railLookup], ["", "", fields.arrival, "C:\\w\\rail.csv"]);
+    assert.equal(useRunStore.getState().foreign["desk-aaaaaa"], undefined, "nothing is left waiting for an answer");
+    // What a reloaded desk reads back (run-store.ts keeps the fields in this browser) has no path of the first dam.
+    const saved = JSON.parse(JSON.stringify(useRunStore.getState().fields["desk-aaaaaa"]));
+    assert.deepEqual([saved.depth, saved.wse], ["", ""]);
+    // A record with no typed paths: nothing to clear.
+    assert.deepEqual(clearRefillRasters("desk-bbbbbb", "ND00486"), []);
+    assert.equal(useRunStore.getState().fields["desk-bbbbbb"], undefined);
+  });
+
+  it("the runs dropped are this record's own, whatever their state, and no other record's", () => {
+    const one = (key: string, damId: string, status: RunState["status"]): RunState => ({ key, damId, source: "lisflood", status, inputs: [] });
+    const runs = { a: one("a", "desk-aaaaaa", "ready"), b: one("b", "desk-bbbbbb", "ready"), c: { ...one("c", "desk-aaaaaa", "loading"), source: "dsswise" as const }, d: one("d", "desk-aaaaaa", "error") };
+    assert.deepEqual(runsOfDam(runs, "desk-aaaaaa").map((r) => r.key), ["a", "c", "d"]);
+    assert.deepEqual(runsOfDam(runs, "desk-bbbbbb").map((r) => r.key), ["b"]);
+    assert.deepEqual(runsOfDam(runs, "desk-cccccc"), []);
+    assert.deepEqual(runsOfDam({}, "desk-aaaaaa"), []);
   });
 
   it("each picker, and the New study wizard, hands over a new record's defaults; each picker drops the runs still loaded", () => {
     const src = (f: string) => readFileSync(new URL(`../../components/crest/${f}`, import.meta.url), "utf8");
     for (const f of ["NdDamPicker.tsx", "NidDamPicker.tsx"]) {
       const s = src(f);
-      assert.match(s, /prefillPatch\(picked, data, dam, applyDefaults\(blankDam\(\), sharedNow\(\)\.values\)\)/, f);
-      assert.match(s, /if \(confirm\.otherDam\) \{\s+dropRunsOf\(dam\);\s+flagRefillRasters\(dam\.id, confirm\.patch\.nidId\);\s+\}\s+update\(confirm\.patch\);/, f);
+      assert.match(s, /prefillPatch\(picked, data, dam, refillDefaults\(applyDefaults\(blankDam\(\), sharedNow\(\)\.values\), dam\)\)/, f);
+      assert.match(s, /if \(confirm\.otherDam\) \{\s+dropRunsOf\(dam\);\s+clearRefillRasters\(dam\.id, confirm\.patch\.nidId\);\s+\}\s+update\(confirm\.patch\);/, f);
+      assert.match(s, /<p>\{confirmText\(refillListed\(confirm\.replaced, confirm\.otherDam, typed, confirm\.patch\.nidId\)\)\}<\/p>/, f);
+      assert.match(s, /const typed = useRunStore\(\(s\) => s\.fields\[dam\.id\]\);/, f);
     }
     const wizard = src("NewStudy.tsx");
+    assert.match(wizard, /const fresh = refillDefaults\(applyDefaults\(emptyDam\(\), sharedNow\(\)\.values\), dam\);/);
     assert.match(wizard, /ndPrefill\(p, ndData, dam, fresh\)/);
     assert.match(wizard, /nidPrefill\(p, nidData, dam, fresh\)/);
-    assert.match(src("results-flow.ts"), /export function dropRunsOf\(dam: DamRecord\)/);
+    // A second dam picked in the wizard: the peak flow chosen for the first one is in the wizard's own state.
+    assert.match(wizard, /if \(filled\.otherDam\) setRiver\(riverWithoutPeak\);/);
+    assert.match(src("results-flow.ts"), /for \(const run of runsOfDam\(useResults\.getState\(\)\.runs, dam\.id\)\) dropRun\(dam, run\.source\);/);
   });
 });

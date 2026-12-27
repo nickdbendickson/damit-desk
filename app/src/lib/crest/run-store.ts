@@ -11,7 +11,7 @@ import { create } from "zustand";
 import { setLocalDemScale } from "./dem-source.ts";
 import { DEFAULT_RUN_FIELDS, isDemUnits, parseRunFieldsMap, type DemUnits, type RunFields } from "./run-setup.ts";
 import type { StepId } from "./types.ts";
-import { refillRasters, type FlaggedRasters } from "./run-jobs.ts";
+import { refillRasters, type FlaggedRasters, type RasterKey } from "./run-jobs.ts";
 
 const KEY = "damit-desk-run-setup";
 /** The old key (work, dem, demUnits), read once. */
@@ -98,9 +98,15 @@ export function setForeignRasters(damId: string, flagged: FlaggedRasters): void 
 
 /**
  * A record filled with another dam (NdDamPicker / NidDamPicker, "Apply to this record"): the raster paths typed for
- * the first dam wait for Keep / Clear, as those of a dam switched to do, so Classify never reads them for the new dam
- * unasked. `nid` is the new dam's NID ID.
+ * the first dam are cleared with the rest of it, and the confirm dialog says so (run-jobs.ts refillListed), so
+ * Classify never reads the first dam's depth raster for the new one. They are not left waiting for Keep / Clear as
+ * those of a dam switched to are: the flags last for this session only while the paths are saved in this browser, so
+ * after a reload an unanswered path was sent to Classify unasked. `nid` is the new dam's NID ID. Returns the fields
+ * cleared.
  */
-export function flagRefillRasters(damId: string, nid: string | undefined): void {
-  setForeignRasters(damId, refillRasters(runFields(damId), nid));
+export function clearRefillRasters(damId: string, nid: string | undefined): RasterKey[] {
+  const keys = Object.keys(refillRasters(runFields(damId), nid)) as RasterKey[];
+  if (keys.length) setRunFields(damId, Object.fromEntries(keys.map((k) => [k, ""])));
+  setForeignRasters(damId, {});
+  return keys;
 }
