@@ -7,7 +7,7 @@ import { rankReceptor, WET_FT } from "./acer.ts";
 import { downstreamDirection, fromLocal, toLocal, type XY } from "./aoi.ts";
 import { damLocation, screenReceptors } from "./engine.ts";
 import { nd911Location, type RunFlood, sameRun, structureWords } from "./nd911.ts";
-import { applyHolds, holdSentence, reviewHolds } from "./screen-holds.ts";
+import { applyHolds, reviewHolds } from "./screen-holds.ts";
 import { bandFor, DEPTH_BANDS, type FloodStrip, type StripCommon, type StripFeature } from "./floodstrip.ts";
 import type { RunState } from "./results-store.ts";
 import type { Analysis, DamRecord, ReceptorKind, ReceptorSample, ResultSource, ResultsOfRecord, RunStats } from "./types.ts";
@@ -263,7 +263,9 @@ export function analysisOfRecord(dam: DamRecord, result: Analysis): { result: An
   if (unranked) {
     // The desk's screen names one hold and may leave another unsaid (analyze() says the crest off the DEM only when
     // nothing else holds): every hold on the record is a reason here, as on a list that was ranked, each said once.
-    const said = new Set(screen.reasons.map(holdSentence));
+    // The lines are compared as they are: the one desk sentence that says more than its hold (generic seeds with no
+    // direction) needs receptors on the list, and this branch has none.
+    const said = new Set(screen.reasons);
     screen.reasons.unshift(...holds.map((h) => h.reason).filter((r) => !said.has(r)));
   } else applyHolds(screen, holds, "on the imported run");
   if (dam.classOfRecord) {

@@ -70,9 +70,10 @@ const isHabitable = (r: Pick<Ranked, "kind">, seed?: Pick<ReceptorSeed, "habitab
  * The desk screen's drivers: resolved receptors at the governing class ("sets"), and, when the screen is held at
  * Review, the unresolved homes and roads that hold it there ("holds"), in the engine's order.
  *
- * `heldOnRecord`: the screen is held at Review on the record itself, not by a receptor (screen-holds.ts reviewHolds:
- * elevations missing, the crest off the DEM, structures not looked up or not all screened; or an empty receptor
- * list). Such a Review has no driver and is still consistent. Only the consistency flag reads it.
+ * `heldOnRecord`: the screen is held at Review on the record itself, not by a receptor (any hold of screen-holds.ts
+ * reviewHolds, or an empty receptor list). Such a Review needs no receptor holding it and is still consistent; its
+ * drivers are then only the receptors at the class the list reaches ("sets"), if any. Only the consistency flag
+ * reads it.
  */
 export function screenDrivers(
   result: Pick<Analysis, "flood" | "screen">,

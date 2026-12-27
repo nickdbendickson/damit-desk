@@ -306,7 +306,8 @@ describe("an imported run of record keeps every hold", () => {
         const ranked = onRecord({ ...d, receptors: [dry()] });
         for (const h of holds) assert.ok(ranked.screen.reasons.includes(h.reason), `${tags}: ${h.tag}`);
       }
-    // The generic seeds with no direction: the desk's sentence says more than the hold's, and is not said twice.
+    // The generic seeds with no direction, where the desk's sentence says more than the hold's. This record has
+    // receptors, so it is the ranked path (applyHolds), not the empty-list one above: each hold is said once there too.
     const noDirection = { ...base(), classOfRecord: undefined, geometry: undefined, demCrestFt: base().crestFt + 20 };
     const s = onRecord(noDirection).screen;
     assert.equal(s.reasons.filter((l) => /^Not assessed\./.test(l)).length, 1, JSON.stringify(s.reasons));

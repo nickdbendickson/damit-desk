@@ -59,8 +59,9 @@ meaning. Adding a field does not change it, so a reader should ignore fields it 
 Each has `id`, `name`, `kind`, `role`, `ndClass`, `zone`, `depthFt`, `velocityFps`, `reason`, `needsJudgment` and
 `wouldBe`. `role` is `sets` (at the governing class) or `holds` (unresolved: it holds the screen at Review).
 `consistent` is `true` when the drivers explain the level, which the tests check on every sample. A screen held at
-Review on the record itself (elevations missing, the crest off the DEM, structures not looked up or not all screened,
-an empty receptor list) has no driver and is still `true`: the hold is in `label`.
+Review on the record itself (any hold of `screen-holds.ts` `reviewHolds`, or an empty receptor list) needs no
+receptor holding it and is still `true`: the hold is in `label`, and `drivers` then lists only the receptors at the
+class the list reaches, if any.
 
 ## DEM checksum
 

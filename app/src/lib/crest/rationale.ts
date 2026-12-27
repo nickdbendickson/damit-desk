@@ -223,7 +223,7 @@ export function buildRationale(input: RationaleInput): Rationale {
   const r = st.state === "none" ? null : st.result;
   const choice = handoffChoice(damChoice(dam));
   const status: RationaleStatus = st.state === "none" ? "not run" : st.state === "stale" ? "stale" : r?.complete === false ? "incomplete" : "current";
-  // A Review the record itself holds (a hold of screen-holds.ts, or an empty receptor list) has no receptor behind it.
+  // A Review the record itself holds (a hold of screen-holds.ts, or an empty receptor list) needs no receptor holding it.
   const screen = screenDrivers(result, dam.receptors, reviewHolds(dam, result).length > 0 || result.flood.receptors.length === 0);
   const ref = dam.resultsOfRecord ?? null;
   const dem = input.dem ?? null;

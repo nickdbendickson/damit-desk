@@ -423,8 +423,9 @@ describe("Restore samples (restoreSamples)", () => {
 
   it("a sample from an earlier desk is still that sample: its badge and its caption are not something the user changed", () => {
     // A desk file saved by an earlier DamIT Desk and opened today: its samples have no isSample flag (before
-    // 2026-12-23) and an earlier caption (sampleNote), and the store's own migration does not run on a file. They were
-    // each added again as "(original sample)", with a note saying the user had changed them.
+    // 2026-12-01, when the badge came in) and an earlier caption (sampleNote), and the store's own migration does not
+    // run on a file. They were each added again as "(original sample)", with a note saying the user had changed them;
+    // a file of 2026-12-01 or later, which has the flag, brought back only the sample whose caption had changed.
     const earlier = SAMPLE_DAMS.map((s) => {
       const { isSample: _flag, ...rest } = s;
       void _flag;

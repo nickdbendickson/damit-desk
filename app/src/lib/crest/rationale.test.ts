@@ -163,6 +163,12 @@ describe("rationale.json", () => {
     const clear: DamRecord = { ...held, demCrestFt: nd199().demCrestFt };
     assert.equal(analyze(clear).screen.level, "Low", analyze(clear).screen.label);
     assert.equal(buildRationale({ dam: clear, result: analyze(clear), profile: "us", now: NOW }).deskScreen.consistent, true);
+    // A Review with no hold on the record and no receptor behind it is the drift the flag is for. The record is
+    // asked whether it holds the screen; a Review is not taken at its word.
+    const low = analyze(clear);
+    const drift = { ...low, screen: { ...low.screen, level: "Review" as const, label: "Review (nothing holds it)" } };
+    assert.equal(buildRationale({ dam: clear, result: drift, profile: "us", now: NOW }).deskScreen.consistent, false);
+    assert.equal(buildRationale({ dam: held, result: { ...desk, screen: drift.screen }, profile: "us", now: NOW }).deskScreen.consistent, true, "the same screen on a record that holds it");
   });
 
   it("changes nothing: the record, the analysis, the lead and the badge are the same before and after", () => {
