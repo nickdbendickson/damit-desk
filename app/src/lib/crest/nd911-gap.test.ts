@@ -12,16 +12,20 @@ import { exportDamJson } from "./export.ts";
 import { floodStrip, type FloodStrip } from "./floodstrip.ts";
 import { loadNdData, prefillPatch as ndPrefill } from "./nd-dams.ts";
 import {
+  bandAt,
   fetchStructures,
   nd911AddPatch,
   nd911AutoPatch,
+  nd911Bands,
   nd911Bbox,
+  nd911Check,
   nd911Gap,
   nd911LeaveOutPatch,
   nd911LookupPatch,
   nd911Pending,
   nd911RunKey,
   nd911State,
+  sameRun,
   seedId,
   wantsNd911Lookup,
 } from "./nd911.ts";
@@ -428,6 +432,89 @@ for (const { source, points, one, short, page } of SOURCES) {
     });
   });
 
+  describe(`${points}: the run of record is marked as checked only when its own flood was tested`, () => {
+    const against = "LISFLOOD-FP (test) run";
+    /** A record whose run floods structures that are not on it (the layer is the run's own flood here). */
+    const d: DamRecord = { ...legacy, resultsOfRecord: run() };
+    const key = nd911RunKey(d.resultsOfRecord!);
+    /** The next session: the run is the record but its rasters are not loaded, and the desk shows its own strip. */
+    const nextSession = (rec: DamRecord, saved: string | null) => {
+      const next = { ...rec, ...(saved ? { nd911RunKey: saved } : {}) };
+      const gap = nd911Check(next, strip, true, "flood strip", false).gap;
+      return analysisOfRecord(next, withHomesGap(analyze(next), gap)).result.screen;
+    };
+
+    it("nothing missing against the run's own flood: marked, and the next session has no hold", () => {
+      const c = nd911Check(d, strip, true, against, true);
+      assert.deepEqual(c, { gap: null, runKey: key });
+      assert.equal(nextSession(d, c.runKey).label, "Low");
+    });
+
+    it("structures missing: counted, not marked, and the next session holds", () => {
+      const c = nd911Check(d, layer, true, against, true);
+      assert.equal(c.gap!.homes, newHomes);
+      assert.equal(c.runKey, null);
+      assert.equal(nextSession(d, c.runKey).label, `Review (${short} structures not all checked)`);
+    });
+
+    it("blank elevations test nothing, so the run is not marked: the hold is there again next session", () => {
+      // Clearing the crest to type it again, the datum set back to blank, or the same dam filled from the NID again.
+      const blanks: Partial<DamRecord>[] = [{ crestFt: Number.NaN }, { streambedFt: Number.NaN }, { statedDatum: "" }];
+      for (const blank of blanks) {
+        const c = nd911Check({ ...d, ...blank }, layer, true, against, true);
+        assert.deepEqual(c, { gap: null, runKey: null }, JSON.stringify(Object.keys(blank)));
+        // With the elevations back and the run no longer loaded, its flood still counts as not checked.
+        const s = nextSession(d, c.runKey);
+        assert.equal(s.level, "Review", `${Object.keys(blank)}: ${s.label}`);
+        assert.match(s.reasons[0], /import the run again/i);
+      }
+    });
+
+    it("another run loaded over the record's is not the record's own flood: not marked, and it holds", () => {
+      // The run loaded is not the one the record names (results-flow.ts useStripOfRecord `own`), so fromRun is false.
+      const c = nd911Check(d, strip, true, against, false);
+      assert.equal(c.runKey, null);
+      assert.equal(c.gap!.homes, null);
+      assert.match(c.gap!.why!, /rasters are not loaded/);
+      // Which run is which: by what the files hold, never by when it was imported or what was sampled.
+      assert.equal(sameRun(run(), run({ importedAt: "2027-01-01T00:00:00.000Z", samples: [] })), true);
+      assert.equal(sameRun(run(), run({ files: ["other.max"] })), false);
+      assert.equal(sameRun(run(), run({ stats: { ...run().stats, wetAcAll: 121 } })), false);
+      assert.equal(sameRun(undefined, run()), false);
+      assert.equal(sameRun(run(), null), false);
+    });
+
+    it("no run of record, a dam that is not picked, or one before its first lookup: nothing to mark", () => {
+      assert.deepEqual(nd911Check(first, strip, true, "flood strip", false), { gap: null, runKey: null });
+      assert.equal(nd911Check(legacy, layer, true, "routed flood", false).gap!.homes, newHomes);
+      assert.deepEqual(nd911Check({ ...d, receptorSource: undefined }, layer, true, against, true), { gap: null, runKey: null });
+      assert.deepEqual(nd911Check({ ...d, nd911AutoAdded: undefined }, layer, true, against, true), { gap: null, runKey: null });
+    });
+  });
+
+  describe(`${points}: the check runs on every edit of the record, on every step`, () => {
+    it("the structures are placed in a flood once for that flood and lookup, not again on each edit", () => {
+      const cache = looked.nd911!;
+      const bands = nd911Bands(layer, cache);
+      assert.equal(bands.length, cache.points.length);
+      assert.deepEqual(bands, cache.points.map((p) => bandAt(layer, p.lon, p.lat)));
+      // An edit gives a new record object; the built layer and the saved lookup are still the same objects.
+      const edited = { ...first, name: "Edited", receptors: [...first.receptors] };
+      assert.equal(edited.nd911, cache);
+      assert.equal(nd911Bands(layer, edited.nd911!), bands, "worked out again for the same flood and lookup");
+      assert.deepEqual(nd911Check(edited, layer, true, "routed flood", false), nd911Check(first, layer, true, "routed flood", false));
+      // Another flood, or a new lookup, is placed for itself.
+      assert.notEqual(nd911Bands(strip, cache), bands);
+      assert.equal(nd911Bands(strip, cache).filter(Boolean).length, first.receptors.length);
+      assert.notEqual(nd911Bands(layer, { ...cache }), bands);
+      const fewer = { ...cache, points: cache.points.slice(1) };
+      assert.deepEqual(nd911Bands(layer, fewer), bands.slice(1));
+      const t = nd911State({ ...first, nd911: fewer }, layer, true);
+      assert.ok(t.state === "ready");
+      assert.equal(t.table.rows.length + t.table.outside.length, fewer.points.length);
+    });
+  });
+
   describe(`${points}: the left-out list and the checked run are saved with the record`, () => {
     const settled: DamRecord = { ...first, nd911Removed: [first.receptors[0].id], receptors: first.receptors.slice(1), resultsOfRecord: run(), nd911RunKey: nd911RunKey(run()) };
     const kept = (d: DamRecord) => [d.nd911Removed, d.nd911RunKey, d.nd911AutoAdded, d.receptorSource, d.receptors.map((r) => [r.id, r.lon, r.lat])];
@@ -495,5 +582,20 @@ describe("the desk shows what it holds", () => {
     assert.match(src, /update\(nd911LeaveOutPatch\(dam, ids, t\)\)/);
     assert.doesNotMatch(src, /update\(\{ receptors: (addNd911Seeds|removeNd911Seeds)\(/);
     assert.match(src, /takePads\(activeDam\(useDesk\.getState\(\)\)\.receptors, receptors\)/);
+  });
+  // desk.tsx is where the check is applied and has no tests of its own, so the wiring is held here by its text.
+  it("the hold and the checked-run mark both come from nd911Check, on the run of record's own flood only", () => {
+    assert.match(src, /const \{ gap, runKey \} = useMemo\(\(\) => nd911Check\(dam, area, online, against, ownRun\), \[dam, area, online, against, ownRun\]\);/);
+    assert.match(src, /if \(runKey && dam\.nd911RunKey !== runKey\) update\(\{ nd911RunKey: runKey \}\);/);
+    assert.match(src, /ownRun: run != null && strip\.own,/);
+    // Neither is worked out in the page itself: for North Dakota only, or with the run marked whatever was tested.
+    assert.doesNotMatch(src, /nd911Gap\(|nd911RunKey\(|receptorSource === "nd911" && !!dam\.nd911AutoAdded/);
+    const flow = readFileSync(new URL("../../components/crest/results-flow.ts", import.meta.url), "utf8");
+    assert.match(flow, /own: sameRun\(rec, refFromRun\(dam, result, run\)\)/);
+  });
+  it("a lookup is saved through nd911LookupPatch, by itself or on a click, and the structures inside are then added", () => {
+    assert.equal(src.match(/if \(d\.id === id\) update\(nd911LookupPatch\(d, c\)\);/g)?.length, 2);
+    assert.doesNotMatch(src, /update\(\{ nd911: /);
+    assert.match(src, /const p = nd911AutoPatch\(dam, nd911, result\);\s+if \(p\) update\(p\);/);
   });
 });

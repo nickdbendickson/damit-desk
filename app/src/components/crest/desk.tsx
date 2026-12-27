@@ -76,11 +76,10 @@ import {
   nd911AddPatch,
   nd911AutoPatch,
   nd911Bbox,
-  nd911Gap,
+  nd911Check,
   nd911LeaveOutPatch,
   nd911LookupPatch,
   nd911Pending,
-  nd911RunKey,
   pickedDam,
   wantsNd911Lookup,
   ND911_ATTRIBUTION,
@@ -804,25 +803,31 @@ function useFloodArea(dam: DamRecord, result: ReturnType<typeof analyze>) {
   const run = strip.fromRun && dam.resultsOfRecord ? dam.resultsOfRecord.label : null;
   const against = run ? `${run} run` : ol ? (outline.state === "ready" && outline.layer === "routed" ? "routed flood" : "terrain outline") : "flood strip";
   const area = run ? strip.strip : (ol ?? strip.strip);
-  return { online, strip, outline, ol, run, against, area };
+  return {
+    online,
+    strip,
+    outline,
+    ol,
+    run,
+    against,
+    area,
+    // The flood shown is the strip of the run the record names, not of another run loaded over it (useStripOfRecord).
+    ownRun: run != null && strip.own,
+  };
 }
 
 /**
- * What nd911Gap finds against the flood shown now, and the run of record marked as checked once nothing is missing.
- * For a picked dam after its first lookup: 911 address points in North Dakota, NSI structures elsewhere.
+ * What nd911Gap finds against the flood shown now, and the run of record marked as checked once its own flood was
+ * tested and nothing is missing (nd911.ts nd911Check, which decides both). For a picked dam after its first lookup:
+ * 911 address points in North Dakota, NSI structures elsewhere.
  */
 function useHomesGap(dam: DamRecord, result: ReturnType<typeof analyze>) {
   const update = useDesk((s) => s.update);
-  const { online, against, area, run } = useFloodArea(dam, result);
-  const wanted = pickedDam(dam) && !!dam.nd911AutoAdded;
-  const gap = useMemo(
-    () => (wanted ? nd911Gap(dam, nd911State(dam, area, online, against), against, run != null) : null),
-    [wanted, dam, area, online, against, run],
-  );
-  const key = wanted && run != null && !gap && dam.resultsOfRecord ? nd911RunKey(dam.resultsOfRecord) : null;
+  const { online, against, area, ownRun } = useFloodArea(dam, result);
+  const { gap, runKey } = useMemo(() => nd911Check(dam, area, online, against, ownRun), [dam, area, online, against, ownRun]);
   useEffect(() => {
-    if (key && dam.nd911RunKey !== key) update({ nd911RunKey: key });
-  }, [key, dam.nd911RunKey, update]);
+    if (runKey && dam.nd911RunKey !== runKey) update({ nd911RunKey: runKey });
+  }, [runKey, dam.nd911RunKey, update]);
   return gap;
 }
 

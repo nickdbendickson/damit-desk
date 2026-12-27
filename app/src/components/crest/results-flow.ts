@@ -8,6 +8,7 @@ import type { analyze } from "@/lib/crest/engine";
 import { floodStrip, type FloodStrip, type StripCommon } from "@/lib/crest/floodstrip";
 import { CREST_VERSION } from "@/lib/crest/version";
 import { adoptRunAsRecord } from "@/lib/crest/layer-of-record";
+import { sameRun } from "@/lib/crest/nd911";
 import type { InFile } from "@/lib/crest/raster-engine";
 import { wantFile } from "@/lib/crest/raster-meta";
 import { results } from "@/lib/crest/results-client";
@@ -192,6 +193,12 @@ export function useStripOfRecord(dam: DamRecord, result: Analysis): {
   pending: boolean;
   /** The strip is the source of record's own raster strip (an imported run), not the desk's. */
   fromRun: boolean;
+  /**
+   * With fromRun: the run loaded is the one the record names (nd911.ts sameRun: the same files), not another run
+   * imported over it that an error check keeps from becoming the record. Its strip is still built and shown, but it
+   * is not the saved run's flood, so the structures tested against it do not mark the saved run as checked.
+   */
+  own: boolean;
 } {
   const run = useResults((s) => (dam.resultsOfRecord ? s.runs[runKey(dam.id, dam.resultsOfRecord.source)] : undefined));
   return useMemo(() => {
@@ -199,17 +206,25 @@ export function useStripOfRecord(dam: DamRecord, result: Analysis): {
     // No stations: the desk computed no flood (elevations missing), which is not the same as a shallow one.
     const desk = result.flood.stations.length ? drawn : { ...drawn, reason: `No flood strip: the desk flood is ${result.flood.engineLabel}.` };
     const rec = dam.resultsOfRecord;
-    if (!rec) return { strip: desk.strip, reason: desk.reason, basis: "the schematic desk strip", pending: false, fromRun: false };
+    if (!rec) return { strip: desk.strip, reason: desk.reason, basis: "the schematic desk strip", pending: false, fromRun: false, own: false };
     if (run?.strip)
-      return { strip: run.strip, reason: null, basis: `the ${rec.label} max-depth raster (source of record)`, pending: false, fromRun: true };
+      return {
+        strip: run.strip,
+        reason: null,
+        basis: `the ${rec.label} max-depth raster (source of record)`,
+        pending: false,
+        fromRun: true,
+        own: sameRun(rec, refFromRun(dam, result, run)),
+      };
     if (run?.status === "ready" && run.strip === undefined)
-      return { strip: desk.strip, reason: desk.reason, basis: `the desk strip until the ${rec.label} strip is built`, pending: true, fromRun: false };
+      return { strip: desk.strip, reason: desk.reason, basis: `the desk strip until the ${rec.label} strip is built`, pending: true, fromRun: false, own: false };
     return {
       strip: desk.strip,
       reason: desk.reason,
       basis: `the desk strip: ${rec.label} is the source of record but its rasters are not loaded in this session (import them on Results to list its sections)`,
       pending: false,
       fromRun: false,
+      own: false,
     };
   }, [dam, result, run]);
 }

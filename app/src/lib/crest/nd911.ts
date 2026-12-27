@@ -330,6 +330,24 @@ export function bandAt(area: FloodStrip, lon: number, lat: number): { id: string
   return best ? { id: best.id, label: best.label } : null;
 }
 
+type Band = { id: string; label: string } | null;
+const BANDS = new WeakMap<FloodStrip, WeakMap<Nd911Cache, Band[]>>();
+
+/**
+ * The band of `area` each point of a saved lookup falls in (bandAt), in the lookup's order. Worked out once for one
+ * flood and one lookup, and kept by the identity of the two: a built terrain layer, a run's strip and the saved lookup
+ * stay the same objects while the record is edited, and the desk checks the structures against the flood on every
+ * edit, on every step (desk.tsx useHomesGap). The point-in-polygon tests are the slow part of that, and an NSI lookup
+ * near a town holds thousands of structures. Neither object is ever changed in place.
+ */
+export function nd911Bands(area: FloodStrip, cache: Nd911Cache): Band[] {
+  let byCache = BANDS.get(area);
+  if (!byCache) BANDS.set(area, (byCache = new WeakMap()));
+  let bands = byCache.get(cache);
+  if (!bands) byCache.set(cache, (bands = cache.points.map((p) => bandAt(area, p.lon, p.lat))));
+  return bands;
+}
+
 function frame(dam: DamRecord, area: FloodStrip) {
   const loc = damLocation(dam) ?? { lon: area.properties.breach_lon, lat: area.properties.breach_lat };
   const o = { lon: area.properties.breach_lon, lat: area.properties.breach_lat };
@@ -348,8 +366,9 @@ export function nd911Table(dam: DamRecord, area: FloodStrip, cache: Nd911Cache, 
   const added = new Set(dam.receptors.filter((r) => r.id.startsWith(ND911_SEED_PREFIX)).map((r) => r.id));
   const rows: Omit<Nd911Row, "order">[] = [];
   const outside: Nd911Point[] = [];
-  for (const p of cache.points) {
-    const band = bandAt(area, p.lon, p.lat);
+  const bands = nd911Bands(area, cache);
+  for (const [i, p] of cache.points.entries()) {
+    const band = bands[i];
     if (!band) {
       outside.push(p);
       continue;
@@ -573,6 +592,35 @@ export function nd911Gap(dam: DamRecord, state: Nd911State, against: string, fro
     return { homes: null, against, source, why: `The ${against} reaches past the ${points} saved with this dam, so structures there are not screened and how many is not known. Look them up on the Flood step.` };
   const n = nd911Pending(dam, state.table).length;
   return n ? { homes: n, against, source } : null;
+}
+
+/** True when `loaded` (the run loaded in this session, as results-flow.ts refFromRun reads it) is the run the record names. */
+export function sameRun(rec: ResultsOfRecord | undefined, loaded: ResultsOfRecord | null | undefined): boolean {
+  return !!rec && !!loaded && nd911RunKey(rec) === nd911RunKey(loaded);
+}
+
+/**
+ * The check the desk makes on every step for a picked dam after its first lookup (desk.tsx useHomesGap): the gap
+ * against the flood shown now (nd911Gap), and the run of record to mark as checked (DamRecord.nd911RunKey), or null.
+ *
+ * A run is marked only when the structures really were tested against its own flood and none is missing. "No gap" is
+ * not enough: nd911Gap also says nothing while the elevations are blank (nothing is computed then), and a run marked
+ * on that read Low in the next session with the structures its flood reaches still off the record. `fromRun` is true
+ * only when the flood shown is the strip of the run the record names (sameRun), not of another run loaded over it
+ * that a check keeps from becoming the record.
+ */
+export function nd911Check(
+  dam: DamRecord,
+  area: FloodStrip | null,
+  online: boolean,
+  against: string,
+  fromRun: boolean,
+): { gap: HomesGap | null; runKey: string | null } {
+  if (!pickedDam(dam) || !dam.nd911AutoAdded) return { gap: null, runKey: null };
+  const gap = nd911Gap(dam, nd911State(dam, area, online, against), against, fromRun);
+  const rec = dam.resultsOfRecord;
+  const tested = fromRun && !gap && !!rec && !elevationsMissing(dam);
+  return { gap, runKey: tested ? nd911RunKey(rec) : null };
 }
 
 // ---- exports ------------------------------------------------------------------------------------------------
