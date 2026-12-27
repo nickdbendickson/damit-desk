@@ -486,11 +486,13 @@ class RunTimeKeyTests(unittest.TestCase):
 
     def test_a_second_new_dams_estimate_is_not_the_first_dams_run(self):
         def wait_rows(path: Path, count: int) -> list[dict]:
+            # Read under the lock record() writes with: on Windows a file that is open here cannot be replaced there,
+            # and the finished job's row would be lost.
             for _ in range(250):
-                if path.is_file():
-                    rows = json.loads(path.read_text(encoding="utf-8"))
-                    if len(rows) >= count:
-                        return rows
+                with jobtimes._lock:
+                    rows = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
+                if len(rows) >= count:
+                    return rows
                 time.sleep(0.02)
             self.fail(f"{path} did not get {count} row(s)")
 
