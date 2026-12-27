@@ -19,7 +19,8 @@
     it gives no flood strip below the dam, the screen holds at Review and says which. Once its flood was tested and
     nothing is missing the record remembers that. It forgets it when a later test finds structures missing, when the
     points are looked up again and bring a structure the run was not tested with, or when the dam point or the
-    downstream direction changes. **An existing dam with an imported run reads Review until that run is
+    downstream direction changes. Until then a lookup for another flood still covers the area the run was checked in,
+    so a house built there since is not missed. **An existing dam with an imported run reads Review until that run is
     imported once more.**
   - *An imported run is read at the house.* A home from a 911 or NSI point keeps its own location, so the run is read
     there and not where the desk's straight valley put the home; a wet house could read dry. A home with no saved
@@ -30,8 +31,8 @@
     rainfall, land cover, StreamStats peaks, crossings, river peak flow and typed raster paths stayed on the record, so the
     new dam was screened and run on them. They are now cleared or put back to the defaults, and the confirm box lists each
     one, with the structures, reach length and judgment-zone option it already cleared unsaid. It waits while a job runs
-    for that record, and what is still on its way for the first dam is not saved: a lookup, an automatic breach point, a
-    run being imported, or the search for a run's rasters. *Import this run* refuses a run made before the record was
+    for that record, and what is still on its way for the first dam is not saved: a lookup, the ground heights of its
+    homes, a terrain layer, an automatic breach point, a run being imported, or the search for a run's rasters. *Import this run* refuses a run made before the record was
     filled. The New study wizard clears the river peak whichever way the second dam is picked, and its search box fills
     the new study only; it could write over another dam opened from the wizard. A dam whose NID ID was typed in lower case or with a space is no longer
     taken for another dam.

@@ -76,6 +76,19 @@ export function siteOf(dam: Pick<DamRecord, "nid" | "nidId" | "lat" | "lon"> | u
   return dam ? JSON.stringify([idOf(dam.nidId), idOf(dam.nid), dam.lat ?? null, dam.lon ?? null]) : null;
 }
 
+/** What a lookup that is saved on the open record was asked for: the record, and its dam and place then (siteOf). */
+export type Asked = { id: string; site: string | null };
+export const askedOf = (dam: DamRecord): Asked => ({ id: dam.id, site: siteOf(dam) });
+
+/**
+ * Where such an answer lands. "here": the open record is still that dam at that place, so it is saved. "moved": the
+ * same record, now filled with another dam or at another point; the answer is dropped, and asked for again where the
+ * desk asks by itself. "away": another record is open.
+ */
+export function landsOn(asked: Asked, open: DamRecord): "here" | "moved" | "away" {
+  return open.id !== asked.id ? "away" : siteOf(open) === asked.site ? "here" : "moved";
+}
+
 /**
  * The confirm dialog's words for what each picker's own prefillPatch clears on a record of another dam beside the
  * elevations and the drawn geometry (ownCleared). Not in REFILL_LABEL: these were cleared before DWR_Plugins #811

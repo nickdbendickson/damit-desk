@@ -2,8 +2,8 @@ import { downstreamDirection, toLocal, type XY } from "./aoi.ts";
 import { csvCell } from "./csv.ts";
 import { damLocation, elevationsMissing } from "./engine.ts";
 import { DEPTH_BANDS, exportFloodStripGeoJson, exportFloodStripKml, type FloodStrip } from "./floodstrip.ts";
-import { bboxContains, padBbox, plssKmlLines, plssProperties, stripBbox, type Bbox, type PlssTable } from "./plss.ts";
-import { fetchNsi, NSI_ID_PREFIX, NSI_OFFLINE, structureSource } from "./nsi.ts";
+import { bboxContains, bboxUnion, padBbox, plssKmlLines, plssProperties, stripBbox, type Bbox, type PlssTable } from "./plss.ts";
+import { fetchNsi, NSI_ID_PREFIX, NSI_MAX_DEG2, NSI_OFFLINE, nsiBbox, structureSource } from "./nsi.ts";
 import type { Analysis, DamRecord, HomesGap, ReceptorSeed, ResultsOfRecord } from "./types.ts";
 
 /**
@@ -293,13 +293,20 @@ export async function fetchNd911(
   };
 }
 
-/** The lookup for this dam's structure source: NSI structures outside ND, the ND 911 address points in ND. */
-export function fetchStructures(
-  dam: Pick<DamRecord, "receptorSource" | "nd911">,
-  area: FloodStrip | Bbox,
-  fetchFn?: Fetch,
-): Promise<Nd911Cache> {
-  return structureSource(dam) === "nsi" ? fetchNsi(area, fetchFn) : fetchNd911(area, fetchFn);
+/**
+ * The lookup for this dam's structure source: NSI structures outside ND, the ND 911 address points in ND. While the
+ * run of record counts as checked (nd911RunMark), the box also covers the saved one, which held the run's flood when
+ * it was checked: a lookup for the desk's own flood alone took its place, and a structure new in the run's flood was
+ * then never compared with it (untestedInRun). Where that is more than the NSI service answers, the flood's box alone
+ * is asked for, and nd911LookupPatch takes the mark back.
+ */
+export function fetchStructures(dam: DamRecord, area: FloodStrip | Bbox, fetchFn?: Fetch): Promise<Nd911Cache> {
+  const nsi = structureSource(dam) === "nsi";
+  const need = Array.isArray(area) ? area : nsi ? nsiBbox(area) : nd911Bbox(area);
+  const rec = dam.resultsOfRecord;
+  const both = dam.nd911 && rec && dam.nd911RunKey === nd911RunMark(dam, rec) ? bboxUnion(dam.nd911.bbox, need) : need;
+  if (!nsi) return fetchNd911(both, fetchFn);
+  return fetchNsi((both[2] - both[0]) * (both[3] - both[1]) > NSI_MAX_DEG2 ? need : both, fetchFn);
 }
 
 // ---- geometry ------------------------------------------------------------------------------------------------
@@ -484,15 +491,18 @@ export function nd911Location(dam: Pick<DamRecord, "nd911">, seed: ReceptorSeed)
 /**
  * True when a new lookup holds a structure that the run of record was never tested with: not in the saved lookup at
  * that place, not on the record and not left out. Only inside the saved lookup's box: the run was marked when its own
- * flood lay inside it (nd911State "ready"), so what a larger box adds outside is not in that flood.
+ * flood lay inside it (nd911State "ready"), and every lookup since covered that box (fetchStructures), so what a
+ * larger box adds outside is not in that flood. A new lookup that does not cover the saved box says nothing about the
+ * rest of it, so the run counts as not tested then too.
  */
 function untestedInRun(dam: DamRecord, cache: Nd911Cache): boolean {
   const old = dam.nd911;
+  if (!old || !bboxContains(cache.bbox, old.bbox)) return true;
   const idOf = (p: Nd911Cache["points"][number]) => seedId(p.nguid, p.lon, p.lat);
   const placeOf = (p: Nd911Cache["points"][number]) => `${idOf(p)} ${p.lon.toFixed(5)} ${p.lat.toFixed(5)}`;
-  const tested = new Set(old?.points.map(placeOf));
+  const tested = new Set(old.points.map(placeOf));
   const known = new Set([...dam.receptors.map((r) => r.id), ...(dam.nd911Removed ?? [])]);
-  return cache.points.some((p) => !known.has(idOf(p)) && !tested.has(placeOf(p)) && (!old || bboxContains(old.bbox, [p.lon, p.lat, p.lon, p.lat])));
+  return cache.points.some((p) => !known.has(idOf(p)) && !tested.has(placeOf(p)) && bboxContains(old.bbox, [p.lon, p.lat, p.lon, p.lat]));
 }
 
 /**

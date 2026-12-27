@@ -482,6 +482,57 @@ for (const { source, points, one, short, page } of SOURCES) {
       assert.deepEqual(nd911Check(added, layer, true, against, true), { gap: null, runKey: nd911RunMark(added, added.resultsOfRecord!) });
     });
 
+    it("while the run stays checked, a lookup for another flood still covers the box it was checked in", async () => {
+      // The desk's own flood, a terrain layer or a changed input asks for a box of its own while the rasters are not
+      // loaded. That box took the place of the one the run was checked in, and a house new in the service there was
+      // then never compared: the next, larger lookup saved it, the mark stayed, and the dam read Low.
+      const marked: DamRecord = { ...d, nd911RunKey: key };
+      const [w, s, e, n] = marked.nd911!.bbox;
+      const square = (box: number[]) => {
+        const [a, b, c, f] = box;
+        return { ...strip, features: [{ ...strip.features[0], geometry: { type: "Polygon", coordinates: [[[a, b], [c, b], [c, f], [a, f], [a, b]]] } }] } as unknown as FloodStrip;
+      };
+      const base = page.features as { properties: Record<string, unknown>; geometry: { type: string; coordinates: number[] } }[];
+      const house = [w + (e - w) * 0.93, s + (n - s) * 0.07];
+      const added = { ...base[0], properties: { ...base[0].properties, ...(source === "nsi" ? { fd_id: 1999999 } : { Site_NGUID: "{NEW-HOUSE}" }) }, geometry: { type: "Point", coordinates: house } };
+      /** The service: what lies in the box asked for, with the new house once it is built. */
+      const asked: number[][] = [];
+      const service = (built: boolean) => async (url: string) => {
+        const q = new URL(url).searchParams;
+        const ring = (q.get("bbox") ?? "").split(",").map(Number);
+        const box = q.get("geometry")?.split(",").map(Number) ?? [Math.min(...ring.filter((_, i) => i % 2 === 0)), Math.min(...ring.filter((_, i) => i % 2)), Math.max(...ring.filter((_, i) => i % 2 === 0)), Math.max(...ring.filter((_, i) => i % 2))];
+        asked.push(box);
+        const features = [...base, ...(built ? [added] : [])].filter((x) => { const [lon, lat] = x.geometry.coordinates; return lon >= box[0] && lon <= box[2] && lat >= box[1] && lat <= box[3]; });
+        return { ok: true, status: 200, json: async () => ({ type: "FeatureCollection", features }) };
+      };
+      const look = async (r: DamRecord, area: FloodStrip, built: boolean): Promise<DamRecord> => ({ ...r, ...nd911LookupPatch(r, await fetchStructures(r, area, service(built))) });
+      const within = (outer: number[], inner: number[]) => outer[0] <= inner[0] && outer[1] <= inner[1] && outer[2] >= inner[2] && outer[3] >= inner[3];
+
+      // A flood in the north-west that also leaves the saved box, then one over all of it: the house came in between.
+      const west = square([w - 0.01, s + (n - s) * 0.5, w + (e - w) * 0.5, n + 0.01]);
+      const wide = square([w - 0.01, s - 0.01, e + 0.01, n + 0.01]);
+      const second = await look(marked, west, false);
+      assert.ok(within(asked[0], marked.nd911!.bbox), "the box asked for covers the one the run was checked in");
+      assert.ok(nd911State(second, west, true).state === "ready", "and the flood it was asked for");
+      assert.equal(second.nd911RunKey, key, "nothing new in it: the run stays checked");
+      assert.equal(nextSession(second, second.nd911RunKey).label, "Low");
+      const third = await look(second, wide, true);
+      assert.ok(third.nd911!.points.some((p) => Math.abs(p.lon - house[0]) < 1e-5), "the new house is in the saved lookup");
+      assert.equal(third.nd911RunKey, undefined, "the run was never tested with it");
+      assert.equal(nextSession(third, third.nd911RunKey).label, `Review (${short} structures not all checked)`);
+      // The house is found by the second lookup already when it was there then.
+      assert.equal((await look(marked, west, true)).nd911RunKey, undefined);
+
+      // With no run checked at this dam point, the lookup is for the flood alone, as before.
+      for (const r of [{ ...marked, nd911RunKey: undefined }, { ...marked, resultsOfRecord: undefined }, { ...marked, lat: marked.lat! + 0.002 }]) {
+        asked.length = 0;
+        const next = await look(r, west, false);
+        assert.ok(!within(asked[0], marked.nd911!.bbox));
+        // And a mark from before does not come back with the dam point: the lookup no longer covers that flood.
+        assert.equal(next.nd911RunKey, undefined);
+      }
+    });
+
     it("the mark is for the dam point and direction the run's flood was cut at: moved, the run counts as not checked", () => {
       // A run's flood is its wet cells below the dam line. With the dam point or the direction corrected in a session
       // without the rasters, the same files give another flood, and the old mark still matched: Low, nothing said.
@@ -669,7 +720,7 @@ describe("the desk shows what it holds", () => {
     assert.match(src, /update\(nd911AddPatch\(dam, rows, result, t\)\)/);
     assert.match(src, /update\(nd911LeaveOutPatch\(dam, ids, t\)\)/);
     assert.doesNotMatch(src, /update\(\{ receptors: (addNd911Seeds|removeNd911Seeds)\(/);
-    assert.match(src, /takePads\(activeDam\(useDesk\.getState\(\)\)\.receptors, receptors\)/);
+    assert.match(src, /const now = activeDam\(useDesk\.getState\(\)\);[\s\S]{0,300}?takePads\(now\.receptors, receptors\)/);
   });
   // desk.tsx is where the check is applied and has no tests of its own, so the wiring is held here by its text.
   it("the hold and the checked-run mark both come from nd911Check, on the run of record's own flood only", () => {
@@ -702,7 +753,9 @@ describe("the desk shows what it holds", () => {
     assert.match(src, /not on this record\{pendingSaid\}\. The desk/);
   });
   it("a lookup is saved through nd911LookupPatch, by itself or on a click, and the structures inside are then added", () => {
-    assert.equal(src.match(/if \(d\.id === id\) update\(nd911LookupPatch\(d, c\)\);/g)?.length, 2);
+    assert.equal(src.match(/saveStructures\(dam, lookup, update\)/g)?.length, 2);
+    assert.match(src, /const c = await fetchStructures\(dam, lookup\);\s+const now = activeDam\(useDesk\.getState\(\)\);\s+const at = landsOn\(asked, now\);\s+if \(at === "here"\) update\(nd911LookupPatch\(now, c\)\);/);
+    assert.equal(src.match(/nd911LookupPatch\(/g)?.length, 1, "nowhere else");
     assert.doesNotMatch(src, /update\(\{ nd911: /);
     assert.match(src, /const p = nd911AutoPatch\(dam, nd911, result\);\s+if \(p\) update\(p\);/);
   });

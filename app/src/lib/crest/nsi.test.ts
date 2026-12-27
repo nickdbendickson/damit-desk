@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 
 import { analyze } from "./engine.ts";
 import { floodStrip } from "./floodstrip.ts";
-import { bandAt, fetchStructures, nd911Seed, nd911State, nd911Table, structureWords, wantsNd911Lookup } from "./nd911.ts";
+import { bandAt, fetchStructures, nd911LookupPatch, nd911RunMark, nd911Seed, nd911State, nd911Table, structureWords, wantsNd911Lookup } from "./nd911.ts";
 import { fetchNsi, NSI_API, NSI_ATTRIBUTION, NSI_ID_PREFIX, nsiQueryUrl, readNsiPoints, structureSource } from "./nsi.ts";
 import { cspDirectives } from "./csp.ts";
 import { SAMPLE_DAMS } from "./samples.ts";
@@ -104,6 +104,22 @@ describe("NSI structures through the 911 list (nd911.ts)", () => {
     }
     const ready = nd911State({ ...dam, nd911: cache }, STRIP, false);
     assert.equal(ready.state, "ready");
+  });
+
+  it("with a checked run, a box the service would refuse is asked for the flood alone, and the run counts as not checked", async () => {
+    const box: [number, number, number, number] = [-98, 46, -97.2, 46.8];
+    const rec = { source: "lisflood", label: "test", files: [], crs: "", stats: { cells: 1, wetAcAll: 1, peakDepthAllFt: 1 }, samples: [], warnings: [] } as unknown as NonNullable<DamRecord["resultsOfRecord"]>;
+    const { fn } = fake({ type: "FeatureCollection", features: [] });
+    const cache = { ...(await fetchNsi(box, fn)), bbox: box };
+    const d0: DamRecord = { ...ND, receptorSource: "nsi", nd911: cache, resultsOfRecord: rec, receptors: [] };
+    const d: DamRecord = { ...d0, nd911RunKey: nd911RunMark(d0, rec) };
+    const near = await fetchStructures(d, [-97.3, 46.7, -97.1, 46.9], fn);
+    assert.deepEqual(near.bbox, [-98, 46, -97.1, 46.9], "0.81 square degrees: both");
+    assert.ok(!("nd911RunKey" in nd911LookupPatch(d, near)), "the run stays checked");
+    const far = await fetchStructures(d, [-97.3, 46.7, -96.7, 47.1], fn);
+    assert.deepEqual(far.bbox, [-97.3, 46.7, -96.7, 47.1], "both would be 1.43 square degrees");
+    assert.equal(nd911LookupPatch(d, far).nd911RunKey, undefined);
+    assert.ok("nd911RunKey" in nd911LookupPatch(d, far), "taken back, not left as it was");
   });
 
   it("the page may fetch the NSI host (CSP connect-src)", () => {

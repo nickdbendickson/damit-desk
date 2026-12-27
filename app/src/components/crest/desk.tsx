@@ -122,7 +122,7 @@ import { num } from "@/lib/crest/format";
 import { saveText } from "@/lib/crest/save";
 import { demTieOffer, isSampleRecord, needsDemTie, unlinkPatch } from "@/lib/crest/nid-dams";
 import { onOutlineSaveChange, outlineSaveError } from "@/lib/crest/outline-store";
-import { siteOf } from "@/lib/crest/refill";
+import { type Asked, askedOf, landsOn, siteOf } from "@/lib/crest/refill";
 import { fillOf } from "@/lib/crest/results-store";
 import { activeDam, hydrateDesk, useDesk, useSaveStatus } from "@/lib/crest/store";
 import { DeskFiles } from "./DeskFiles";
@@ -1566,19 +1566,22 @@ function OutlinePanel({
   const building = useRef<AbortController | null>(null);
   useEffect(() => onStatus?.({ busy, error }), [busy, error, onStatus]);
   // A build keeps running when the user moves to another step meanwhile; its result is still saved on its own dam
-  // (the activeId guard below drops it only if another dam is active by then). Only Cancel stops it.
+  // (landsOn below drops it if another dam is open by then, or the record was filled with another dam: this one would
+  // take the place of that dam's own layer). Only Cancel stops it.
   if (outline.state === "none") return null;
   const build = async () => {
     const io = outlineInputs(dam, result);
     if (!io.ok) return setError(io.reason);
-    const id = dam.id;
+    const asked = askedOf(dam);
     setError(null);
     const ctl = new AbortController();
     building.current = ctl;
     try {
       setBusy("Preparing the terrain request…");
       const r = await buildInundationInWorker(dam, result, { yieldFn: breathe, onStatus: setBusy, signal: ctl.signal });
-      if (useDesk.getState().activeId !== id) return;
+      const at = landsOn(asked, activeDam(useDesk.getState()));
+      if (at === "away") return;
+      if (at === "moved") return setError("The dam or its location changed while the terrain layer was built, so it was not saved. Build it again.");
       // Stamped with the terrain it was built on (the local DEM in use, else 3DEP): labels and credits read it.
       if (r.ok) update({ outline: stampTerrain(r.cache) });
       else setError(r.reason);
@@ -1796,10 +1799,12 @@ function PlssPanel({ lookup, plss, against, basis }: { lookup: FloodStrip | null
     if (!lookup) return;
     setBusy(true);
     setError(null);
-    const id = useDesk.getState().activeId;
+    const asked = askedOf(activeDam(useDesk.getState()));
     try {
       const p = await fetchPlss(lookup);
-      if (useDesk.getState().activeId === id) update({ plss: p });
+      const at = landsOn(asked, activeDam(useDesk.getState()));
+      if (at === "here") update({ plss: p });
+      else if (at === "moved") setError("The dam or its location changed while the sections were looked up, so they were not saved. Look them up again.");
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -1881,6 +1886,23 @@ const HAB_OPTIONS: [string, string][] = [
 ];
 
 /**
+ * Looks the structures up for `lookup` and saves them on the open record while it is still the dam, at the place, they
+ * were asked for (refill.ts landsOn, which is returned). A record filled with another dam keeps its id: the first
+ * dam's list was saved on it with its source, and a North Dakota dam was then screened on NSI structures.
+ */
+async function saveStructures(dam: DamRecord, lookup: FloodStrip, update: (p: Partial<DamRecord>) => void) {
+  const asked = askedOf(dam);
+  const c = await fetchStructures(dam, lookup);
+  const now = activeDam(useDesk.getState());
+  const at = landsOn(asked, now);
+  if (at === "here") update(nd911LookupPatch(now, c));
+  return at;
+}
+
+/** A home whose ground was asked for: by dam and place too, since two dams' floods can hold the same address. */
+const padKey = (a: Asked, id: string) => `${a.id} ${a.site} ${id}`;
+
+/**
  * 911 address points (NSI structures outside North Dakota): looked up on request, listed when inside the flood. On a
  * sample or hand-made dam they never change the screen on their own; "Add for review" makes receptor seeds the user
  * classifies, and "Remove" takes them away again. On a picked dam the ones inside are added here, again when a later
@@ -1905,13 +1927,13 @@ function Nd911Panel({
   const autoTried = useRef("");
   useEffect(() => {
     if (!lookup || busy || !wantsNd911Lookup(dam, nd911)) return;
-    const id = dam.id;
-    const box = `${id} ${nd911Bbox(lookup).join(",")}`;
+    const box = `${dam.id} ${nd911Bbox(lookup).join(",")}`;
     if (autoTried.current === box) return;
     autoTried.current = box;
     setBusy(true);
-    fetchStructures(dam, lookup)
-      .then((c) => { const d = activeDam(useDesk.getState()); if (d.id === id) update(nd911LookupPatch(d, c)); })
+    saveStructures(dam, lookup, update)
+      // Not saved on the dam the record is now: asked again for that one, also when its box is the same.
+      .then((at) => { if (at === "moved") autoTried.current = ""; })
       .catch((e) => setError((e as Error).message))
       .finally(() => setBusy(false));
   }, [dam, nd911, lookup, busy, update]);
@@ -1922,22 +1944,23 @@ function Nd911Panel({
   // Pads for the 911 seeds: ground at the point minus the channel bed at its station, from 3DEP (once per seed).
   const padTried = useRef(new Set<string>());
   useEffect(() => {
-    const todo = padPoints(dam).filter((p) => !padTried.current.has(p.id));
+    const asked = askedOf(dam);
+    const todo = padPoints(dam).filter((p) => !padTried.current.has(padKey(asked, p.id)));
     if (todo.length === 0) return;
-    todo.forEach((p) => padTried.current.add(p.id));
-    const id = dam.id;
+    todo.forEach((p) => padTried.current.add(padKey(asked, p.id)));
     lookupPads(dam, result)
       .then((receptors) => {
-        // dam switched mid-read: do not write this dam's receptors onto whatever is active now,
-        // and drop the tried ids so the lookup runs again when this dam is active.
-        if (useDesk.getState().activeId !== id) {
-          todo.forEach((p) => padTried.current.delete(p.id));
+        // Another dam is open, or fills this record: its ground is its own (the first dam's height stayed on a home
+        // both floods hold, and that dam read Low). Dropped, and read again when this dam is back.
+        const now = activeDam(useDesk.getState());
+        if (landsOn(asked, now) !== "here") {
+          todo.forEach((p) => padTried.current.delete(padKey(asked, p.id)));
           return;
         }
-        if (receptors) update({ receptors: takePads(activeDam(useDesk.getState()).receptors, receptors) });
+        if (receptors) update({ receptors: takePads(now.receptors, receptors) });
       })
       .catch((e) => {
-        todo.forEach((p) => padTried.current.delete(p.id));
+        todo.forEach((p) => padTried.current.delete(padKey(asked, p.id)));
         setError((e as Error).message);
       });
   }, [dam, result, update]);
@@ -1946,11 +1969,9 @@ function Nd911Panel({
     if (!lookup) return;
     setBusy(true);
     setError(null);
-    const id = dam.id;
     try {
-      const c = await fetchStructures(dam, lookup);
-      const d = activeDam(useDesk.getState());
-      if (d.id === id) update(nd911LookupPatch(d, c));
+      if ((await saveStructures(dam, lookup, update)) === "moved")
+        setError("The dam or its location changed while the structures were looked up, so they were not saved. Look them up again.");
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -1981,7 +2002,7 @@ function Nd911Panel({
   // Pads left estimated because the terrain REQUEST failed (3DEP 502, timeout), as against no terrain at the point.
   const padRetry = padsToRetry(dam.receptors);
   const retryPads = () => {
-    padRetry.forEach((r) => padTried.current.delete(r.id));
+    padRetry.forEach((r) => padTried.current.delete(padKey(askedOf(dam), r.id)));
     update({ receptors: resetFailedPads(dam.receptors) });
   };
   const btn = "inline-flex h-10 items-center rounded-sm border border-line bg-paper px-3 text-sm text-ink disabled:opacity-50";

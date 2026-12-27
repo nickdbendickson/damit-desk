@@ -164,6 +164,9 @@ export function padBbox(b: Bbox, m = PLSS_PAD_M): Bbox {
 export const bboxContains = (outer: Bbox, inner: Bbox) =>
   outer[0] <= inner[0] && outer[1] <= inner[1] && outer[2] >= inner[2] && outer[3] >= inner[3];
 
+/** The smallest box that holds both. */
+export const bboxUnion = (a: Bbox, b: Bbox): Bbox => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])];
+
 /** Query URL for one page of sections in `bbox` (GeoJSON, WGS 84). */
 export function plssQueryUrl(bbox: Bbox, offset = 0) {
   const q = new URLSearchParams({

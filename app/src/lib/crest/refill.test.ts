@@ -9,7 +9,7 @@ import { describe, it } from "node:test";
 import { confirmText as ndConfirmText, loadNdData, prefillPatch as ndPrefill } from "./nd-dams.ts";
 import { confirmText as nidConfirmText, handoffIds, loadNidData, newRecordPatch, prefillPatch as nidPrefill } from "./nid-dams.ts";
 import { type PipelineAnalysis, STEP_DONE } from "./pipeline.ts";
-import { type FreshSettings, isSameDam, otherDamReset, OWN_LABEL, REFILL_LABEL, riverWithoutPeak, siteOf, wizardAfterPick } from "./refill.ts";
+import { type FreshSettings, isSameDam, otherDamReset, OWN_LABEL, REFILL_LABEL, riverWithoutPeak, askedOf, landsOn, siteOf, wizardAfterPick } from "./refill.ts";
 import { runsOfDam, type RunState } from "./results-store.ts";
 import { refillListed, refillRasters } from "./run-jobs.ts";
 import { DEFAULT_RUN_FIELDS } from "./run-setup.ts";
@@ -393,6 +393,12 @@ describe("filling a record with another dam: the shared rule", () => {
     assert.notEqual(siteOf({ ...cur, nid: "ND00486" }), asked, "another id typed in the NID box");
     assert.equal(siteOf(undefined), null, "the record is gone");
     assert.notEqual(siteOf(undefined), asked);
+    // The same question for an answer that is saved on the open record: here, on another place, or another record.
+    const start = askedOf(cur);
+    assert.equal(landsOn(start, edited), "here");
+    for (const { name, fill } of PATHS) assert.equal(landsOn(start, applyPatch(cur, fill("ND00486", cur).patch)), "moved", name);
+    assert.equal(landsOn(start, { ...cur, lat: cur.lat! + 0.001 }), "moved");
+    assert.equal(landsOn(start, { ...cur, id: "another-record" }), "away", "the same dam on another record");
   });
 
   it("the New study wizard: a second dam picked through its search box loses the first dam's river peak, and the note says so", () => {
@@ -514,6 +520,18 @@ describe("filling a record with another dam: the shared rule", () => {
     assert.match(src("RiverSettings.tsx"), late);
     assert.match(src("StudyInputs.tsx"), late);
     assert.match(src("desk.tsx"), late);
+    // The Flood step's answers, each through landsOn: the PLSS sections, the structures (by themselves and on a
+    // click), the ground heights of the homes and the terrain layer. They checked only that the same record was open,
+    // and a record filled with another dam is the same record.
+    const page = src("desk.tsx");
+    for (const [what, text] of [
+      ["PLSS sections", /const at = landsOn\(asked, activeDam\(useDesk\.getState\(\)\)\);\s+if \(at === "here"\) update\(\{ plss: p \}\);/],
+      ["ground heights", /const now = activeDam\(useDesk\.getState\(\)\);\s+if \(landsOn\(asked, now\) !== "here"\) \{\s+todo\.forEach\(\(p\) => padTried\.current\.delete\(padKey\(asked, p\.id\)\)\);\s+return;\s+\}\s+if \(receptors\) update\(\{ receptors: takePads\(now\.receptors, receptors\) \}\);/],
+      ["terrain layer", /const at = landsOn\(asked, activeDam\(useDesk\.getState\(\)\)\);\s+if \(at === "away"\) return;\s+if \(at === "moved"\) return setError\(/],
+    ] as const) assert.match(page, text, what);
+    // A picker, the breach point and the terrain read keep their own guard; no other answer is saved on the id alone.
+    assert.doesNotMatch(page, /activeId === id\) update\(/);
+    assert.doesNotMatch(page, /d\.id === id\) update\(/);
     const lib = readFileSync(new URL("./run-import.ts", import.meta.url), "utf8");
     assert.match(lib, /for \(const run of runsOfDam\(useResults\.getState\(\)\.runs, dam\.id\)\) dropRun\(dam, run\.source\);/);
   });
