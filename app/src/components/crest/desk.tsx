@@ -55,7 +55,7 @@ import { useDemCheck, useDemSource, useEngines, useWindows, useWorkCheck } from 
 import { choiceKey, choiceText, classifyReceptors, receptorKey, reportLead } from "@/lib/crest/classify-receptors";
 import { crestApiHeaders, hasDesktopServer, serverNotices, workFolderHint } from "@/lib/crest/desktop-server";
 import { ClassificationPanel } from "@/components/crest/ClassificationPanel";
-import { lookupPads, padPoints, padsToRetry, resetFailedPads } from "@/lib/crest/nd911-pads";
+import { lookupPads, padPoints, padsToRetry, resetFailedPads, takePads } from "@/lib/crest/nd911-pads";
 import { exportDamJson, exportHydrographCsv, generateLisfloodPackage } from "@/lib/crest/export";
 import { floodStrip, type FloodStrip } from "@/lib/crest/floodstrip";
 import {
@@ -69,18 +69,23 @@ import {
   type PlssState,
 } from "@/lib/crest/plss";
 import {
-  addNd911Seeds,
   exportFloodGeoJson,
   exportFloodKml,
   exportNd911Csv,
   fetchStructures,
+  nd911AddPatch,
   nd911AutoPatch,
+  nd911Bbox,
+  nd911Gap,
+  nd911LeaveOutPatch,
   nd911LookupPatch,
+  nd911Pending,
+  nd911RunKey,
+  pickedDam,
   wantsNd911Lookup,
   ND911_ATTRIBUTION,
   ND911_DROPPED_FIELDS,
   nd911State,
-  removeNd911Seeds,
   seedId,
   structureWords,
   type Nd911Row,
@@ -112,6 +117,7 @@ import {
 import { ROUTED_LABEL, volumeCheck } from "@/lib/crest/inundation";
 import { buildInundationInWorker, CANCELLED } from "@/lib/crest/inundation-client";
 import { layerOfRecord, terrainAreaOfRecord } from "@/lib/crest/layer-of-record";
+import { withHomesGap } from "@/lib/crest/screen-holds";
 import { CONFIDENCE_LABEL, triageDam } from "@/lib/crest/triage";
 import { num } from "@/lib/crest/format";
 import { saveText } from "@/lib/crest/save";
@@ -396,7 +402,11 @@ export function Desk() {
   useRulingBackfill(dam);
   // Recomputed when the server's VERTCON shift for the dam's point arrives (the engine reads it from the cache).
   const vtick = useVertconPrefetch(dam);
-  const result = useMemo(() => (void vtick, withSampleSeeds(dam, analyze(dam))), [dam, vtick]);
+  const analysis = useMemo(() => (void vtick, withSampleSeeds(dam, analyze(dam))), [dam, vtick]);
+  // The looked-up structures (911 address points, NSI) this dam's flood reaches that the screen does not have, on
+  // every step: the lists are on Flood only.
+  const gap = useHomesGap(dam, analysis);
+  const result = useMemo(() => withHomesGap(analysis, gap), [analysis, gap]);
   // "Restore samples" adds the missing samples; it never removes or replaces a dam (field test 2026-12-01), so there
   // is nothing to confirm. The note says what was added (desk-file.ts restoreSamples).
   const restoreClick = () => setOpenNote(restore());
@@ -782,16 +792,11 @@ export function Desk() {
   );
 }
 
-/**
- * The flood areas of one dam: the schematic strip, the terrain outline when it is built, and the PLSS and 911 lists
- * against the outline when there is one (else the strip). Lookups cover the strip and the outline together, so one
- * saved lookup serves both.
- */
-function useFloodAreas(dam: DamRecord, result: ReturnType<typeof analyze>) {
+/** The flood the lists are read against: the run of record's own, else the terrain layer, else the schematic strip. */
+function useFloodArea(dam: DamRecord, result: ReturnType<typeof analyze>) {
   const online = useOnline();
   // The strip of record: an imported run's raster strip when it is the source of record and loaded, else the desk strip.
   const strip = useStripOfRecord(dam, result);
-  const basis = strip.basis;
   const outline = useMemo(() => outlineState(dam, result, online), [dam, result, online]);
   const ol = outline.state === "ready" ? outline.outline : null;
   // An imported run of record is the layer of record whatever the gate picks (layer-of-record.ts): once its raster
@@ -799,6 +804,36 @@ function useFloodAreas(dam: DamRecord, result: ReturnType<typeof analyze>) {
   const run = strip.fromRun && dam.resultsOfRecord ? dam.resultsOfRecord.label : null;
   const against = run ? `${run} run` : ol ? (outline.state === "ready" && outline.layer === "routed" ? "routed flood" : "terrain outline") : "flood strip";
   const area = run ? strip.strip : (ol ?? strip.strip);
+  return { online, strip, outline, ol, run, against, area };
+}
+
+/**
+ * What nd911Gap finds against the flood shown now, and the run of record marked as checked once nothing is missing.
+ * For a picked dam after its first lookup: 911 address points in North Dakota, NSI structures elsewhere.
+ */
+function useHomesGap(dam: DamRecord, result: ReturnType<typeof analyze>) {
+  const update = useDesk((s) => s.update);
+  const { online, against, area, run } = useFloodArea(dam, result);
+  const wanted = pickedDam(dam) && !!dam.nd911AutoAdded;
+  const gap = useMemo(
+    () => (wanted ? nd911Gap(dam, nd911State(dam, area, online, against), against, run != null) : null),
+    [wanted, dam, area, online, against, run],
+  );
+  const key = wanted && run != null && !gap && dam.resultsOfRecord ? nd911RunKey(dam.resultsOfRecord) : null;
+  useEffect(() => {
+    if (key && dam.nd911RunKey !== key) update({ nd911RunKey: key });
+  }, [key, dam.nd911RunKey, update]);
+  return gap;
+}
+
+/**
+ * The flood areas of one dam: the schematic strip, the terrain outline when it is built, and the PLSS and 911 lists
+ * against the outline when there is one (else the strip). Lookups cover the strip and the outline together, so one
+ * saved lookup serves both.
+ */
+function useFloodAreas(dam: DamRecord, result: ReturnType<typeof analyze>) {
+  const { online, strip, outline, ol, run, against, area } = useFloodArea(dam, result);
+  const basis = strip.basis;
   const lookup = useMemo(() => (strip.strip ? (run ? strip.strip : lookupArea(strip.strip, ol)) : null), [strip.strip, ol, run]);
   const plss = useMemo<PlssState>(() => plssState(dam, area, online, against), [dam, area, online, against]);
   const nd911 = useMemo<Nd911State>(() => nd911State(dam, area, online, against), [dam, area, online, against]);
@@ -1832,8 +1867,10 @@ const HAB_OPTIONS: [string, string][] = [
 ];
 
 /**
- * 911 address points: looked up on request, listed when inside the strip. They never change the screen on their own;
- * "Add for review" makes receptor seeds the user classifies, and "Remove" takes them away again.
+ * 911 address points (NSI structures outside North Dakota): looked up on request, listed when inside the flood. On a
+ * sample or hand-made dam they never change the screen on their own; "Add for review" makes receptor seeds the user
+ * classifies, and "Remove" takes them away again. On a picked dam the ones inside are added here, again when a later
+ * flood reaches more (nd911.ts).
  */
 function Nd911Panel({
   dam,
@@ -1849,18 +1886,21 @@ function Nd911Panel({
   const update = useDesk((s) => s.update);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Picked ND dams: look the points up and add the ones inside the strip without a click (once).
-  const autoTried = useRef(false);
+  // Picked dams: look the points up and add the ones inside the flood without a click (once for each box: a flood
+  // that outgrows the saved box asks again, a failed lookup does not).
+  const autoTried = useRef("");
   useEffect(() => {
-    if (!lookup || autoTried.current || !wantsNd911Lookup(dam, nd911)) return;
-    autoTried.current = true;
-    setBusy(true);
+    if (!lookup || busy || !wantsNd911Lookup(dam, nd911)) return;
     const id = dam.id;
+    const box = `${id} ${nd911Bbox(lookup).join(",")}`;
+    if (autoTried.current === box) return;
+    autoTried.current = box;
+    setBusy(true);
     fetchStructures(dam, lookup)
       .then((c) => { const d = activeDam(useDesk.getState()); if (d.id === id) update(nd911LookupPatch(d, c)); })
       .catch((e) => setError((e as Error).message))
       .finally(() => setBusy(false));
-  }, [dam, nd911, lookup, update]);
+  }, [dam, nd911, lookup, busy, update]);
   useEffect(() => {
     const p = nd911AutoPatch(dam, nd911, result);
     if (p) update(p);
@@ -1880,7 +1920,7 @@ function Nd911Panel({
           todo.forEach((p) => padTried.current.delete(p.id));
           return;
         }
-        if (receptors) update({ receptors });
+        if (receptors) update({ receptors: takePads(activeDam(useDesk.getState()).receptors, receptors) });
       })
       .catch((e) => {
         todo.forEach((p) => padTried.current.delete(p.id));
@@ -1907,13 +1947,16 @@ function Nd911Panel({
   const w = structureWords(dam);
   const isNsi = w.short === "NSI";
   const seeds = new Map(dam.receptors.filter((r) => r.source === "nd911").map((r) => [r.id, r]));
-  const addRows = (rows: Nd911Row[]) => update({ receptors: addNd911Seeds(dam.receptors, rows, result) });
-  const remove = (ids?: string[]) => update({ receptors: removeNd911Seeds(dam.receptors, ids) });
+  const addRows = (rows: Nd911Row[]) => update(nd911AddPatch(dam, rows, result, t));
+  const remove = (ids?: string[]) => update(nd911LeaveOutPatch(dam, ids, t));
   const classify = (id: string, v: string) =>
     update({
       receptors: dam.receptors.map((r) => (r.id === id ? { ...r, habitable: v === "" ? undefined : v === "yes" } : r)),
     });
   const notAdded = t ? t.rows.filter((r) => !r.added) : [];
+  const picked = pickedDam(dam);
+  // Structures that hold the screen: inside the flood, not on the record, and not left out by the user (nd911Gap).
+  const pending = t && picked && dam.nd911AutoAdded ? nd911Pending(dam, t) : [];
   // Pads left estimated because the terrain REQUEST failed (3DEP 502, timeout), as against no terrain at the point.
   const padRetry = padsToRetry(dam.receptors);
   const retryPads = () => {
@@ -1955,8 +1998,22 @@ function Nd911Panel({
         <>
           <p className="mt-1 text-sm" data-testid="nd911-count">
             <span className="font-medium">{t.rows.length}</span> of {t.total} {isNsi ? "structures" : "address points"} in the
-            looked-up box are inside the {t.against}. They do not change the desk screen unless you add them for review.
+            looked-up box are inside the {t.against}.{" "}
+            {picked
+              ? "On this dam they are the structures the screen reads; one you remove stays out."
+              : "They do not change the desk screen unless you add them for review."}
           </p>
+          {pending.length > 0 ? (
+            <div className="mt-2 text-sm text-amber" role="alert" data-testid="nd911-pending">
+              {pending.length} of them {pending.length === 1 ? "is" : "are"} not on this record, so the screen says so and does not read Low. The desk
+              did not keep which structures were removed when this record was saved, so it does not add {pending.length === 1 ? "it" : "them"} by itself: add{" "}
+              {pending.length === 1 ? "it" : "them"}, or{" "}
+              <button type="button" className="underline" onClick={() => remove(pending.map((r) => seedId(r.nguid, r.lon, r.lat)))}>
+                leave {pending.length === 1 ? "it" : `these ${pending.length}`} out
+              </button>
+              .
+            </div>
+          ) : null}
           {t.rows.length > 0 ? (
             <div className="mt-2 flex flex-wrap gap-2">
               <button type="button" className={btn} disabled={notAdded.length === 0} onClick={() => addRows(notAdded)}>

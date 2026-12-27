@@ -16,12 +16,17 @@
  * The two 911 holds on the list are North Dakota's (receptorSource "nd911"), as in the engine. A picked dam elsewhere
  * (receptorSource "nsi") whose structures are not looked up is held by its empty list only.
  *
+ * One hold is not analyze()'s: structures inside the flood that are not on the record (gapHold, from nd911.ts
+ * nd911Gap). The desk finds it against the flood shown now, puts it on the desk screen with withHomesGap() and carries
+ * it on the analysis (homesGap), so reviewHolds() gives it to the source of record and the triage as well. It holds for
+ * both structure sources, ND 911 address points and NSI structures.
+ *
  * Pure module.
  */
 import { downstreamDirection } from "./aoi.ts";
 import { DEM_STOP_FT, EMPTY_LIST_LABEL, damLocation, elevationsMissing } from "./engine.ts";
 import { isGenericSeed } from "./seeds.ts";
-import type { Analysis, DamRecord } from "./types.ts";
+import type { Analysis, DamRecord, HomesGap } from "./types.ts";
 
 export type ScreenHold = {
   /** The label's words, as in "Review (911 points not looked up)". */
@@ -32,10 +37,30 @@ export type ScreenHold = {
    * still stands and the triage does not count this one.
    */
   padOnly?: boolean;
+  /** Structures are missing from the list. More of them can only raise the class, so a High stands with the tag beside it. */
+  onlyRaises?: boolean;
 };
 
-/** Every hold analyze() puts on this record's screen, in the order the first one names the label. */
-export function reviewHolds(dam: DamRecord, result: Pick<Analysis, "datum">): ScreenHold[] {
+/**
+ * The hold for structures inside the flood that are not on the record (nd911.ts nd911Gap). Not one of analyze()'s own.
+ * The words name the dam's source: 911 address points, or NSI structures outside North Dakota.
+ */
+export function gapHold(gap: HomesGap): ScreenHold {
+  const nsi = gap.source === "nsi";
+  if (gap.homes == null) return { tag: `${nsi ? "NSI" : "911"} structures not all checked`, reason: gap.why ?? "", onlyRaises: true };
+  const n = gap.homes;
+  const one = n === 1;
+  const count = `${n} structure${one ? "" : "s"}`;
+  const reached = nsi ? (one ? "an NSI structure that is" : "NSI structures that are") : one ? "a 911 address point that is" : "911 address points that are";
+  return {
+    tag: `${count} not screened`,
+    reason: `${count} inside the ${gap.against} ${one ? "is" : "are"} not screened: the flood reaches ${reached} not on this record. Open the Flood step to add ${one ? "it" : "them"}, or to leave ${one ? "it" : "them"} out.`,
+    onlyRaises: true,
+  };
+}
+
+/** Every hold analyze() puts on this record's screen, in the order the first one names the label, then the missing structures. */
+export function reviewHolds(dam: DamRecord, result: Pick<Analysis, "datum" | "homesGap">): ScreenHold[] {
   const missing = elevationsMissing(dam);
   if (missing)
     return [
@@ -90,6 +115,7 @@ export function reviewHolds(dam: DamRecord, result: Pick<Analysis, "datum">): Sc
       tag: "crest does not match the DEM",
       reason: `The crest is more than ${DEM_STOP_FT} ft from the DEM crest. Check the crest or the location, or confirm the value.`,
     });
+  if (result.homesGap) out.push(gapHold(result.homesGap));
   return out;
 }
 
@@ -97,14 +123,29 @@ export function reviewHolds(dam: DamRecord, result: Pick<Analysis, "datum">): Sc
  * Put the holds on a screen that ranked the receptors itself. The level becomes Review, as analyze() makes it; a class
  * above Low that the receptors did reach stays in the label, so a held High is never hidden. A screen already at
  * Review keeps its own, more specific label and gains the reasons; only the empty-list label gives way to a hold, as
- * in analyze().
+ * in analyze(). When all that is wrong is missing structures, a High stays High and the label says so, as the engine
+ * does for unresolved receptors.
  */
 export function applyHolds(screen: Analysis["screen"], holds: ScreenHold[], by: string): void {
   if (!holds.length) return;
-  if (screen.level !== "Review" || screen.label === EMPTY_LIST_LABEL) {
+  if (screen.level === "High" && holds.every((h) => h.onlyRaises)) {
+    const tag = holds.map((h) => h.tag).join("; ");
+    screen.label = screen.label.endsWith(")") ? `${screen.label.slice(0, -1)}; ${tag})` : `${screen.label} (${tag})`;
+  } else if (screen.level !== "Review" || screen.label === EMPTY_LIST_LABEL) {
     const ranked = screen.level === "Low" || screen.level === "Review" ? "" : `; ${screen.label} ${by}`;
     screen.label = `Review (${holds[0].tag}${ranked})`;
     screen.level = "Review";
   }
   screen.reasons.unshift(...holds.map((h) => h.reason));
+}
+
+/**
+ * The desk analysis with the structures it is missing: carried for the run of record and the triage, and held on its
+ * screen. The analysis handed in is not changed.
+ */
+export function withHomesGap(result: Analysis, gap: HomesGap | null): Analysis {
+  if (!gap) return result;
+  const screen = { ...result.screen, reasons: [...result.screen.reasons] };
+  applyHolds(screen, [gapHold(gap)], "on the desk screen");
+  return { ...result, homesGap: gap, screen };
 }

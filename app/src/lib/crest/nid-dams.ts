@@ -387,6 +387,8 @@ export function prefillPatch(
       receptors: [],
       receptorSource: d.nid.toUpperCase().startsWith("ND") ? "nd911" : "nsi",
       nd911AutoAdded: undefined,
+      nd911Removed: undefined,
+      nd911RunKey: undefined,
       nd911: undefined,
       judgmentAsProbable: false,
       // A classify result belongs to the dam and receptors it was run on.

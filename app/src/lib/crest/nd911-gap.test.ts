@@ -1,0 +1,421 @@
+// Structures a later flood reaches (a terrain layer, a changed input, an imported run) after the first lookup: added,
+// or counted against the screen, never silently left out. Structures the user took out stay out.
+// From DWR_Plugins #811 (dwr_crest nd911-gap.test.ts), run here for both structure sources: the ND 911 address points
+// of a North Dakota dam and the NSI structures of a dam picked in any other state.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { describe, it } from "node:test";
+
+import { deskFileText, openDeskFile } from "./desk-file.ts";
+import { analyze, EMPTY_LIST_LABEL } from "./engine.ts";
+import { exportDamJson } from "./export.ts";
+import { floodStrip, type FloodStrip } from "./floodstrip.ts";
+import { loadNdData, prefillPatch as ndPrefill } from "./nd-dams.ts";
+import {
+  fetchStructures,
+  nd911AddPatch,
+  nd911AutoPatch,
+  nd911Bbox,
+  nd911Gap,
+  nd911LeaveOutPatch,
+  nd911LookupPatch,
+  nd911Pending,
+  nd911RunKey,
+  nd911State,
+  seedId,
+  wantsNd911Lookup,
+} from "./nd911.ts";
+import { loadNidData, prefillPatch as nidPrefill } from "./nid-dams.ts";
+import type { OutlineState } from "./outline.ts";
+import { analysisOfRecord } from "./results.ts";
+import { SAMPLE_DAMS } from "./samples.ts";
+import { gapHold, reviewHolds, withHomesGap } from "./screen-holds.ts";
+import { migrateDesk, persistedDesk } from "./store.ts";
+import { triageDam } from "./triage.ts";
+import type { DamRecord, HomesGap, ResultsOfRecord } from "./types.ts";
+
+const PAGE = JSON.parse(readFileSync(new URL("./__fixtures__/nd911_nd00199.json", import.meta.url), "utf8"));
+const NSI = JSON.parse(readFileSync(new URL("./__fixtures__/nsi_delhi_ia.json", import.meta.url), "utf8"));
+/** The 911 fixture's places as NSI structures: the NSI fixture's records, one at each address point. */
+const NSI_PAGE = {
+  type: "FeatureCollection",
+  features: (PAGE.features as { geometry: unknown }[]).map((f, i) => ({
+    type: "Feature",
+    properties: { ...NSI.features[i % NSI.features.length].properties, fd_id: 900000 + i },
+    geometry: f.geometry,
+  })),
+};
+const answer = (body: unknown) => async () => ({ ok: true, status: 200, json: async () => body });
+
+const SOURCES = [
+  { source: "nd911", points: "911 address points", one: "a 911 address point", short: "911", page: PAGE },
+  { source: "nsi", points: "NSI structures", one: "an NSI structure", short: "NSI", page: NSI_PAGE },
+] as const;
+
+const count = (n: number) => `${n} structure${n === 1 ? "" : "s"}`;
+/** A confined, complete terrain layer: the one that lets the triage say "clearly trivial". */
+const confined = {
+  state: "ready",
+  outline: { type: "FeatureCollection", features: [] },
+  stats: {
+    hitsCorridor: false,
+    extent: { wetAc: 40, outerAc: 8, innerAc: 4, sensitivity: 0.3, edgeM: 4000, outShiftM: 20, inShiftM: 10, basis: "routed-probe", stoppedInBasin: false, reachedEdge: false, volumeRatio: 3.5, truncated: false },
+  },
+  builtAt: "",
+  message: null,
+  layer: "outline",
+} as unknown as OutlineState;
+
+const nd = await loadNdData();
+const nid = await loadNidData();
+
+for (const { source, points, one, short, page } of SOURCES) {
+  const bare: DamRecord = {
+    ...SAMPLE_DAMS.find((d) => d.nid === "ND00199")!,
+    classOfRecord: undefined,
+    receptors: [],
+    receptorSource: source,
+  };
+  const desk = analyze(bare);
+  const strip = floodStrip(bare, desk).strip!;
+  const looked: DamRecord = { ...bare, ...nd911LookupPatch(bare, await fetchStructures(bare, strip, answer(page))) };
+  /** A terrain layer over the whole looked-up box: it floods homes the straight strip misses. */
+  const boxed = (pad = 0): FloodStrip => {
+    const [w, s, e, n] = looked.nd911!.bbox;
+    const ring = [[w - pad, s - pad], [e + pad, s - pad], [e + pad, n + pad], [w - pad, n + pad], [w - pad, s - pad]];
+    return { ...strip, features: [{ ...strip.features[0], geometry: { type: "Polygon", coordinates: [ring] } }] } as unknown as FloodStrip;
+  };
+  const layer = boxed();
+  const padded = (d: DamRecord): DamRecord => ({ ...d, receptors: d.receptors.map((r) => ({ ...r, padSource: "dem", padFt: 40 })) });
+  /** The dam after its first Flood step: the homes inside the strip are on it. */
+  const first = padded({ ...looked, ...nd911AutoPatch(looked, nd911State(looked, strip, true), desk)! });
+  /** The same, saved by a desk that did not record what the user removed. */
+  const legacy: DamRecord = { ...first, nd911Removed: undefined };
+  const newHomes = looked.nd911!.points.length - first.receptors.length;
+  const gapOn = (d: DamRecord, area: FloodStrip | null, against = "routed flood", fromRun = false) => nd911Gap(d, nd911State(d, area, true, against), against, fromRun);
+  const run = (over: Partial<ResultsOfRecord> = {}): ResultsOfRecord => ({
+    source: "lisflood",
+    label: "LISFLOOD-FP (test)",
+    files: ["res.max"],
+    importedAt: "2026-12-01T00:00:00.000Z",
+    crs: "EPSG:32614",
+    stats: { peakDepthFt: 9, peakDepthAllFt: 12, wetAc: 100, wetAcAll: 120, farthestKm: 5, maxVelocityFps: 4, arrivalMaxHr: 10, nearestWetM: 5, edgeWetCells: 0, coverKm: 20, cellM: 30, cells: 1, breachLon: 0, breachLat: 0 },
+    samples: first.receptors.map((r) => ({ id: r.id, covered: true, depthFt: 0, velocityFps: 0, arrivalHr: null, lon: r.lon!, lat: r.lat! })),
+    warnings: [],
+    ...over,
+  });
+
+  describe(`${points}: a later flood reaches homes the first lookup did not add`, () => {
+    it("the fixture has some", () => {
+      assert.ok(first.receptors.length > 0 && newHomes > 0, `${first.receptors.length} in the strip, ${newHomes} more in the layer`);
+      assert.deepEqual(first.nd911Removed, [], "the first lookup starts the left-out list, empty");
+      assert.equal(gapOn(first, strip, "flood strip"), null);
+    });
+
+    it("they are added, and the ones already there keep their classification", () => {
+      const d = { ...first, receptors: first.receptors.map((r) => ({ ...r, habitable: false })) };
+      const p = nd911AutoPatch(d, nd911State(d, layer, true, "routed flood"), desk)!;
+      assert.ok(p, "nothing was added for the new layer");
+      assert.equal(p.receptors!.length, looked.nd911!.points.length);
+      assert.deepEqual(p.receptors!.slice(0, d.receptors.length), d.receptors);
+      const next = { ...d, ...p };
+      assert.equal(nd911AutoPatch(next, nd911State(next, layer, true), desk), null, "nothing left to add");
+      assert.equal(gapOn(next, layer), null);
+    });
+
+    it("until the Flood step has added them the screen holds at the count", () => {
+      const g = gapOn(first, layer)!;
+      assert.equal(g.homes, newHomes);
+      assert.equal(withHomesGap(analyze(first), g).screen.label, `Review (${count(newHomes)} not screened)`);
+    });
+
+    it("a home the user removed stays out, with the strip and with the layer, until it is added again", () => {
+      const id = first.receptors[0].id;
+      const st = nd911State(first, strip, true);
+      const out = { ...first, ...nd911LeaveOutPatch(first, [id], st.state === "ready" ? st.table : null) };
+      assert.ok(!out.receptors.some((r) => r.id === id));
+      assert.deepEqual(out.nd911Removed, [id]);
+      assert.equal(nd911AutoPatch(out, nd911State(out, strip, true), desk), null);
+      const more = { ...out, ...nd911AutoPatch(out, nd911State(out, layer, true), desk)! };
+      assert.ok(!more.receptors.some((r) => r.id === id), "the new layer brought a removed home back");
+      assert.equal(more.receptors.length, looked.nd911!.points.length - 1);
+      assert.equal(gapOn(more, layer), null, "a home left out on purpose does not hold the screen");
+      const t = nd911State(more, layer, true);
+      assert.ok(t.state === "ready");
+      assert.deepEqual(nd911Pending(more, t.table), []);
+      const back = { ...more, ...nd911AddPatch(more, t.table.rows.filter((r) => !r.added), desk, t.table) };
+      assert.ok(back.receptors.some((r) => r.id === id) && !back.nd911Removed!.includes(id));
+    });
+
+    it("taking every home out with the list not shown still keeps them out", () => {
+      const out = { ...first, ...nd911LeaveOutPatch(first, undefined, null) };
+      assert.deepEqual(out.receptors, []);
+      assert.deepEqual(out.nd911Removed, first.receptors.map((r) => r.id));
+      assert.equal(nd911AutoPatch(out, nd911State(out, strip, true), desk), null);
+    });
+
+    it("a flood past the looked-up box is looked up again, and holds the screen until it is", () => {
+      const wide = boxed(0.02);
+      const st = nd911State(first, wide, true, "routed flood");
+      assert.equal(st.state, "lookup");
+      assert.equal(wantsNd911Lookup(first, st), true);
+      const g = gapOn(first, wide)!;
+      assert.equal(g.homes, null, "how many is not known");
+      const s = withHomesGap(analyze(first), g).screen;
+      assert.equal(s.level, "Review");
+      assert.equal(s.label, `Review (${short} structures not all checked)`);
+      assert.match(s.reasons[0], new RegExp(`^The routed flood reaches past the ${points} saved with this dam`));
+      assert.ok(nd911Bbox(wide)[0] < looked.nd911!.bbox[0]);
+      // Offline the points cannot be looked up: the hold is the same.
+      assert.equal(nd911Gap(first, nd911State(first, wide, false, "routed flood"), "routed flood", false)!.homes, null);
+    });
+  });
+
+  describe(`${points}: a record saved before removals were kept`, () => {
+    it("is never added to by itself: a home missing from it may have been removed on purpose", () => {
+      assert.equal(nd911AutoPatch(legacy, nd911State(legacy, layer, true), desk), null);
+      assert.equal(wantsNd911Lookup(legacy, nd911State(legacy, boxed(0.02), true)), false);
+    });
+
+    it("holds the screen, the run of record, the report's dam.json and the triage at the count", () => {
+      const before = analyze(legacy);
+      assert.equal(before.screen.level, "Low", before.screen.label);
+      const g = gapOn(legacy, layer)!;
+      assert.equal(g.homes, newHomes);
+      const a = withHomesGap(before, g);
+      assert.equal(a.screen.level, "Review");
+      assert.equal(a.screen.label, `Review (${count(newHomes)} not screened)`);
+      assert.equal(
+        a.screen.reasons[0],
+        `${count(newHomes)} inside the routed flood are not screened: the flood reaches ${points} that are not on this record. Open the Flood step to add them, or to leave them out.`,
+      );
+      assert.equal(before.screen.level, "Low", "the analysis handed in is not changed");
+      const j = JSON.parse(exportDamJson(legacy, a));
+      assert.equal(j.screened.level, "Review");
+      assert.equal(j.screened.level_label, a.screen.label);
+      assert.ok(j.screened.notes.includes(a.screen.reasons[0]));
+      const none = { state: "build", message: "" } as OutlineState;
+      const t = triageDam(legacy, a, none);
+      assert.notEqual(t.recommendation, "trivial");
+      assert.ok(t.reasons.includes(a.screen.reasons[0]), JSON.stringify(t.reasons));
+    });
+
+    it("a dam the triage would call clearly trivial is uncertain while homes are missing", () => {
+      // A small release, with the homes on the record near enough to the dam for the desk to reach them.
+      const small = { ...legacy, storageAcFt: 20, receptors: legacy.receptors.map((r) => ({ ...r, distanceKm: 0.3 })) };
+      assert.equal(triageDam(small, analyze(small), confined).recommendation, "trivial");
+      const g: HomesGap = { homes: 2, against: "routed flood", source };
+      const t = triageDam(small, withHomesGap(analyze(small), g), confined);
+      assert.equal(t.recommendation, "uncertain");
+      assert.equal(t.reasons[0], "Nothing is flooded in the desk's screen, but the screen is held at Review.");
+      assert.equal(t.reasons[1], gapHold(g).reason);
+    });
+
+    it("a dam that needs a Runner run says the homes are missing too", () => {
+      // The homes on the record back on the channel bed: they flood.
+      const wet = { ...legacy, receptors: legacy.receptors.map((r) => ({ ...r, padFt: 0 })) };
+      const g: HomesGap = { homes: 2, against: "routed flood", source };
+      const t = triageDam(wet, withHomesGap(analyze(wet), g), confined);
+      assert.equal(t.recommendation, "needs-runner");
+      assert.ok(t.reasons.includes(gapHold(g).reason), JSON.stringify(t.reasons));
+    });
+
+    it("the user settles it by adding them or by leaving them out, and the record is then kept up to date", () => {
+      const st = nd911State(legacy, layer, true);
+      assert.ok(st.state === "ready");
+      const rows = st.table.rows.filter((r) => !r.added);
+      assert.deepEqual(nd911Pending(legacy, st.table), rows);
+      const added = { ...legacy, ...nd911AddPatch(legacy, rows, desk, st.table) };
+      assert.equal(gapOn(added, layer), null);
+      assert.deepEqual(added.nd911Removed, []);
+      const left = { ...legacy, ...nd911LeaveOutPatch(legacy, rows.map((r) => seedId(r.nguid, r.lon, r.lat)), st.table) };
+      assert.equal(left.receptors.length, legacy.receptors.length);
+      assert.equal(gapOn(left, layer), null);
+      assert.equal(nd911AutoPatch(left, nd911State(left, layer, true), desk), null);
+      // Only some of them: still not settled, still held.
+      assert.ok(rows.length > 1);
+      const some = { ...legacy, ...nd911AddPatch(legacy, rows.slice(0, 1), desk, st.table) };
+      assert.equal(some.nd911Removed, undefined);
+      assert.equal(gapOn(some, layer)!.homes, rows.length - 1);
+    });
+  });
+
+  describe(`${points}: what the hold does to the class`, () => {
+    const g: HomesGap = { homes: 3, against: "routed flood", source };
+    it("a High stays High and says what is missing; anything lower reads Review", () => {
+      const a = analyze(first);
+      const at = (level: "High" | "Medium", label: string) => withHomesGap({ ...a, screen: { ...a.screen, level, label } }, g).screen;
+      assert.deepEqual([at("High", "High").level, at("High", "High").label], ["High", "High (3 structures not screened)"]);
+      assert.equal(at("High", "High (flagged)").label, "High (flagged; 3 structures not screened)");
+      assert.deepEqual([at("Medium", "Medium").level, at("Medium", "Medium").label], ["Review", "Review (3 structures not screened; Medium on the desk screen)"]);
+    });
+
+    it("the words say which structures, one or many", () => {
+      assert.equal(gapHold(g).tag, "3 structures not screened");
+      assert.equal(gapHold(g).reason, `3 structures inside the routed flood are not screened: the flood reaches ${points} that are not on this record. Open the Flood step to add them, or to leave them out.`);
+      assert.equal(gapHold({ ...g, homes: 1 }).tag, "1 structure not screened");
+      assert.equal(gapHold({ ...g, homes: 1 }).reason, `1 structure inside the routed flood is not screened: the flood reaches ${one} that is not on this record. Open the Flood step to add it, or to leave it out.`);
+      assert.equal(gapHold({ ...g, homes: null, why: "Why." }).tag, `${short} structures not all checked`);
+      assert.equal(gapHold({ ...g, homes: null, why: "Why." }).reason, "Why.");
+    });
+
+    it("the desk's own holds come first, and the gap is one more reason", () => {
+      // The crest 20 ft off the DEM: analyze() holds the screen, and the label stays that hold's.
+      const off = { ...first, demCrestFt: first.crestFt + 20 };
+      const a = withHomesGap(analyze(off), g);
+      assert.equal(a.screen.label, "Review (crest does not match the DEM)");
+      assert.equal(a.screen.reasons[0], gapHold(g).reason);
+      assert.deepEqual(reviewHolds(off, a).map((h) => h.tag), ["crest does not match the DEM", "3 structures not screened"]);
+      assert.deepEqual(reviewHolds(off, analyze(off)).map((h) => h.tag), ["crest does not match the DEM"]);
+    });
+
+    it("an empty list gives its label to the gap and keeps its reason", () => {
+      const none = { ...legacy, receptors: [] };
+      const before = analyze(none);
+      assert.equal(before.screen.label, EMPTY_LIST_LABEL);
+      const all = looked.nd911!.points.length;
+      const a = withHomesGap(before, gapOn(none, layer)!);
+      assert.equal(a.screen.label, `Review (${count(all)} not screened)`);
+      assert.deepEqual(a.screen.reasons.slice(1), before.screen.reasons);
+      // Under a run of record there is nothing to rank: the desk's held screen stands and the gap is said once.
+      const r = { ...none, resultsOfRecord: run({ samples: [] }) };
+      const s = analysisOfRecord(r, withHomesGap(analyze(r), gapOn(r, layer, "LISFLOOD-FP (test) run", true)!)).result.screen;
+      assert.equal(s.label, `Review (${count(all)} not screened)`);
+      assert.equal(s.reasons.filter((l) => / not screened: the flood reaches /.test(l)).length, 1, JSON.stringify(s.reasons));
+    });
+
+    // analyze() holds each of these itself, but for an NSI dam before its first lookup: that one is held by its empty
+    // list only (screen-holds.ts), as before this change.
+    it("no gap for a sample dam, before the first lookup, or with no elevations", () => {
+      assert.equal(gapOn({ ...first, receptorSource: undefined }, layer), null);
+      assert.equal(gapOn({ ...first, nd911AutoAdded: undefined }, layer), null);
+      assert.equal(gapOn({ ...first, crestFt: Number.NaN }, null), null);
+      assert.equal(gapOn(first, null)!.homes, null);
+      const a = analyze(first);
+      assert.equal(withHomesGap(a, null), a, "no gap: the analysis is handed back as it is");
+    });
+
+    it("on a dam whose structures are not looked up by the desk, adding and removing keep no list", () => {
+      const own = { ...first, receptorSource: undefined, nd911AutoAdded: undefined, nd911Removed: undefined, receptors: [] };
+      const st = nd911State(own, strip, true);
+      assert.ok(st.state === "ready");
+      const p = nd911AddPatch(own, st.table.rows, desk, st.table);
+      assert.deepEqual(Object.keys(p), ["receptors"]);
+      assert.equal(p.receptors!.length, st.table.rows.length);
+      const q = nd911LeaveOutPatch({ ...own, ...p }, undefined, st.table);
+      assert.deepEqual(q, { receptors: [] });
+      assert.equal(nd911AutoPatch(own, st, desk), null);
+    });
+  });
+
+  describe(`${points}: an imported run of record floods its own homes`, () => {
+    it("homes in the run's flood that are not on the record hold the run's Low", () => {
+      const d = { ...legacy, resultsOfRecord: run() };
+      assert.equal(analysisOfRecord(d, analyze(d)).result.screen.label, "Low");
+      const g = gapOn(d, layer, "LISFLOOD-FP (test) run", true)!;
+      assert.equal(g.homes, newHomes);
+      const s = analysisOfRecord(d, withHomesGap(analyze(d), g)).result.screen;
+      assert.equal(s.level, "Review", s.label);
+      assert.equal(s.label, `Review (${count(newHomes)} not screened)`);
+      assert.equal(s.reasons.filter((l) => l === gapHold(g).reason).length, 1, JSON.stringify(s.reasons));
+      // The run's own High stands, with the count beside it.
+      const wet = { ...d, resultsOfRecord: run({ samples: run().samples.map((x) => ({ ...x, depthFt: 9, velocityFps: 5 })) }) };
+      const h = analysisOfRecord(wet, withHomesGap(analyze(wet), g)).result.screen;
+      assert.deepEqual([h.level, h.label], ["High", `High (${count(newHomes)} not screened)`]);
+      const tri = triageDam(d, analysisOfRecord(d, withHomesGap(analyze(d), g)).result, confined);
+      assert.equal(tri.recommendation, "uncertain");
+      assert.equal(tri.reasons[0], gapHold(g).reason);
+    });
+
+    it("the run's High with another hold on the record reads Review, with both reasons", () => {
+      const deep = run({ samples: run().samples.map((x) => ({ ...x, depthFt: 9, velocityFps: 5 })) });
+      const off = { ...legacy, demCrestFt: legacy.crestFt + 20, resultsOfRecord: deep };
+      const g = gapOn(off, layer, "LISFLOOD-FP (test) run", true)!;
+      const s = analysisOfRecord(off, withHomesGap(analyze(off), g)).result.screen;
+      assert.deepEqual([s.level, s.label], ["Review", "Review (crest does not match the DEM; High on the imported run)"]);
+      assert.equal(s.reasons.filter((l) => l === gapHold(g).reason).length, 1, JSON.stringify(s.reasons));
+    });
+
+    it("a run that is not loaded holds unless its flood was checked before", () => {
+      const d = { ...first, resultsOfRecord: run() };
+      const g = gapOn(d, strip, "flood strip", false)!;
+      assert.equal(g.homes, null);
+      const held = withHomesGap(analyze(d), g).screen;
+      assert.match(held.reasons[0], /import the run again/i);
+      assert.equal(held.label, `Review (${short} structures not all checked)`);
+      const checked = { ...d, nd911RunKey: nd911RunKey(d.resultsOfRecord!) };
+      assert.equal(gapOn(checked, strip, "flood strip", false), null);
+      assert.equal(nd911RunKey(run({ importedAt: "2027-01-01T00:00:00.000Z", samples: [] })), checked.nd911RunKey, "the same run again");
+      const other = run({ files: ["other.max"] });
+      assert.ok(gapOn({ ...checked, resultsOfRecord: other }, strip, "flood strip", false), "another run is not covered by the first one's check");
+    });
+  });
+
+  describe(`${points}: the left-out list and the checked run are saved with the record`, () => {
+    const settled: DamRecord = { ...first, nd911Removed: [first.receptors[0].id], receptors: first.receptors.slice(1), resultsOfRecord: run(), nd911RunKey: nd911RunKey(run()) };
+    const kept = (d: DamRecord) => [d.nd911Removed, d.nd911RunKey, d.nd911AutoAdded, d.receptorSource, d.receptors.map((r) => [r.id, r.lon, r.lat])];
+
+    it("in a desk file, in the Report step's dam.json and in the desk's own storage", () => {
+      const file = openDeskFile(deskFileText([settled], settled.id));
+      assert.ok(file.ok);
+      assert.deepEqual(file.notes, []);
+      assert.deepEqual(kept(file.dams[0]), kept(settled));
+      const json = openDeskFile(exportDamJson(settled, analyze(settled)));
+      assert.ok(json.ok && json.kind === "record");
+      assert.deepEqual(kept(json.dams[0]), kept(settled));
+      const stored = JSON.parse(JSON.stringify(persistedDesk({ dams: [settled], activeId: settled.id, step: "flood" })));
+      assert.deepEqual(kept(migrateDesk(stored, 6).dams[0]), kept(settled));
+    });
+
+    it("an older file or stored desk opens with no list: nothing is added to it and it holds at the count", () => {
+      const text = JSON.stringify({ ...JSON.parse(deskFileText([legacy], legacy.id)) });
+      assert.ok(!text.includes("nd911Removed"));
+      const file = openDeskFile(text);
+      assert.ok(file.ok);
+      const old = migrateDesk(JSON.parse(JSON.stringify(persistedDesk({ dams: [legacy], activeId: legacy.id, step: "flood" }))), 5).dams[0];
+      for (const d of [file.dams[0], old]) {
+        assert.equal(d.nd911Removed, undefined);
+        assert.equal(d.nd911AutoAdded, true);
+        assert.equal(nd911AutoPatch(d, nd911State(d, layer, true), desk), null);
+        assert.equal(gapOn(d, layer)!.homes, newHomes);
+      }
+    });
+
+    it("a list that is not a list of ids is dropped with a note, so the record is held, not trusted", () => {
+      for (const bad of ["all", [1, 2], { a: 1 }]) {
+        const j = JSON.parse(deskFileText([settled], settled.id));
+        j.dams[0].nd911Removed = bad;
+        j.dams[0].nd911RunKey = 7;
+        const file = openDeskFile(JSON.stringify(j));
+        assert.ok(file.ok);
+        assert.equal(file.dams[0].nd911Removed, undefined);
+        assert.equal(file.dams[0].nd911RunKey, undefined);
+        assert.equal(file.notes.filter((n) => /"nd911Removed" was not a usable value|"nd911RunKey" was not a usable value/.test(n)).length, 2, JSON.stringify(file.notes));
+      }
+    });
+
+    it("filling the record with another dam drops both, in either picker", () => {
+      const fills = [ndPrefill(nd.byNid.get("ND00486")!, nd, settled), nidPrefill(nid.byNid.get("ND00486")!, nid, settled)];
+      for (const { patch, otherDam } of fills) {
+        assert.equal(otherDam, true);
+        const next = { ...settled, ...patch };
+        assert.deepEqual([next.nd911Removed, next.nd911RunKey, next.nd911AutoAdded, next.nd911, next.receptors], [undefined, undefined, undefined, undefined, []]);
+        assert.ok("nd911Removed" in patch && "nd911RunKey" in patch);
+      }
+    });
+  });
+}
+
+describe("the desk shows what it holds", () => {
+  const src = readFileSync(new URL("../../components/crest/desk.tsx", import.meta.url), "utf8");
+  it("every step reads the analysis with the missing homes held on it", () => {
+    assert.match(src, /const gap = useHomesGap\(dam, analysis\);/);
+    assert.match(src, /const result = useMemo\(\(\) => withHomesGap\(analysis, gap\), \[analysis, gap\]\);/);
+  });
+  it("the list adds and removes through the left-out list, and pads land on the list as it is now", () => {
+    assert.match(src, /update\(nd911AddPatch\(dam, rows, result, t\)\)/);
+    assert.match(src, /update\(nd911LeaveOutPatch\(dam, ids, t\)\)/);
+    assert.doesNotMatch(src, /update\(\{ receptors: (addNd911Seeds|removeNd911Seeds)\(/);
+    assert.match(src, /takePads\(activeDam\(useDesk\.getState\(\)\)\.receptors, receptors\)/);
+  });
+});

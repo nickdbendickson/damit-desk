@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import { analyze } from "./engine.ts";
 import { floodStrip } from "./floodstrip.ts";
 import { classifyReceptors, receptorKey } from "./classify-receptors.ts";
-import { bandAt, fetchNd911, fetchStructures, nd911AutoPatch, nd911Location, nd911LookupPatch, nd911State, removeNd911Seeds, wantsNd911Lookup, type Nd911Cache } from "./nd911.ts";
+import { bandAt, fetchNd911, fetchStructures, nd911AutoPatch, nd911LeaveOutPatch, nd911Location, nd911LookupPatch, nd911State, wantsNd911Lookup, type Nd911Cache } from "./nd911.ts";
 import { padPoints } from "./nd911-pads.ts";
 import { loadNidData, prefillPatch } from "./nid-dams.ts";
 import { analysisOfRecord, receptorPoints } from "./results.ts";
@@ -58,7 +58,8 @@ describe("real receptors: picked ND dams screen ND 911 points, samples keep the 
     const done: DamRecord = { ...withCache, ...p };
     assert.equal(nd911AutoPatch(done, nd911State(done, strip, true), r), null);
     assert.equal(wantsNd911Lookup(done, nd911State(done, strip, true)), false);
-    const cleared: DamRecord = { ...done, receptors: removeNd911Seeds(done.receptors) };
+    const cleared: DamRecord = { ...done, ...nd911LeaveOutPatch(done, undefined, st.state === "ready" ? st.table : null) };
+    assert.deepEqual(cleared.receptors, []);
     assert.equal(nd911AutoPatch(cleared, nd911State(cleared, strip, true), r), null);
     const screened = analyze(done);
     assert.doesNotMatch(screened.screen.label, /911 points not looked up/);
