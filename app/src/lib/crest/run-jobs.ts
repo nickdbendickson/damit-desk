@@ -95,13 +95,14 @@ export function damFolderKeys(dam: Pick<DamRecord, "id" | "nid" | "nidId">): str
 }
 
 /**
- * The key a dam's run times are kept under on this computer (GET /api/estimate `dam`): what is in its NID box, else
- * the record's own id, as the desk server keeps them (jobtimes.py dam_key). Never the "NEW" placeholder, which every
- * dam added by hand on an older desk shares: under it a second new dam's estimate read "this dam's last run here"
- * for the first dam's run.
+ * The key a dam's run times are kept under on this computer (GET /api/estimate `dam`): what is in its NID box
+ * (trimmed), else the record's own id, as the desk server keeps them (jobtimes.py dam_key). Never the "NEW"
+ * placeholder, which every dam added by hand on an older desk shares: under it a second new dam's estimate read "this
+ * dam's last run here" for the first dam's run. A box that holds only spaces is blank, for the same reason.
  */
 export function runTimeKey(dam: Pick<DamRecord, "id" | "nid">): string {
-  return (dam.nid && !isPlaceholderNid(dam.nid) ? dam.nid : "") || dam.id;
+  const nid = (dam.nid ?? "").trim();
+  return (nid && !isPlaceholderNid(nid) ? nid : "") || dam.id;
 }
 
 const parts = (p: string) => p.replace(/\\/g, "/").split("/").filter(Boolean);

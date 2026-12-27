@@ -455,7 +455,11 @@ class RunTimeKeyTests(unittest.TestCase):
             self.assertEqual(jobtimes.dam_key({"id": "desk-cccccc", "nid": nid}), "desk-cccccc", repr(nid))
         # whatever else is in the NID box stays the key, as the page sends it (run-jobs.ts runTimeKey)
         self.assertEqual(jobtimes.dam_key({"id": "desk-cccccc", "nid": "ND00199"}), "ND00199")
+        self.assertEqual(jobtimes.dam_key({"id": "desk-cccccc", "nid": " ND00199 "}), "ND00199")
         self.assertEqual(jobtimes.dam_key({"id": "desk-cccccc", "nid": "NEWDALE"}), "NEWDALE")
+        # a box that holds only spaces is blank to the eye, and blank to the key
+        for blank in (" ", "   ", "\t"):
+            self.assertEqual(jobtimes.dam_key({"id": "desk-cccccc", "nid": blank}), "desk-cccccc", repr(blank))
         self.assertEqual(jobtimes.dam_key({"nid": "NEW"}), "")
         self.assertEqual(jobtimes.dam_key(None), "")
 
@@ -470,7 +474,10 @@ class RunTimeKeyTests(unittest.TestCase):
             self.fail(f"{path} did not get {count} row(s)")
 
         def slow_ok(*_args, **_kw):
-            time.sleep(0.05)                    # a job is timed only when it took some time
+            # A job is timed only when it took some time, and the row counts only when that time, rounded to 0.1 s,
+            # is above 0 (jobtimes.record, jobtimes.estimate). 0.2 s still rounds to 0.2 on a clock that ticks every
+            # 15.6 ms (time.time() on Windows before Python 3.13); 0.05 s could be measured as 0.047 and saved as 0.
+            time.sleep(0.2)
             return {"ok": True}
 
         with tempfile.TemporaryDirectory() as d:

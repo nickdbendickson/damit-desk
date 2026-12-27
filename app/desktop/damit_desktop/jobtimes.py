@@ -35,15 +35,16 @@ def timed_kind(kind: str, model: str = "boann", screen_engine: str = "boann") ->
 
 
 def dam_key(dam: dict | None) -> str:
-    """The key a dam's job times are kept under: what is in its NID box, else the desk record's own id.
+    """The key a dam's job times are kept under: what is in its NID box (trimmed), else the desk record's own id.
 
     Never the "NEW" placeholder (handoff.PLACEHOLDER_NID), which every dam added by hand on an older desk shares:
     under it a second new dam's estimate read "this dam's last run here" for the first dam's run (DWR_Plugins #811).
+    A box that holds only spaces is blank, for the same reason.
     The page sends the same key with GET /api/estimate (src/lib/crest/run-jobs.ts runTimeKey)."""
     from damit_desktop.handoff import is_placeholder_nid
 
     dam = dam or {}
-    nid = dam.get("nid")
+    nid = str(dam.get("nid") or "").strip()
     return str((None if is_placeholder_nid(nid) else nid) or dam.get("id") or "")
 
 

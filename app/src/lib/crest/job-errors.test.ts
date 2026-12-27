@@ -1,6 +1,7 @@
 // Errors that say what to do (job-errors.ts; field test 2026-12-01) and the run panel's jobs across dam switches and
 // reloads (run-jobs.ts): the log → cause / fix mapping, the job list, reattach, and per-dam raster paths.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import { explainFailure, firstErrorLine } from "./job-errors.ts";
@@ -152,11 +153,27 @@ describe("a dam added by hand: the NEW in its NID box is not its folder or its k
 
   it("the run-time estimate of a dam is not kept under NEW", async () => {
     const { runTimeKey } = await import("./run-jobs.ts");
-    for (const nid of ["NEW", " new ", ""]) assert.equal(runTimeKey({ id: "desk-aaaaaa", nid }), "desk-aaaaaa", nid);
+    // A box that holds only spaces is blank to the eye, and blank to the key.
+    for (const nid of ["NEW", " new ", "", " ", "   "]) assert.equal(runTimeKey({ id: "desk-aaaaaa", nid }), "desk-aaaaaa", JSON.stringify(nid));
     assert.notEqual(runTimeKey({ id: "desk-aaaaaa", nid: "NEW" }), runTimeKey({ id: "desk-bbbbbb", nid: "NEW" }));
+    assert.notEqual(runTimeKey({ id: "desk-aaaaaa", nid: "  " }), runTimeKey({ id: "desk-bbbbbb", nid: "  " }));
     // whatever else is in the NID box stays the key, as the desk server keeps it (jobtimes.py dam_key)
     assert.equal(runTimeKey({ id: "desk-aaaaaa", nid: "ND00199" }), "ND00199");
+    assert.equal(runTimeKey({ id: "desk-aaaaaa", nid: " ND00199 " }), "ND00199");
     assert.equal(runTimeKey({ id: "desk-aaaaaa", nid: "NEWDALE" }), "NEWDALE");
+  });
+
+  it("the desk asks for the estimate, and for another dam's rasters, by those keys", () => {
+    // Both rules above are only as good as their call sites: with `dam.nid || dam.id` back in either estimate line,
+    // or the record's id alone as its folder, every test of the rules still passed.
+    const src = (f: string) => readFileSync(new URL(`../../components/crest/${f}`, import.meta.url), "utf8");
+    for (const f of ["desk.tsx", "NewStudy.tsx"]) {
+      const s = src(f);
+      assert.match(s, /damKey=\{runTimeKey\(dam\)\}/, f);
+      assert.doesNotMatch(s, /damKey=\{dam\.(nid|id)\b/, f);
+    }
+    assert.match(src("desk.tsx"), /foreignRasters\(runFields\(dam\.id\), damFolderKeys\(\{ id: dam\.id, nid: dam\.nid, nidId: dam\.nidId \}\)\)/);
+    assert.doesNotMatch(src("desk.tsx"), /foreignRasters\(runFields\(dam\.id\), \[/);
   });
 });
 
