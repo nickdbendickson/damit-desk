@@ -8,7 +8,7 @@ import { padRequestFailedNote, PAD_NO_TERRAIN_NOTE } from "./nd911-pads.ts";
 import type { OutlineState } from "./outline.ts";
 import { analysisOfRecord } from "./results.ts";
 import { SAMPLE_DAMS } from "./samples.ts";
-import { applyHolds, reviewHolds } from "./screen-holds.ts";
+import { applyHolds, holdSentence, reviewHolds } from "./screen-holds.ts";
 import { triageDam } from "./triage.ts";
 import type { Analysis, DamRecord, ReceptorSeed, ResultsOfRecord } from "./types.ts";
 
@@ -60,7 +60,7 @@ const HOLDS: [string, DamRecord, RegExp][] = [
 ];
 
 /** The desk says what the generic seeds would screen on its straight valley; the hold leaves that clause out. */
-const deskReasons = (a: Analysis) => a.screen.reasons.map((r) => r.replace(/: they would screen .*?, which is not a screen of this site\./, "."));
+const deskReasons = (a: Analysis) => a.screen.reasons.map(holdSentence);
 
 const ref = (d: DamRecord, depthFt = 0): ResultsOfRecord => ({
   source: "lisflood",
@@ -280,6 +280,51 @@ describe("an imported run of record keeps every hold", () => {
       assert.equal(r.screen.reasons.filter((l) => l === hold.reason).length, 1, JSON.stringify(r.screen.reasons));
       assert.ok(r.screen.reasons.some((l) => /No receptor is ranked on it/.test(l)));
     }
+  });
+
+  it("with nothing to rank and several holds on the record, the run's screen says every one of them once", () => {
+    // analyze() writes the sentence of the hold its label names and leaves the crest off the DEM out while another
+    // hold stands (engine.ts), so on an empty list the crest was not said under a run until the 911 points were
+    // looked up. A list with one dry home on it (the test above) already said both.
+    for (const notLooked of [false, true])
+      for (const crest of ["off", "untied"] as const) {
+        const d: DamRecord = {
+          ...clear(),
+          ...(notLooked ? { nd911AutoAdded: undefined } : {}),
+          ...(crest === "off" ? { demCrestFt: base().crestFt + 20 } : { ...localCrest, demCrestFt: Number.NaN }),
+        };
+        const desk = analyze(d);
+        const holds = reviewHolds(d, desk);
+        const tags = holds.map((h) => h.tag).join(" + ");
+        assert.equal(holds.length, notLooked ? 2 : 1, tags);
+        const r = onRecord(d);
+        assert.equal(r.flood.receptors.length, 0);
+        assert.equal(r.screen.label, desk.screen.label, tags);
+        assert.equal(r.screen.label, `Review (${holds[0].tag})`, tags);
+        for (const h of holds) assert.equal(r.screen.reasons.filter((l) => l === h.reason).length, 1, `${tags}: ${h.tag} in ${JSON.stringify(r.screen.reasons)}`);
+        // The same reasons as the ranked list gives, so looking the points up does not bring out a hold that was there all along.
+        const ranked = onRecord({ ...d, receptors: [dry()] });
+        for (const h of holds) assert.ok(ranked.screen.reasons.includes(h.reason), `${tags}: ${h.tag}`);
+      }
+    // The generic seeds with no direction: the desk's sentence says more than the hold's, and is not said twice.
+    const noDirection = { ...base(), classOfRecord: undefined, geometry: undefined, demCrestFt: base().crestFt + 20 };
+    const s = onRecord(noDirection).screen;
+    assert.equal(s.reasons.filter((l) => /^Not assessed\./.test(l)).length, 1, JSON.stringify(s.reasons));
+    assert.equal(s.reasons.filter((l) => /more than 5 ft from the DEM crest/.test(l)).length, 1, JSON.stringify(s.reasons));
+  });
+
+  it("a receptor outside the drawn downstream area is not a hold on the record either: the run ranks it", () => {
+    // The desk holds it itself ("would be ..."), on its own straight valley; a run reads the receptor where it is.
+    const d = { ...clear(), receptors: [home()] };
+    const site = { lon: d.lon!, lat: d.lat! };
+    const ring = [[site.lon + 0.2, site.lat + 0.2], [site.lon + 0.21, site.lat + 0.2], [site.lon + 0.21, site.lat + 0.21], [site.lon + 0.2, site.lat + 0.21], [site.lon + 0.2, site.lat + 0.2]];
+    const away: DamRecord = { ...d, geometry: { ...d.geometry, aoi: { type: "Feature", properties: {}, geometry: { type: "Polygon", coordinates: [ring] } } } };
+    const a = analyze(away);
+    assert.equal(a.screen.level, "Review", a.screen.label);
+    assert.match(a.screen.label, /^Review \(would be .* outside downstream area\)$/);
+    assert.deepEqual(reviewHolds(away, a), []);
+    assert.equal(onRecord(away).screen.label, "Low");
+    assert.equal(onRecord(away, 9).screen.label, "High");
   });
 });
 

@@ -120,6 +120,13 @@ export function reviewHolds(dam: DamRecord, result: Pick<Analysis, "datum" | "ho
 }
 
 /**
+ * A reason line of the desk screen as the hold words it (ScreenHold.reason). They are the same sentences but for one:
+ * with no downstream direction the desk adds what the generic seeds would screen on its straight valley, which is not
+ * said of a run. For telling whether the desk screen already says a hold.
+ */
+export const holdSentence = (line: string): string => line.replace(/: they would screen .*?, which is not a screen of this site\./, ".");
+
+/**
  * Put the holds on a screen that ranked the receptors itself. The level becomes Review, as analyze() makes it; a class
  * above Low that the receptors did reach stays in the label, so a held High is never hidden. A screen already at
  * Review keeps its own, more specific label and gains the reasons; only the empty-list label gives way to a hold, as

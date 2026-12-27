@@ -7,7 +7,7 @@ import { rankReceptor, WET_FT } from "./acer.ts";
 import { downstreamDirection, fromLocal, toLocal, type XY } from "./aoi.ts";
 import { damLocation, screenReceptors } from "./engine.ts";
 import { nd911Location, structureWords } from "./nd911.ts";
-import { applyHolds, reviewHolds } from "./screen-holds.ts";
+import { applyHolds, holdSentence, reviewHolds } from "./screen-holds.ts";
 import { bandFor, DEPTH_BANDS, type FloodStrip, type StripCommon, type StripFeature } from "./floodstrip.ts";
 import type { Analysis, DamRecord, ReceptorKind, ReceptorSample, ResultSource, ResultsOfRecord, RunStats } from "./types.ts";
 
@@ -258,7 +258,13 @@ export function analysisOfRecord(dam: DamRecord, result: Analysis): { result: An
       ? "This screen is not an official hazard classification of record."
       : "This screen uses an imported model run. It is still not an official hazard classification of record.",
   );
-  if (!unranked) applyHolds(screen, reviewHolds(dam, result), "on the imported run");
+  const holds = reviewHolds(dam, result);
+  if (unranked) {
+    // The desk's screen names one hold and may leave another unsaid (analyze() says the crest off the DEM only when
+    // nothing else holds): every hold on the record is a reason here, as on a list that was ranked, each said once.
+    const said = new Set(screen.reasons.map(holdSentence));
+    screen.reasons.unshift(...holds.map((h) => h.reason).filter((r) => !said.has(r)));
+  } else applyHolds(screen, holds, "on the imported run");
   if (dam.classOfRecord) {
     screen.classOfRecord = dam.classOfRecord;
     screen.reasons.unshift(`Class of record: ${dam.classOfRecord}. This screen (${screen.label}) is not the class of record.`);
