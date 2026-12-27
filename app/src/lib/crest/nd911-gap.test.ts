@@ -536,11 +536,15 @@ for (const { source, points, one, short, page } of SOURCES) {
     });
 
     it("another run loaded over the record's is not the record's own flood: not marked, and it holds", () => {
-      // The run loaded is not the one the record names (results-flow.ts useStripOfRecord `own`), so fromRun is false.
-      const c = nd911Check(d, strip, true, against, false);
+      // The run loaded is not the one the record names (results.ts recordFlood "other"), so fromRun is false and the
+      // flood shown is the terrain layer or the desk strip, as in a session without the rasters.
+      const c = nd911Check(d, strip, true, "flood strip", false, "other");
       assert.equal(c.runKey, undefined);
       assert.equal(c.gap!.homes, null);
-      assert.match(c.gap!.why!, /rasters are not loaded/);
+      assert.match(c.gap!.why!, /the run loaded in this session is not the run on this record/);
+      assert.match(c.gap!.why!, /Import that run again on Results/);
+      // A saved run that was checked before stays checked: its own flood was tested then.
+      assert.deepEqual(nd911Check({ ...d, nd911RunKey: key }, strip, true, "flood strip", false, "other"), { gap: null, runKey: key });
       // Which run is which: by what the files hold, never by when it was imported, what was sampled, or the order
       // its files were picked in.
       assert.equal(sameRun(run(), run({ importedAt: "2027-01-01T00:00:00.000Z", samples: [] })), true);
@@ -550,6 +554,22 @@ for (const { source, points, one, short, page } of SOURCES) {
       assert.equal(sameRun(run(), run({ stats: { ...run().stats, wetAcAll: 121 } })), false);
       assert.equal(sameRun(undefined, run()), false);
       assert.equal(sameRun(run(), null), false);
+    });
+
+    it("the hold says why the run's own flood could not be tested, and never to import a run that is loaded", () => {
+      const why = (flood?: "own" | "building" | "empty" | "other" | "absent" | null) => nd911Check(d, strip, true, "flood strip", false, flood).gap!.why!;
+      const start = "The structures inside the LISFLOOD-FP (test) flood are not checked";
+      for (const f of [undefined, null, "absent", "own"] as const) assert.equal(why(f), `${start}: the run's rasters are not loaded, so it is not known whether it reaches structures that are not on this record. Import the run again on Results, then open the Flood step.`);
+      // The record's own run is loaded but gives no strip: importing it again changes nothing.
+      assert.match(why("empty"), /^The structures inside the LISFLOOD-FP \(test\) flood are not checked: the run gives no flood strip below the dam /);
+      assert.match(why("empty"), /Check the dam location and the downstream direction/);
+      assert.doesNotMatch(why("empty"), /rasters are not loaded/);
+      assert.equal(why("building"), `${start} yet: the run is being read and its flood strip built.`);
+      for (const f of ["empty", "other", "building"] as const) {
+        const c = nd911Check(d, strip, true, "flood strip", false, f);
+        assert.deepEqual([c.gap!.homes, c.runKey], [null, undefined], f);
+        assert.equal(analysisOfRecord(d, withHomesGap(analyze(d), c.gap)).result.screen.label, `Review (${short} structures not all checked)`, f);
+      }
     });
 
     it("no run of record, a dam that is not picked, or one before its first lookup: nothing to mark", () => {
@@ -653,15 +673,33 @@ describe("the desk shows what it holds", () => {
   });
   // desk.tsx is where the check is applied and has no tests of its own, so the wiring is held here by its text.
   it("the hold and the checked-run mark both come from nd911Check, on the run of record's own flood only", () => {
-    assert.match(src, /const \{ gap, runKey \} = useMemo\(\(\) => nd911Check\(dam, area, online, against, ownRun\), \[dam, area, online, against, ownRun\]\);/);
+    assert.match(src, /const \{ fromRun, flood \} = strip;/);
+    assert.match(src, /const \{ gap, runKey \} = useMemo\(\(\) => nd911Check\(dam, area, online, against, fromRun, flood\), \[dam, area, online, against, fromRun, flood\]\);/);
     // The mark is written as the check leaves it, set or taken back: "if (runKey && ...)" only ever set it.
     assert.match(src, /if \(dam\.nd911RunKey !== runKey\) update\(\{ nd911RunKey: runKey \}\);/);
     assert.doesNotMatch(src, /if \(runKey && /);
-    assert.match(src, /ownRun: run != null && strip\.own,/);
+    // One flood for the screen and for the Flood step's lists, lookup and automatic add: the run's strip only when
+    // it is the record's own (useStripOfRecord fromRun), never whatever run is loaded under the record's source.
+    assert.match(src, /const run = strip\.fromRun && dam\.resultsOfRecord \? dam\.resultsOfRecord\.label : null;/);
+    assert.match(src, /const area = run \? strip\.strip : \(ol \?\? strip\.strip\);/);
+    assert.match(src, /const \{ online, strip, outline, ol, run, against, area \} = useFloodArea\(dam, result\);/);
+    assert.doesNotMatch(src, /strip\.own\b|ownRun/);
     // Neither is worked out in the page itself: for North Dakota only, or with the run marked whatever was tested.
     assert.doesNotMatch(src, /nd911Gap\(|nd911RunKey\(|receptorSource === "nd911" && !!dam\.nd911AutoAdded/);
+    // Which strip is the record's own is decided in results.ts recordFlood (tested on real rasters in
+    // results.test.ts); the hook only applies it, and takes a strip in only for the dam point it was asked for.
     const flow = readFileSync(new URL("../../components/crest/results-flow.ts", import.meta.url), "utf8");
-    assert.match(flow, /own: sameRun\(rec, refFromRun\(dam, result, run\)\)/);
+    assert.match(flow, /const flood = recordFlood\(dam, result, run\);/);
+    assert.match(flow, /if \(flood === "own" && run\?\.strip\) return \{ strip: run\.strip, .*fromRun: true, flood \};/);
+    assert.equal(flow.match(/fromRun: true/g)?.length, 1);
+    assert.match(flow, /patch\(run\.key, \{ damId: run\.damId, source: run\.source, stripKey: ctxKey, strip: undefined \}\);/);
+    assert.match(flow, /if \(now\?\.stripKey === ctxKey && now\.importedAt === run\.importedAt\) patch\(run\.key, \{ damId: run\.damId, source: run\.source, strip \}\);/);
+  });
+  it("the Flood step says the screen holds for the structures off the record only when it does", () => {
+    // With a run of record that is not loaded and was checked, the list is against the terrain layer or the desk
+    // strip and the screen reads the run: "so the screen says so and does not read Low" was said all the same.
+    assert.match(src, /const pendingSaid = result\.homesGap\s+\? ", so the screen says so and does not read Low"/);
+    assert.match(src, /not on this record\{pendingSaid\}\. The desk/);
   });
   it("a lookup is saved through nd911LookupPatch, by itself or on a click, and the structures inside are then added", () => {
     assert.equal(src.match(/if \(d\.id === id\) update\(nd911LookupPatch\(d, c\)\);/g)?.length, 2);

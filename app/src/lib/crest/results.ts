@@ -6,9 +6,10 @@
 import { rankReceptor, WET_FT } from "./acer.ts";
 import { downstreamDirection, fromLocal, toLocal, type XY } from "./aoi.ts";
 import { damLocation, screenReceptors } from "./engine.ts";
-import { nd911Location, structureWords } from "./nd911.ts";
+import { nd911Location, type RunFlood, sameRun, structureWords } from "./nd911.ts";
 import { applyHolds, holdSentence, reviewHolds } from "./screen-holds.ts";
 import { bandFor, DEPTH_BANDS, type FloodStrip, type StripCommon, type StripFeature } from "./floodstrip.ts";
+import type { RunState } from "./results-store.ts";
 import type { Analysis, DamRecord, ReceptorKind, ReceptorSample, ResultSource, ResultsOfRecord, RunStats } from "./types.ts";
 
 export const SOURCE_LABEL: Record<ResultSource | "desk", string> = {
@@ -341,6 +342,61 @@ export function recordChecks(
   if (stats.edgeWetCells > 0)
     out.push({ level: "warn", text: `${stats.edgeWetCells.toLocaleString("en-US")} wet cells touch the raster edge: the flood runs off the grid there.` });
   return out;
+}
+
+/** Raster checks plus the record checks (dam match, coverage, edge). */
+export function allChecks(dam: DamRecord, result: Analysis, run: Pick<RunState, "summary"> | undefined): Check[] {
+  const s = run?.summary;
+  if (!s) return [];
+  const out = [...s.checks];
+  if (s.stats) out.push(...recordChecks(dam, result, s.stats, s.runDam));
+  else out.push({ level: "error", text: "No breach location on this record, so the run cannot be placed or compared." });
+  return out;
+}
+
+/** A run loaded in this session as the record keeps it (DamRecord.resultsOfRecord), or null before it has numbers and samples. */
+export function refFromRun(dam: DamRecord, result: Analysis, run: Pick<RunState, "source" | "summary" | "samples" | "importedAt">): ResultsOfRecord | null {
+  const s = run.summary;
+  if (!s?.stats || !run.samples) return null;
+  return {
+    source: run.source,
+    label: s.label,
+    files: s.used.map((n) => n.split(/[\\/]/).pop() ?? n),
+    importedAt: run.importedAt ?? new Date().toISOString(),
+    crs: s.crs,
+    stats: s.stats,
+    samples: run.samples,
+    warnings: allChecks(dam, result, run)
+      .filter((c) => c.level !== "ok")
+      .map((c) => c.text),
+  };
+}
+
+/**
+ * How the run of record's own flood stands in this session, for the lists, the strip exports and the check for missing
+ * structures (results-flow.ts useStripOfRecord); null with no run of record. `run` is what is loaded under the
+ * record's source, if anything.
+ *   "own"       the run loaded is the one the record names (nd911.ts sameRun) and its strip is built for the dam point
+ *               and direction the record has now: that strip is the record's flood.
+ *   "building"  that run is being read or scanned again, or its strip is on the way: the desk strip stands in.
+ *   "empty"     that run is loaded but gives no strip: no dam location, no cell 0.1 ft deep or more below the dam
+ *               line, or the strip could not be built.
+ *   "other"     another run is loaded over it, which an import check keeps from becoming the record. Its strip is not
+ *               the record's flood: nothing is listed, added or looked up against it under the record's name.
+ *   "absent"    the record's rasters are not loaded, or could not be read.
+ * A strip cut for an earlier dam point or direction is never "own": the rescan and the new strip are on the way
+ * ("building"), or the rescan failed ("absent").
+ */
+export function recordFlood(dam: DamRecord, result: Analysis, run: RunState | undefined): RunFlood | null {
+  const rec = dam.resultsOfRecord;
+  if (!rec) return null;
+  if (!run || run.status === "error") return "absent";
+  if (run.status === "loading") return "building";
+  if (!sameRun(rec, refFromRun(dam, result, run))) return "other";
+  const ctx = resultsContext(dam, result).ctx;
+  if (!ctx) return "empty";
+  if (run.stripKey !== JSON.stringify(ctx) || run.strip === undefined) return "building";
+  return run.strip ? "own" : "empty";
 }
 
 // ---------------------------------------------------------------------------------------------------------------

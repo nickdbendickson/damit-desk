@@ -5,9 +5,12 @@ import { zipSync, strToU8 } from "fflate";
 
 import { analyze } from "./engine.ts";
 import { exportDamJson } from "./export.ts";
+import type { FloodStrip } from "./floodstrip.ts";
+import { bandAt, nd911RunMark, sameRun } from "./nd911.ts";
 import { classifyFile, M_TO_FT, parseAsciiGrid, projector } from "./raster.ts";
 import { createEngine, wantFile, type RunSummary } from "./raster-engine.ts";
-import { analysisOfRecord, deskRank, disagreement, rankSample, receptorPoints, recordChecks, resultsContext } from "./results.ts";
+import { analysisOfRecord, deskRank, disagreement, rankSample, receptorPoints, recordChecks, recordFlood, refFromRun, resultsContext } from "./results.ts";
+import type { RunState } from "./results-store.ts";
 import { SAMPLE_DAMS } from "./samples.ts";
 import type { DamRecord, ReceptorSample, ResultsOfRecord } from "./types.ts";
 
@@ -303,5 +306,93 @@ describe("source of record", () => {
     const flags = disagreement({ desk: deskRank(a.flood.receptors[i]), lisflood: wet, dsswise: dry });
     assert.ok(flags.some((f) => /dry in/.test(f)));
     assert.deepEqual(disagreement({ lisflood: wet, dsswise: out }), []);
+  });
+});
+
+describe("the run of record's own flood in this session", () => {
+  const common = { disclaimer: "x", dam_id: "ND00199", dam_name: "t", crest_navd88_ft: 1, peak_cfs: 1, engine_version: "t", crest_version: "t" };
+  type Engine = ReturnType<typeof createEngine>;
+  /** A run as results-flow.ts importRun leaves it in the store, with its strip as useResultsSync asks for it. */
+  const loaded = async (eng: Engine, d: DamRecord, files: { name: string; buf: ArrayBuffer }[], importedAt = "2026-12-26T00:00:00.000Z"): Promise<RunState> => {
+    const ctx = ctxOf(d);
+    const key = `${d.id}:lisflood`;
+    const summary = (await eng.handle({ type: "import", key, source: "lisflood", files, crs: "EPSG:32614", ctx })) as RunSummary;
+    const points = receptorPoints(d, analyze(d)).map((q) => ({ id: q.id, lon: q.lon, lat: q.lat }));
+    const samples = (await eng.handle({ type: "sample", key, points })) as ReceptorSample[];
+    const strip = (await eng.handle({ type: "strip", key, ctx, common, direction: "" })) as FloodStrip | null;
+    return { key, damId: d.id, source: "lisflood", status: "ready", inputs: files.map((f) => f.name), summary, samples, ctxKey: JSON.stringify(ctx), stripKey: JSON.stringify(ctx), strip, importedAt };
+  };
+  const flood = (d: DamRecord, run: RunState | undefined) => recordFlood(d, analyze(d), run);
+  const files = (s: ReturnType<typeof synthRun>, names = ["res.max", "res.Vmax"]) => names.map((name) => ({ name, buf: buf(/vmax/i.test(name) ? s.vmax : s.max) }));
+  /** ND00199 with a run imported and made its source of record, and that run as loaded. */
+  const recorded = async () => {
+    const d = dam();
+    const s = synthRun(ctxOf(d).breach);
+    const eng = createEngine();
+    const run = await loaded(eng, d, files(s));
+    const rec = refFromRun(d, analyze(d), run)!;
+    assert.ok(rec && run.strip, "the run has numbers, samples and a strip");
+    return { d: { ...d, resultsOfRecord: rec } as DamRecord, s, eng, run };
+  };
+
+  it("is the strip of the run the record names, built for the dam point the record has now", async () => {
+    const { d, s, run } = await recorded();
+    assert.equal(flood(dam(), run), null, "no run of record");
+    assert.equal(flood(d, run), "own");
+    // The same files imported again another day, from another folder and picked in another order, are that run.
+    const again = await loaded(createEngine(), d, files(s, ["out/res.Vmax", "out/res.max"]), "2027-01-05T00:00:00.000Z");
+    assert.deepEqual(again.summary!.used, ["out/res.Vmax", "out/res.max"]);
+    assert.equal(sameRun(d.resultsOfRecord, refFromRun(d, analyze(d), again)), true);
+    assert.equal(flood(d, again), "own");
+    // The depth raster alone is another import: it ranks without the velocities.
+    assert.equal(flood(d, await loaded(createEngine(), d, files(s, ["res.max"]))), "other");
+  });
+
+  it("is not the strip of another run loaded over it, whatever that run's strip", async () => {
+    // Another run under the same source that an import check keeps from becoming the record (useResultsSync does
+    // not refresh the record from it). Its strip was shown as the record's flood, under the record's name: the Flood
+    // step listed and added structures against it and looked up again for its box.
+    const { d } = await recorded();
+    const far = synthRun({ lon: ctxOf(d).breach.lon, lat: ctxOf(d).breach.lat + 0.001 });
+    const other = await loaded(createEngine(), d, [{ name: "other.max", buf: buf(far.max) }]);
+    assert.ok(other.strip && other.stripKey === JSON.stringify(ctxOf(d)), "it has a strip of its own, for this dam point");
+    assert.equal(flood(d, other), "other");
+  });
+
+  it("is not there while the run is read, scanned again or its strip built, nor after a failed read", async () => {
+    const { d, run } = await recorded();
+    assert.equal(flood(d, undefined), "absent");
+    assert.equal(flood(d, { ...run, strip: undefined, stripKey: undefined }), "building");
+    assert.equal(flood(d, { ...run, strip: undefined }), "building", "asked for, not landed yet");
+    // The old strip is still in the store during a rescan or a new import, and after a rescan that failed.
+    assert.equal(flood(d, { ...run, status: "loading" }), "building");
+    assert.equal(flood(d, { ...run, status: "error" }), "absent");
+    // No strip could be cut: nothing wet below the dam line, the build failed, or the record has no dam location.
+    assert.equal(flood(d, { ...run, strip: null }), "empty");
+    assert.equal(flood({ ...d, lat: undefined, lon: undefined, geometry: undefined }, run), "empty");
+  });
+
+  it("is not a strip cut for an earlier dam point: the same run, moved 150 m up the valley, floods more", async () => {
+    const { d, eng, run } = await recorded();
+    const a = ctxOf(d);
+    const kx = 111_319.49 * Math.cos((a.breach.lat * Math.PI) / 180);
+    const up = (m: number) => ({ lon: a.breach.lon - (a.u![0] * m) / kx, lat: a.breach.lat - (a.u![1] * m) / 110_946.26 });
+    const moved: DamRecord = { ...d, ...up(150) };
+    const b = ctxOf(moved);
+    assert.notDeepEqual(b.breach, a.breach);
+    // Before the rescan lands the store still holds the strip cut at the old dam line.
+    assert.equal(flood(moved, run), "building");
+    const summary = (await eng.handle({ type: "rescan", key: run.key, ctx: b })) as RunSummary;
+    const strip = (await eng.handle({ type: "strip", key: run.key, ctx: b, common, direction: "" })) as FloodStrip;
+    const rescanned: RunState = { ...run, summary, ctxKey: JSON.stringify(b), stripKey: JSON.stringify(b), strip };
+    // It is the same run by what its files hold, and the record's own flood again once cut at the new line.
+    assert.equal(sameRun(d.resultsOfRecord, refFromRun(moved, analyze(moved), rescanned)), true);
+    assert.equal(flood(moved, rescanned), "own");
+    // A house 100 m above the first dam point: outside the first strip, inside the second.
+    const house = up(100);
+    assert.equal(bandAt(run.strip!, house.lon, house.lat), null);
+    assert.ok(bandAt(strip, house.lon, house.lat));
+    // So a check made against the first strip does not cover the second (nd911.ts nd911RunMark).
+    assert.notEqual(nd911RunMark(moved, moved.resultsOfRecord!), nd911RunMark(d, d.resultsOfRecord!));
   });
 });

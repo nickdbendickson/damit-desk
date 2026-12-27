@@ -587,19 +587,35 @@ export function nd911RunMark(dam: DamRecord, rec: ResultsOfRecord): string {
 }
 
 /**
+ * How the run of record's own flood stands in this session (results.ts recordFlood): "own" when it is the flood shown
+ * and the structures are tested against it, else why it is not.
+ */
+export type RunFlood = "own" | "building" | "empty" | "other" | "absent";
+
+/** Why the structures inside the run of record's flood are not checked, by what keeps its own flood from being shown. */
+const NOT_CHECKED: Record<Exclude<RunFlood, "own">, string> = {
+  absent: "are not checked: the run's rasters are not loaded, so it is not known whether it reaches structures that are not on this record. Import the run again on Results, then open the Flood step.",
+  other:
+    "are not checked: the run loaded in this session is not the run on this record (a check on Results keeps it from becoming the record), so it is not known whether the run on this record reaches structures that are not on it. Import that run again on Results, then open the Flood step.",
+  empty:
+    "are not checked: the run gives no flood strip below the dam (no dam location, no cell 0.1 ft deep or more downstream of it, or the strip could not be built), so there is nothing to test them against. Check the dam location and the downstream direction, then import the run again on Results.",
+  building: "are not checked yet: the run is being read and its flood strip built.",
+};
+
+/**
  * What the screen of a picked dam is missing after its first lookup, or null when every home inside the flood is on the
  * record or was left out by the user. `state` is the list against the flood shown now, `against` its name, `fromRun`
- * whether that flood is the run of record's own. The words name the dam's own source (911 address points or NSI
- * structures).
+ * whether that flood is the run of record's own, and `flood` why it is not when a run is the record (rasters not
+ * loaded, unless said otherwise). The words name the dam's own source (911 address points or NSI structures).
  */
-export function nd911Gap(dam: DamRecord, state: Nd911State, against: string, fromRun: boolean): HomesGap | null {
+export function nd911Gap(dam: DamRecord, state: Nd911State, against: string, fromRun: boolean, flood?: RunFlood | null): HomesGap | null {
   if (!pickedDam(dam) || !dam.nd911AutoAdded || elevationsMissing(dam)) return null;
   const source = structureSource(dam);
   const points = structureWords(dam).noun;
   const rec = dam.resultsOfRecord;
   if (rec && !fromRun) {
     if (dam.nd911RunKey === nd911RunMark(dam, rec)) return null;
-    const why = `The structures inside the ${rec.label} flood are not checked: the run's rasters are not loaded, so it is not known whether it reaches structures that are not on this record. Import the run again on Results, then open the Flood step.`;
+    const why = `The structures inside the ${rec.label} flood ${NOT_CHECKED[flood && flood !== "own" ? flood : "absent"]}`;
     return { homes: null, against, why, source };
   }
   if (state.state === "none")
@@ -622,7 +638,8 @@ export function sameRun(rec: ResultsOfRecord | undefined, loaded: ResultsOfRecor
  *
  * Only a test against the run of record's own flood changes the mark. `fromRun` is true only when the flood shown is
  * the strip of the run the record names (sameRun), cut at the dam point and direction the record has now, not of
- * another run loaded over it that a check keeps from becoming the record.
+ * another run loaded over it that a check keeps from becoming the record (results.ts recordFlood "own"). `flood` is
+ * that state, for the hold's words when it is not.
  * - Nothing missing: the run is marked (nd911RunMark), so the next session, with the rasters not loaded, has no hold.
  * - Structures missing: the mark is taken back. A run marked earlier whose flood now reaches structures that are not
  *   on the record (a lookup renewed, a record saved without its left-out list) held in this session only, and read
@@ -636,9 +653,10 @@ export function nd911Check(
   online: boolean,
   against: string,
   fromRun: boolean,
+  flood?: RunFlood | null,
 ): { gap: HomesGap | null; runKey: string | undefined } {
   if (!pickedDam(dam) || !dam.nd911AutoAdded) return { gap: null, runKey: dam.nd911RunKey };
-  const gap = nd911Gap(dam, nd911State(dam, area, online, against), against, fromRun);
+  const gap = nd911Gap(dam, nd911State(dam, area, online, against), against, fromRun, flood);
   const rec = dam.resultsOfRecord;
   if (!fromRun || !rec || elevationsMissing(dam) || !area?.features.length) return { gap, runKey: dam.nd911RunKey };
   return { gap, runKey: gap ? undefined : nd911RunMark(dam, rec) };

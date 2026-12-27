@@ -8,14 +8,17 @@ import type { analyze } from "@/lib/crest/engine";
 import { floodStrip, type FloodStrip, type StripCommon } from "@/lib/crest/floodstrip";
 import { CREST_VERSION } from "@/lib/crest/version";
 import { adoptRunAsRecord } from "@/lib/crest/layer-of-record";
-import { sameRun } from "@/lib/crest/nd911";
+import type { RunFlood } from "@/lib/crest/nd911";
 import type { InFile } from "@/lib/crest/raster-engine";
 import { wantFile } from "@/lib/crest/raster-meta";
 import { results } from "@/lib/crest/results-client";
-import { analysisOfRecord, type Check, receptorPoints, recordChecks, resultsContext } from "@/lib/crest/results";
-import { runKey, runsOfDam, type RunState, useResults } from "@/lib/crest/results-store";
+import { allChecks, analysisOfRecord, receptorPoints, recordFlood, refFromRun, resultsContext } from "@/lib/crest/results";
+import { runKey, runsOfDam, useResults } from "@/lib/crest/results-store";
 import { useDesk } from "@/lib/crest/store";
 import type { DamRecord, ResultsOfRecord, ResultSource } from "@/lib/crest/types";
+
+// The checks of a loaded run and the run as the record keeps it are rules, not plumbing: results.ts has them.
+export { allChecks, refFromRun };
 
 type Analysis = ReturnType<typeof analyze>;
 
@@ -74,33 +77,6 @@ export function dropRun(dam: DamRecord, source: ResultSource) {
  */
 export function dropRunsOf(dam: DamRecord) {
   for (const run of runsOfDam(useResults.getState().runs, dam.id)) dropRun(dam, run.source);
-}
-
-/** Raster checks plus the record checks (dam match, coverage, edge). */
-export function allChecks(dam: DamRecord, result: Analysis, run: RunState | undefined): Check[] {
-  const s = run?.summary;
-  if (!s) return [];
-  const out = [...s.checks];
-  if (s.stats) out.push(...recordChecks(dam, result, s.stats, s.runDam));
-  else out.push({ level: "error", text: "No breach location on this record, so the run cannot be placed or compared." });
-  return out;
-}
-
-export function refFromRun(dam: DamRecord, result: Analysis, run: RunState): ResultsOfRecord | null {
-  const s = run.summary;
-  if (!s?.stats || !run.samples) return null;
-  return {
-    source: run.source,
-    label: s.label,
-    files: s.used.map((n) => n.split(/[\\/]/).pop() ?? n),
-    importedAt: run.importedAt ?? new Date().toISOString(),
-    crs: s.crs,
-    stats: s.stats,
-    samples: run.samples,
-    warnings: allChecks(dam, result, run)
-      .filter((c) => c.level !== "ok")
-      .map((c) => c.text),
-  };
 }
 
 const sameRef = (a: ResultsOfRecord | undefined, b: ResultsOfRecord | null) =>
@@ -166,11 +142,19 @@ export function useResultsSync(dam: DamRecord, result: Analysis) {
         if (ref && !sameRef(rec, ref) && !allChecks(dam, result, run).some((c) => c.level === "error"))
           update({ resultsOfRecord: { ...ref, importedAt: rec.importedAt } });
         if (rc.ctx && run.stripKey !== ctxKey) {
-          patch(run.key, { damId: run.damId, source: run.source, stripKey: ctxKey });
+          // The strip is asked for once for this dam point and direction. One left from an earlier dam point is not
+          // kept under the new key, and an answer that lands after the dam point moved again, or after the run was
+          // imported again, is for a flood the record no longer has: it is dropped (results.ts recordFlood reads
+          // strip and stripKey together).
+          patch(run.key, { damId: run.damId, source: run.source, stripKey: ctxKey, strip: undefined });
+          const land = (strip: FloodStrip | null) => {
+            const now = useResults.getState().runs[run.key];
+            if (now?.stripKey === ctxKey && now.importedAt === run.importedAt) patch(run.key, { damId: run.damId, source: run.source, strip });
+          };
           void results
             .strip({ type: "strip", key: run.key, ctx: rc.ctx, common: stripCommon(dam, result, run.summary!.label), direction: rc.direction ?? "" })
-            .then((strip) => patch(run.key, { damId: run.damId, source: run.source, strip }))
-            .catch(() => patch(run.key, { damId: run.damId, source: run.source, strip: null }));
+            .then(land)
+            .catch(() => land(null));
         }
       }
     }
@@ -182,23 +166,32 @@ export function useAnalysisOfRecord(dam: DamRecord, result: Analysis) {
   return useMemo(() => analysisOfRecord(dam, result), [dam, result]);
 }
 
+/** What stands in for the run of record's strip when it is not the flood shown, by why (results.ts recordFlood). */
+const STAND_IN: Record<Exclude<RunFlood, "own">, (label: string) => string> = {
+  building: (label) => `the desk strip until the ${label} strip is built`,
+  empty: (label) => `the desk strip: ${label} is the source of record but it gives no flood strip below the dam (check the dam location and the downstream direction)`,
+  other: (label) => `the desk strip: ${label} is the source of record but the run loaded in this session is not that run (import the run of record again on Results to list its sections)`,
+  absent: (label) => `the desk strip: ${label} is the source of record but its rasters are not loaded in this session (import them on Results to list its sections)`,
+};
+
 /**
  * The strip behind the PLSS list and the strip exports: the source of record's raster strip when that run is loaded
- * in this session, else the desk strip (with a note when a run is the source of record but not loaded).
+ * in this session, else the desk strip (with a note saying why when a run is the source of record).
  */
 export function useStripOfRecord(dam: DamRecord, result: Analysis): {
   strip: FloodStrip | null;
   reason: string | null;
   basis: string;
   pending: boolean;
-  /** The strip is the source of record's own raster strip (an imported run), not the desk's. */
-  fromRun: boolean;
   /**
-   * With fromRun: the run loaded is the one the record names (nd911.ts sameRun: the same files), not another run
-   * imported over it that an error check keeps from becoming the record. Its strip is still built and shown, but it
-   * is not the saved run's flood, so the structures tested against it do not mark the saved run as checked.
+   * The strip is the raster strip of the run the record names, cut at the dam point and direction the record has now
+   * (results.ts recordFlood "own"). Never the strip of another run loaded over it that an import check keeps from
+   * becoming the record, and never one left from an earlier dam point: neither is the record's flood, so nothing is
+   * listed, added, looked up or exported against it under the record's name.
    */
-  own: boolean;
+  fromRun: boolean;
+  /** How the run of record's own flood stands (results.ts recordFlood); null with no run of record. */
+  flood: RunFlood | null;
 } {
   const run = useResults((s) => (dam.resultsOfRecord ? s.runs[runKey(dam.id, dam.resultsOfRecord.source)] : undefined));
   return useMemo(() => {
@@ -206,26 +199,9 @@ export function useStripOfRecord(dam: DamRecord, result: Analysis): {
     // No stations: the desk computed no flood (elevations missing), which is not the same as a shallow one.
     const desk = result.flood.stations.length ? drawn : { ...drawn, reason: `No flood strip: the desk flood is ${result.flood.engineLabel}.` };
     const rec = dam.resultsOfRecord;
-    if (!rec) return { strip: desk.strip, reason: desk.reason, basis: "the schematic desk strip", pending: false, fromRun: false, own: false };
-    if (run?.strip)
-      return {
-        strip: run.strip,
-        reason: null,
-        basis: `the ${rec.label} max-depth raster (source of record)`,
-        pending: false,
-        fromRun: true,
-        own: sameRun(rec, refFromRun(dam, result, run)),
-      };
-    if (run?.status === "ready" && run.strip === undefined)
-      return { strip: desk.strip, reason: desk.reason, basis: `the desk strip until the ${rec.label} strip is built`, pending: true, fromRun: false, own: false };
-    return {
-      strip: desk.strip,
-      reason: desk.reason,
-      basis: `the desk strip: ${rec.label} is the source of record but its rasters are not loaded in this session (import them on Results to list its sections)`,
-      pending: false,
-      fromRun: false,
-      own: false,
-    };
+    const flood = recordFlood(dam, result, run);
+    if (!rec || !flood) return { strip: desk.strip, reason: desk.reason, basis: "the schematic desk strip", pending: false, fromRun: false, flood: null };
+    if (flood === "own" && run?.strip) return { strip: run.strip, reason: null, basis: `the ${rec.label} max-depth raster (source of record)`, pending: false, fromRun: true, flood };
+    return { strip: desk.strip, reason: desk.reason, basis: STAND_IN[flood === "own" ? "building" : flood](rec.label), pending: flood === "building", fromRun: false, flood };
   }, [dam, result, run]);
 }
-

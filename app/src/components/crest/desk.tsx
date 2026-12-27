@@ -799,21 +799,13 @@ function useFloodArea(dam: DamRecord, result: ReturnType<typeof analyze>) {
   const outline = useMemo(() => outlineState(dam, result, online), [dam, result, online]);
   const ol = outline.state === "ready" ? outline.outline : null;
   // An imported run of record is the layer of record whatever the gate picks (layer-of-record.ts): once its raster
-  // strip is built, the PLSS and 911 lists run against it, not against the terrain layer.
+  // strip is built, the PLSS and 911 lists run against it, not against the terrain layer. Only the strip of the run
+  // the record names is its flood (useStripOfRecord fromRun): with another run loaded over it the lists read the
+  // terrain layer or the desk strip, as in a session without the rasters.
   const run = strip.fromRun && dam.resultsOfRecord ? dam.resultsOfRecord.label : null;
   const against = run ? `${run} run` : ol ? (outline.state === "ready" && outline.layer === "routed" ? "routed flood" : "terrain outline") : "flood strip";
   const area = run ? strip.strip : (ol ?? strip.strip);
-  return {
-    online,
-    strip,
-    outline,
-    ol,
-    run,
-    against,
-    area,
-    // The flood shown is the strip of the run the record names, not of another run loaded over it (useStripOfRecord).
-    ownRun: run != null && strip.own,
-  };
+  return { online, strip, outline, ol, run, against, area };
 }
 
 /**
@@ -824,8 +816,10 @@ function useFloodArea(dam: DamRecord, result: ReturnType<typeof analyze>) {
  */
 function useHomesGap(dam: DamRecord, result: ReturnType<typeof analyze>) {
   const update = useDesk((s) => s.update);
-  const { online, against, area, ownRun } = useFloodArea(dam, result);
-  const { gap, runKey } = useMemo(() => nd911Check(dam, area, online, against, ownRun), [dam, area, online, against, ownRun]);
+  const { online, against, area, strip } = useFloodArea(dam, result);
+  // fromRun: the flood shown is the run of record's own (useStripOfRecord); flood: why not, for the hold's words.
+  const { fromRun, flood } = strip;
+  const { gap, runKey } = useMemo(() => nd911Check(dam, area, online, against, fromRun, flood), [dam, area, online, against, fromRun, flood]);
   useEffect(() => {
     if (dam.nd911RunKey !== runKey) update({ nd911RunKey: runKey });
   }, [runKey, dam.nd911RunKey, update]);
@@ -1963,6 +1957,13 @@ function Nd911Panel({
   const picked = pickedDam(dam);
   // Structures that hold the screen: inside the flood, not on the record, and not left out by the user (nd911Gap).
   const pending = t && picked && dam.nd911AutoAdded ? nd911Pending(dam, t) : [];
+  // What the screen makes of them. It holds for them, unless it reads a run of record whose rasters are not loaded:
+  // this list is then against the terrain layer or the desk strip, and the run's own flood was checked earlier.
+  const pendingSaid = result.homesGap
+    ? ", so the screen says so and does not read Low"
+    : dam.resultsOfRecord && t
+      ? `. The screen reads the ${dam.resultsOfRecord.label} run, whose own flood was checked for missing structures, while this list is against the ${t.against}`
+      : "";
   // Pads left estimated because the terrain REQUEST failed (3DEP 502, timeout), as against no terrain at the point.
   const padRetry = padsToRetry(dam.receptors);
   const retryPads = () => {
@@ -2011,7 +2012,7 @@ function Nd911Panel({
           </p>
           {pending.length > 0 ? (
             <div className="mt-2 text-sm text-amber" role="alert" data-testid="nd911-pending">
-              {pending.length} of them {pending.length === 1 ? "is" : "are"} not on this record, so the screen says so and does not read Low. The desk
+              {pending.length} of them {pending.length === 1 ? "is" : "are"} not on this record{pendingSaid}. The desk
               did not keep which structures were removed when this record was saved, so it does not add {pending.length === 1 ? "it" : "them"} by itself: add{" "}
               {pending.length === 1 ? "it" : "them"}, or{" "}
               <button type="button" className="underline" onClick={() => remove(pending.map((r) => seedId(r.nguid, r.lon, r.lat)))}>
