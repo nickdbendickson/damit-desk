@@ -409,7 +409,7 @@ describe("Restore samples (restoreSamples)", () => {
     assert.equal(r.firstId, "desk-free1");
     assert.equal(
       r.note,
-      `Added 2 sample dams to the list. Your dams were not changed. "${SAMPLE_DAMS[0].name} (original sample)" and "${SAMPLE_DAMS[1].name} (original sample)" are the samples as they shipped; the ones you changed are still in the list.`,
+      `Added 2 sample dams to the list. Your dams were not changed. "${SAMPLE_DAMS[0].name} (original sample)" and "${SAMPLE_DAMS[1].name} (original sample)" are the samples as they ship now; the ones already in the list differ from them and are still there.`,
     );
     // The copies are the samples from then on: a second click adds nothing.
     assert.deepEqual(restoreSamples(r.dams), { dams: r.dams, firstId: null, note: "Every sample is already on the desk. Nothing was changed." });
@@ -419,6 +419,29 @@ describe("Restore samples (restoreSamples)", () => {
     const opened = openDeskFile(deskFileText(SAMPLE_DAMS, SAMPLE_DAMS[0].id));
     assert.ok(opened.ok);
     assert.equal(restoreSamples(opened.dams).firstId, null);
+  });
+
+  it("a sample from an earlier desk is still that sample: its badge and its caption are not something the user changed", () => {
+    // A desk file saved by an earlier DamIT Desk and opened today: its samples have no isSample flag (before
+    // 2026-12-23) and an earlier caption (sampleNote), and the store's own migration does not run on a file. They were
+    // each added again as "(original sample)", with a note saying the user had changed them.
+    const earlier = SAMPLE_DAMS.map((s) => {
+      const { isSample: _flag, ...rest } = s;
+      void _flag;
+      return { ...rest, sampleNote: "An earlier caption for this sample." };
+    });
+    const opened = openDeskFile(deskFileText(earlier, earlier[0].id));
+    assert.ok(opened.ok);
+    assert.deepEqual(restoreSamples(opened.dams), { dams: opened.dams, firstId: null, note: "Every sample is already on the desk. Nothing was changed." });
+    assert.equal(restoreSamples([{ ...SAMPLE_DAMS[0], isSample: undefined, sampleNote: undefined }, SAMPLE_DAMS[1], SAMPLE_DAMS[2]]).firstId, null);
+    // One that differs in what the record is screened on (here the datum note the engine reads) comes back beside it,
+    // and the note does not say who changed it: an earlier desk shipped it so.
+    const r = restoreSamples([{ ...SAMPLE_DAMS[0], datumNote: "Crest converted from NGVD29; do not shift again." }, SAMPLE_DAMS[1], SAMPLE_DAMS[2]], () => "desk-back");
+    assert.equal(
+      r.note,
+      `Added 1 sample dam to the list. Your dams were not changed. "${SAMPLE_DAMS[0].name} (original sample)" is the sample as it ships now; the one already in the list differs from it and is still there.`,
+    );
+    assert.doesNotMatch(r.note, /you changed/);
   });
 
   it("the samples are the same in every profile: a sample filled with another dam is not that sample any more", () => {

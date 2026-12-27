@@ -308,7 +308,7 @@ describe("Restore samples never costs the user a dam", () => {
       assert.equal(desk.getState().activeId, dams[3].id);
       assert.equal(
         note,
-        `Added 1 sample dam to the list. Your dams were not changed. "${SAMPLE_DAMS[0].name} (original sample)" is the sample as it shipped; the one you changed is still in the list.`,
+        `Added 1 sample dam to the list. Your dams were not changed. "${SAMPLE_DAMS[0].name} (original sample)" is the sample as it ships now; the one already in the list differs from it and is still there.`,
       );
       const again = desk.getState().restore();
       assert.equal(desk.getState().dams.length, 4, "a second click does not pile up copies");

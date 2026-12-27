@@ -497,13 +497,16 @@ export function mergeSummary(
 /**
  * A sample as it shipped, whatever id or name it has now and whatever was looked up, built or run for it since: the
  * terrain layer, the saved 911 / PLSS, rainfall, StreamStats and stream-crossing lookups, and the last QGIS screening
- * and classify results. None of those is an input the user changed. An imported run, a model setting, downloaded land
- * cover (it changes the run's roughness) and the receptor list are.
+ * and classify results. None of those is an input the user changed, and neither is the "Sample" badge or the sample's
+ * caption: a desk file saved by an earlier desk has its samples without the badge and with that desk's caption. An
+ * imported run, a model setting, downloaded land cover (it changes the run's roughness) and the receptor list are.
  */
 const asSample = (d: DamRecord): DamRecord => ({
   ...d,
   id: "",
   name: "",
+  isSample: undefined,
+  sampleNote: undefined,
   outline: undefined,
   nd911: undefined,
   plss: undefined,
@@ -516,9 +519,10 @@ const asSample = (d: DamRecord): DamRecord => ({
 
 /**
  * "Restore samples": the bundled samples that are not on the desk any more, added after the dams that are. Nothing on
- * the desk is removed or changed, so there is nothing to confirm. A sample the user has edited stays as edited, and
- * the original comes back beside it as a second record (new id, name ending "(original sample)"); that copy is the
- * sample again on the next click, so copies never pile up. The samples are the same in every profile.
+ * the desk is removed or changed, so there is nothing to confirm. A sample that differs from the one shipped now
+ * (edited, or as an earlier desk shipped it) stays as it is, and the original comes back beside it as a second record
+ * (new id, name ending "(original sample)"); that copy is the sample again on the next click, so copies never pile up.
+ * The note does not say who changed it. The samples are the same in every profile.
  */
 export function restoreSamples(
   existing: readonly DamRecord[],
@@ -548,7 +552,9 @@ export function restoreSamples(
   if (!back.length) return { dams: [...existing], firstId: null, note: "Every sample is already on the desk. Nothing was changed." };
   const many = originals.length > 1;
   const beside = originals.length
-    ? ` ${many ? `${originals.slice(0, -1).join(", ")} and ${originals[originals.length - 1]} are the samples as they` : `${originals[0]} is the sample as it`} shipped; the one${many ? "s" : ""} you changed ${many ? "are" : "is"} still in the list.`
+    ? many
+      ? ` ${originals.slice(0, -1).join(", ")} and ${originals[originals.length - 1]} are the samples as they ship now; the ones already in the list differ from them and are still there.`
+      : ` ${originals[0]} is the sample as it ships now; the one already in the list differs from it and is still there.`
     : "";
   return {
     dams: [...existing, ...back],
