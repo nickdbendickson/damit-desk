@@ -20,6 +20,7 @@ import { classifyAlgorithm } from "./handoff.ts";
 import { damChoice, handoffChoice } from "./jurisdiction.ts";
 import { DEM_SERVICE, terrainInfo } from "./outline.ts";
 import { suggestedDisclaimer } from "./review-summary.ts";
+import { reviewHolds } from "./screen-holds.ts";
 import type { Analysis, DamRecord, HazardResult, Provenance } from "./types.ts";
 import { CREST_VERSION } from "./version.ts";
 
@@ -222,7 +223,8 @@ export function buildRationale(input: RationaleInput): Rationale {
   const r = st.state === "none" ? null : st.result;
   const choice = handoffChoice(damChoice(dam));
   const status: RationaleStatus = st.state === "none" ? "not run" : st.state === "stale" ? "stale" : r?.complete === false ? "incomplete" : "current";
-  const screen = screenDrivers(result, dam.receptors);
+  // A Review the record itself holds (a hold of screen-holds.ts, or an empty receptor list) has no receptor behind it.
+  const screen = screenDrivers(result, dam.receptors, reviewHolds(dam, result).length > 0 || result.flood.receptors.length === 0);
   const ref = dam.resultsOfRecord ?? null;
   const dem = input.dem ?? null;
   const outline = dam.outline ?? null;

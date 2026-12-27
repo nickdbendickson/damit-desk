@@ -56,7 +56,10 @@ export type ScreenDrivers = {
   /** Every counting receptor with its role; `drivers` is the "sets" + "holds" subset. */
   receptors: ScreenDriver[];
   drivers: ScreenDriver[];
-  /** True when the drivers explain the level (always, unless the engine and this module drift apart). */
+  /**
+   * True when the drivers explain the level (always, unless the engine and this module drift apart). A Review the
+   * record itself holds (`heldOnRecord`) needs no receptor behind it.
+   */
   consistent: boolean;
 };
 
@@ -66,10 +69,15 @@ const isHabitable = (r: Pick<Ranked, "kind">, seed?: Pick<ReceptorSeed, "habitab
 /**
  * The desk screen's drivers: resolved receptors at the governing class ("sets"), and, when the screen is held at
  * Review, the unresolved homes and roads that hold it there ("holds"), in the engine's order.
+ *
+ * `heldOnRecord`: the screen is held at Review on the record itself, not by a receptor (screen-holds.ts reviewHolds:
+ * elevations missing, the crest off the DEM, structures not looked up or not all screened; or an empty receptor
+ * list). Such a Review has no driver and is still consistent. Only the consistency flag reads it.
  */
 export function screenDrivers(
   result: Pick<Analysis, "flood" | "screen">,
   seeds: readonly Pick<ReceptorSeed, "habitable">[] = [],
+  heldOnRecord = false,
 ): ScreenDrivers {
   const rs = result.flood.receptors;
   let top: NdClass | null = null;
@@ -99,8 +107,8 @@ export function screenDrivers(
   });
   const drivers = out.filter((d) => d.role === "sets" || d.role === "holds");
   // Consistency with the engine: a High/Medium/Low level is the worst resolved class (Low also when nothing counts);
-  // a Review level has at least one receptor holding it.
-  const consistent = level === "Review" ? drivers.some((d) => d.role === "holds") : (top ?? "Low") === level;
+  // a Review level has at least one receptor holding it, or is held on the record.
+  const consistent = level === "Review" ? heldOnRecord || drivers.some((d) => d.role === "holds") : (top ?? "Low") === level;
   return { level, label: result.screen.label, resolvedClass: top, receptors: out, drivers, consistent };
 }
 

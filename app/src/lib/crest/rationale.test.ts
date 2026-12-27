@@ -142,6 +142,29 @@ describe("rationale.json", () => {
     assert.deepEqual(modelVersions("LISFLOOD-FP 8.1 run", ["/x/boann_v5.3.0/max_depth.tif"]), { runner: null, boann: "5.3.0", lisflood: "8.1" });
   });
 
+  it("a screen held at Review on the record is not flagged as a fault: on the desk, under a run of record, with an empty list", () => {
+    // deskScreen.consistent is the check that the drivers and the engine agree. A hold on the record (here the crest
+    // 20 ft off the DEM) has no receptor behind it and is not a disagreement; since the run of record keeps the holds
+    // (DWR_Plugins #811) it read false there as well.
+    const dry = { id: "r1", name: "Farm on the bluff", kind: "house" as const, station: 0, distanceKm: 1, lateral: 0, padFt: 200, lon: -97.3, lat: 46.95 };
+    const held: DamRecord = { ...nd199(), classOfRecord: undefined, receptors: [dry], demCrestFt: nd199().crestFt + 20 };
+    const desk = analyze(held);
+    assert.equal(desk.screen.label, "Review (crest does not match the DEM)");
+    const r = buildRationale({ dam: held, result: desk, profile: "us", now: NOW });
+    assert.deepEqual([r.deskScreen.level, r.deskScreen.drivers.length, r.deskScreen.consistent], ["Review", 0, true]);
+    const run: DamRecord = { ...held, resultsOfRecord: { ...RUN, samples: [{ id: "r1", covered: true, depthFt: 0, velocityFps: 0, arrivalHr: null, lon: -97.3, lat: 46.95 }] } };
+    const rec = analysisOfRecord(run, analyze(run)).result;
+    assert.equal(rec.screen.label, "Review (crest does not match the DEM)");
+    assert.equal(buildRationale({ dam: run, result: rec, profile: "us", now: NOW }).deskScreen.consistent, true);
+    const empty: DamRecord = { ...nd199(), classOfRecord: undefined, receptors: [] };
+    assert.equal(analyze(empty).screen.level, "Review");
+    assert.equal(buildRationale({ dam: empty, result: analyze(empty), profile: "us", now: NOW }).deskScreen.consistent, true);
+    // With no hold the flag is as before.
+    const clear: DamRecord = { ...held, demCrestFt: nd199().demCrestFt };
+    assert.equal(analyze(clear).screen.level, "Low", analyze(clear).screen.label);
+    assert.equal(buildRationale({ dam: clear, result: analyze(clear), profile: "us", now: NOW }).deskScreen.consistent, true);
+  });
+
   it("changes nothing: the record, the analysis, the lead and the badge are the same before and after", () => {
     const d = classified(nd199());
     const a = analyze(d);
