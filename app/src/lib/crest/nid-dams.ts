@@ -18,6 +18,7 @@
 import type { DamRecord, NidHazard, NidRef, Provenance } from "./types.ts";
 import { classificationForState } from "./jurisdiction.ts";
 import { loadBundle } from "./data-bundle.ts";
+import { type FreshSettings, otherDamReset, REFILL_LABEL } from "./refill.ts";
 import type { Warning } from "./warnings.ts";
 
 export type NidDam = {
@@ -281,6 +282,7 @@ export const FIELD_LABEL: Record<string, string> = {
   classOfRecord: "class of record (cleared)",
   isNew: "new dam flag (cleared)",
   geometry: "drawn dam, breach point and AOI (cleared)",
+  ...REFILL_LABEL,
 };
 
 /**
@@ -309,13 +311,17 @@ export function isSameNidDam(d: Pick<NidDam, "nid">, current: Pick<DamRecord, "n
  * has no replacement for them (PierreD, 2026-11-09: "Apply to this record" wiped the DWR crest of ND00199). With no
  * current record, or a record of a different dam (or none named), they are cleared (NaN, datum unset), so neither a
  * blank record's placeholders nor another dam's elevations carry over; its drawn geometry, class of record, notes and
- * surface area are cleared too.
+ * surface area are cleared too, and so are the other dam's imported run, screening and classify results and model
+ * settings (refill.ts otherDamReset). `fresh` is a new record with the shared defaults applied (settings.ts
+ * applyDefaults): the starting pool and Manning's n go back to its values. `otherDam` says the record was a different
+ * dam (or there was none).
  */
 export function prefillPatch(
   d: NidDam,
   data: Pick<NidData, "nidSource">,
   current?: DamRecord,
-): { patch: Partial<DamRecord>; replaced: string[] } {
+  fresh?: FreshSettings,
+): { patch: Partial<DamRecord>; replaced: string[]; otherDam: boolean } {
   const asOf = data.nidSource.fetchedUtc.slice(0, 10);
   const h = heightFor(d);
   const v = storageFor(d);
@@ -393,8 +399,14 @@ export function prefillPatch(
     if (current?.classOfRecord) replaced.push("classOfRecord");
     if (current?.isNew) replaced.push("isNew");
     if (current?.geometry) replaced.push("geometry");
+    // Only over a record that exists: a new one is spread under this patch with its shared defaults already set.
+    if (current) {
+      const reset = otherDamReset(current, fresh);
+      Object.assign(patch, reset.patch);
+      replaced.push(...reset.replaced);
+    }
   }
-  return { patch, replaced };
+  return { patch, replaced, otherDam };
 }
 
 /**

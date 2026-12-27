@@ -172,6 +172,16 @@ export function flagOf(list: ForeignRaster[]): FlaggedRasters {
   return out;
 }
 
+/**
+ * A record filled with another dam ("Apply to this record"): the typed raster paths to ask Keep / Clear about. Every
+ * one outside the new dam's own folder, <work>/dams/<its NID ID>; the record's own id is not its folder here, since
+ * what was filed under it was the first dam's.
+ */
+export function refillRasters(fields: Pick<RunFields, RasterKey>, nid: string | undefined): FlaggedRasters {
+  const key = (nid ?? "").trim();
+  return flagOf(foreignRasters(fields, key && !isPlaceholderNid(key) ? [key] : []));
+}
+
 /** The flagged paths not answered yet: still in their field as they were flagged (a path typed again or changed since
  * is the user's answer). */
 export function unansweredRasters(fields: Pick<RunFields, RasterKey>, flagged: FlaggedRasters | undefined): ForeignRaster[] {

@@ -30,11 +30,14 @@ import {
 import { EXAMPLE_STATE, NID_STATES, stateName } from "@/lib/crest/nid-state";
 import { deskBundles, staleBundleBanner } from "@/lib/crest/data-provenance";
 import { selectNidState, useNidData, useSelectedNidState } from "@/lib/crest/use-nid-data";
+import { flagRefillRasters } from "@/lib/crest/run-store";
 import { blankDam } from "@/lib/crest/samples";
 import { applyDefaults } from "@/lib/crest/settings";
 import { sharedNow } from "@/lib/crest/settings-store";
 import { useDesk } from "@/lib/crest/store";
 import type { DamRecord } from "@/lib/crest/types";
+
+import { dropRunsOf } from "./results-flow";
 
 const MAX_OPTIONS = 60;
 
@@ -74,7 +77,8 @@ export function NidDamPicker({ dam }: { dam: DamRecord }) {
   const counties = useMemo(() => (data ? countyOptions(data.dams) : []), [data]);
   const results = useMemo(() => (data ? searchDams(data.dams, query, county) : []), [data, query, county]);
   const shown = results.slice(0, MAX_OPTIONS);
-  const confirm = useMemo(() => (picked && data ? prefillPatch(picked, data, dam) : null), [picked, data, dam]);
+  // With a new record's defaults: a record filled with another dam goes back to them (starting pool, Manning's n).
+  const confirm = useMemo(() => (picked && data ? prefillPatch(picked, data, dam, applyDefaults(blankDam(), sharedNow().values)) : null), [picked, data, dam]);
   // Another record already filed under this NID ID: "Apply" would make two (this one and that one); "New record"
   // also counts this record when it already has the NID ID.
   const dupOthers = useMemo(() => (picked ? duplicateNidRecords(dams, picked.nid, dam.id) : []), [picked, dams, dam.id]);
@@ -245,6 +249,12 @@ export function NidDamPicker({ dam }: { dam: DamRecord }) {
               className="h-10 rounded-sm border border-water bg-water px-3 text-card disabled:opacity-50"
               disabled={blocked}
               onClick={() => {
+                // Another dam: the first dam's run must not stay loaded, or it is adopted as the record again, and
+                // the raster paths typed for it are asked about (Keep / Clear) before Classify reads them.
+                if (confirm.otherDam) {
+                  dropRunsOf(dam);
+                  flagRefillRasters(dam.id, confirm.patch.nidId);
+                }
                 update(confirm.patch);
                 setPicked(null);
               }}

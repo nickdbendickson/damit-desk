@@ -151,7 +151,9 @@ export function NewStudyWizard({ onClose, onDone }: { onClose: () => void; onDon
     if (!dam) return;
     const p = nd ? ndData?.dams.find((d) => d.nid === nid) : nidData?.dams.find((d) => d.nid === nid);
     if (!p) return;
-    const patch = nd && ndData ? ndPrefill(p, ndData, dam).patch : nidData ? nidPrefill(p, nidData, dam).patch : null;
+    // The draft keeps the shared defaults it started from (goNext), whichever dam is picked and however often.
+    const fresh = applyDefaults(emptyDam(), sharedNow().values);
+    const patch = nd && ndData ? ndPrefill(p, ndData, dam, fresh).patch : nidData ? nidPrefill(p, nidData, dam, fresh).patch : null;
     if (!patch) return;
     updateDam(dam.id, patch);
     setPickedNid(nid);
