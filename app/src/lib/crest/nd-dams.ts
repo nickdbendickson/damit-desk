@@ -19,7 +19,7 @@
  */
 import type { DamRecord, NidHazard, NidRef, Provenance } from "./types.ts";
 import { loadBundle } from "./data-bundle.ts";
-import { type FreshSettings, isSameDam, otherDamReset, REFILL_LABEL } from "./refill.ts";
+import { type FreshSettings, isSameDam, otherDamReset, OWN_LABEL, ownCleared, REFILL_LABEL } from "./refill.ts";
 import type { Warning } from "./warnings.ts";
 
 export type NdDam = {
@@ -357,6 +357,7 @@ export const FIELD_LABEL: Record<string, string> = {
   surfaceAreaAc: "surface area (cleared)",
   classOfRecord: "class of record (cleared)",
   geometry: "drawn dam, breach point and AOI (cleared)",
+  ...OWN_LABEL,
   ...REFILL_LABEL,
 };
 
@@ -464,6 +465,8 @@ export function prefillPatch(
     if (current?.geometry) replaced.push("geometry");
     // Only over a record that exists: a new one is spread under this patch with its shared defaults already set.
     if (current) {
+      // The structures on it, a typed reach length and the judgment-zone option go too (above): said, not silent.
+      replaced.push(...ownCleared(current));
       const reset = otherDamReset(current, fresh);
       Object.assign(patch, reset.patch);
       replaced.push(...reset.replaced);

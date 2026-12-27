@@ -122,6 +122,7 @@ import { num } from "@/lib/crest/format";
 import { saveText } from "@/lib/crest/save";
 import { demTieOffer, isSampleRecord, needsDemTie, unlinkPatch } from "@/lib/crest/nid-dams";
 import { onOutlineSaveChange, outlineSaveError } from "@/lib/crest/outline-store";
+import { siteOf } from "@/lib/crest/refill";
 import { activeDam, hydrateDesk, useDesk, useSaveStatus } from "@/lib/crest/store";
 import { DeskFiles } from "./DeskFiles";
 import type {
@@ -937,11 +938,17 @@ function DemCrestField({ dam }: { dam: DamRecord }) {
   const readGround = async () => {
     setGround({ busy: true, msg: null });
     const id = dam.id;
+    // The terrain is read at this dam's point. Its answer is this record's only while the record is still this dam
+    // there: after "Apply to this record" with another dam (the picker is on this step), or a moved location, it
+    // would set the DEM crest the fill just cleared to the first dam's ground (refill.ts siteOf).
+    const site = siteOf(dam);
     try {
       const g = await fetchDem(nearRequest(dam.lon!, dam.lat!, 0.3, 5));
       const d = deriveFromDem(g, dam.lon!, dam.lat!);
       if (!d) throw new Error("No terrain at this point.");
       if (useDesk.getState().activeId !== id) return setGround({ busy: false, msg: null });
+      if (siteOf(useDesk.getState().dams.find((r) => r.id === id)) !== site)
+        return setGround({ busy: false, msg: "The dam or its location changed while the terrain was read, so the DEM crest was not set. Read the ground again." });
       update({ demCrestFt: Math.round(d.crestFt * 100) / 100 });
       setGround({ busy: false, msg: `DEM crest set to ${d.crestFt.toFixed(2)} ft NAVD 88: the highest ground within ${CREST_SNAP_M} m of the point. It is the crest only if the point is on the embankment top.` });
     } catch (e) {

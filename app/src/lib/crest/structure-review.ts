@@ -607,6 +607,17 @@ export const useReviewOutcome = create<{ outcome: (ReviewOutcome & { damId: stri
   set: (outcome) => set({ outcome }),
 }));
 
+/**
+ * A record filled with another dam (NdDamPicker / NidDamPicker, "Apply to this record"; refill.ts): the last Save
+ * and re-run kept for it, and a review waiting to be sent for it, were the first dam's. The record keeps its id, so
+ * the first dam's decisions and its class before and after were shown as the new dam's once it had a Classify
+ * result, on Structure Review and in the paper report.
+ */
+export function dropReviewOf(damId: string): void {
+  if (useReviewOutcome.getState().outcome?.damId === damId) useReviewOutcome.getState().set(null);
+  if (pending?.damId === damId) pending = null;
+}
+
 /** What Save and re-run hands the plugin panel's job starter (the panel holds the work folder and rasters). */
 let pending: {
   damId: string;

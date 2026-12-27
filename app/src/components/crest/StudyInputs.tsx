@@ -11,6 +11,7 @@ import { useDemCheck, useDemSource } from "./use-run-setup";
 import { crestApiHeaders, hasDesktopServer } from "@/lib/crest/desktop-server";
 import { handoffDam } from "@/lib/crest/handoff";
 import { useProfile } from "@/lib/crest/profile";
+import { siteOf } from "@/lib/crest/refill";
 import { useRunStore } from "@/lib/crest/run-store";
 import { sharedNow } from "@/lib/crest/settings-store";
 import { useDesk } from "@/lib/crest/store";
@@ -129,6 +130,9 @@ export function StudyInputs({ dam, compact = false }: { dam: DamRecord; compact?
     if (lat == null || lon == null) return;
     setXingErr(null);
     setXingBusy(true);
+    // Saved only while the record is still this dam at this point (refill.ts siteOf): not after "Apply to this
+    // record" with another dam, or a moved location.
+    const site = siteOf(dam);
     try {
       const q = new URLSearchParams({ lat: String(lat), lon: String(lon) });
       const box = demCheck?.ok ? demCheck.extent_lonlat : null;
@@ -136,7 +140,8 @@ export function StudyInputs({ dam, compact = false }: { dam: DamRecord; compact?
       if (dam.streamstats?.drainageMi2 != null) q.set("drainageMi2", String(dam.streamstats.drainageMi2));
       const raw = (await (await fetch(`/api/crossings?${q}`, { headers: crestApiHeaders() })).json()) as { error?: string };
       const parsed = parseCrossings(raw);
-      if (parsed) updateDam(id, { crossings: parsed });
+      if (siteOf(useDesk.getState().dams.find((d) => d.id === id)) !== site) setXingErr("the dam or its location changed while the streams were looked up, so the answer was not kept. Look them up again.");
+      else if (parsed) updateDam(id, { crossings: parsed });
       else setXingErr(String(raw?.error ?? "no streams came back"));
     } catch {
       setXingErr("the desk server did not answer");

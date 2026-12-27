@@ -39,6 +39,7 @@ import { blankDam } from "@/lib/crest/samples";
 import { applyDefaults } from "@/lib/crest/settings";
 import { sharedNow } from "@/lib/crest/settings-store";
 import { useDesk } from "@/lib/crest/store";
+import { dropReviewOf } from "@/lib/crest/structure-review";
 import { refillDefaults } from "@/lib/crest/study";
 import type { DamRecord } from "@/lib/crest/types";
 
@@ -66,7 +67,15 @@ export function StaleBundleBanner({ data, className = "mt-2" }: { data: NdData |
  * DWR dam, dugout and unknown structure, in one list (dam-search.ts). An id needs its prefix (ND00199, DWR-2801,
  * DUG-130, UNK-2400); each result shows its system, county and status.
  */
-export function NdDamPicker({ dam }: { dam: DamRecord }) {
+export function NdDamPicker({
+  dam,
+  onApplied,
+}: {
+  dam: DamRecord;
+  /** After "Apply to this record": the dam applied, and whether the record was another dam before. The New study
+   *  wizard keeps state of its own for the dam it holds (NewStudy.tsx afterPick). */
+  onApplied?: (picked: NdDam, otherDam: boolean) => void;
+}) {
   const { data, error } = useNdData();
   const update = useDesk((s) => s.update);
   const addDam = useDesk((s) => s.addDam);
@@ -245,12 +254,15 @@ export function NdDamPicker({ dam }: { dam: DamRecord }) {
               disabled={confirm.otherDam && wait != null}
               onClick={() => {
                 // Another dam: the first dam's run must not stay loaded, or it is adopted as the record again, and
-                // the raster paths typed for it are cleared, so Classify never reads them for this one.
+                // the raster paths typed for it are cleared, so Classify never reads them for this one. Its last
+                // Structure Review outcome is kept by record id, and would be shown as this dam's.
                 if (confirm.otherDam) {
                   dropRunsOf(dam);
                   clearRefillRasters(dam.id, confirm.patch.nidId);
+                  dropReviewOf(dam.id);
                 }
                 update(confirm.patch);
+                onApplied?.(picked, confirm.otherDam);
                 setPicked(null);
               }}
             >

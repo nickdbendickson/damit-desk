@@ -19,7 +19,7 @@ import { analyze } from "@/lib/crest/engine";
 import { prefillPatch as ndPrefill } from "@/lib/crest/nd-dams";
 import { prefillPatch as nidPrefill } from "@/lib/crest/nid-dams";
 import { useProfile } from "@/lib/crest/profile";
-import { riverWithoutPeak } from "@/lib/crest/refill";
+import { wizardAfterPick } from "@/lib/crest/refill";
 import { runTimeKey } from "@/lib/crest/run-jobs";
 import { aoiBox } from "@/lib/crest/run-setup";
 import { setRunFields } from "@/lib/crest/run-store";
@@ -149,6 +149,19 @@ export function NewStudyWizard({ onClose, onDone }: { onClose: () => void; onDon
     onClose();
   };
 
+  /**
+   * After a dam was filled into the draft, on the map (pickNid) or through the search box (the pickers' "Apply to
+   * this record"). Another dam than the draft was: what the Inputs step loaded for the first one is cleared by the
+   * patch (refill.ts otherDamReset), and the river's peak flow, which is in the wizard's own state until Create
+   * study, goes here, with a note that says so (refill.ts wizardAfterPick).
+   */
+  const afterPick = (p: { nid: string; name?: string | null; otherNames?: string | null }, otherDam: boolean) => {
+    const next = wizardAfterPick(river, p, { otherDam, list: nd ? "NID and DWR lists" : "NID", riverStudy: type === "river" });
+    setRiver(next.river);
+    setPickedNid(p.nid);
+    setNote(next.note);
+  };
+
   const pickNid = (nid: string) => {
     if (!dam) return;
     const p = nd ? ndData?.dams.find((d) => d.nid === nid) : nidData?.dams.find((d) => d.nid === nid);
@@ -157,14 +170,8 @@ export function NewStudyWizard({ onClose, onDone }: { onClose: () => void; onDon
     const fresh = refillDefaults(applyDefaults(emptyDam(), sharedNow().values), dam);
     const filled = nd && ndData ? ndPrefill(p, ndData, dam, fresh) : nidData ? nidPrefill(p, nidData, dam, fresh) : null;
     if (!filled) return;
-    const patch = filled.patch;
-    updateDam(dam.id, patch);
-    // Another dam than the one picked before: what the Inputs step loaded for the first one is cleared by the patch
-    // (refill.ts otherDamReset). The river's peak flow is in the wizard's own state until Create study, so it goes here.
-    if (filled.otherDam) setRiver(riverWithoutPeak);
-    setPickedNid(nid);
-    const nm = p.name ?? p.otherNames;
-    setNote(`Picked ${nm && !nm.includes(nid) ? `${nm} (${nid})` : (nm ?? nid)} from the ${nd ? "NID and DWR lists" : "NID"}. Check its values on the Record step after Create study.`);
+    updateDam(dam.id, filled.patch);
+    afterPick(p, filled.otherDam);
   };
 
   const onMapClick = (lat: number, lon: number) => {
@@ -258,7 +265,7 @@ export function NewStudyWizard({ onClose, onDone }: { onClose: () => void; onDon
               ) : null}
               <details>
                 <summary className="cursor-pointer text-sm text-water">Search by name or NID ID</summary>
-                <div className="mt-2">{nd ? <NdDamPicker dam={dam} /> : <NidDamPicker dam={dam} />}</div>
+                <div className="mt-2">{nd ? <NdDamPicker dam={dam} onApplied={afterPick} /> : <NidDamPicker dam={dam} onApplied={afterPick} />}</div>
               </details>
             </div>
           ) : null}

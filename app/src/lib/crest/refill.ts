@@ -11,7 +11,10 @@
  * Pure module (no DOM, no fetch; study.ts is imported for its types only, it reaches back here through nd-dams.ts).
  * A run still loaded in the session is dropped by the picker (results-flow.ts dropRunsOf), or it would be adopted as
  * the record again, and the raster paths typed for the first dam's Classify are cleared by it too (run-store.ts
- * clearRefillRasters): they are kept per record in this browser, not on the record.
+ * clearRefillRasters): they are kept per record in this browser, not on the record. So is the first dam's last
+ * Structure Review outcome, kept by record id for the session (structure-review.ts dropReviewOf). An answer still on
+ * its way for the first dam is not saved when it lands (siteOf), and the New study wizard drops the river peak it
+ * holds for the first dam whichever way the second is picked (wizardAfterPick).
  */
 import type { RiverChoice } from "./study.ts";
 import type { DamRecord } from "./types.ts";
@@ -44,15 +47,56 @@ export const REFILL_LABEL: Record<string, string> = {
   rasterPaths: "raster paths typed for Classify (cleared)",
 };
 
+/** An id as the desk files a record under it: trimmed and in capitals (nid-dams.ts handoffIds). */
+const idOf = (v: string | undefined) => String(v ?? "").trim().toUpperCase();
+
 /**
  * True when the record already is the dam picked for it: its NID ID (from an earlier pick, else what is typed in its
  * NID box) is the picked dam's. Trimmed and in capitals, as the desk files a record (nid-dams.ts handoffIds): "nd00199"
  * typed in the NID box is ND00199's own record, and picking ND00199 for it must not drop its run and settings as
- * another dam's.
+ * another dam's. A blank NID pick, or the old "NEW" placeholder (nid-dams.ts PLACEHOLDER_NID, written out here so
+ * this module imports nothing at run time), names no dam and does not hide the box, as in handoffIds; and no record
+ * is the same dam as a blank id or as NEW.
  */
 export function isSameDam(picked: { nid: string }, current: Pick<DamRecord, "nid" | "nidId"> | undefined): boolean {
-  const id = (v: string | undefined) => String(v ?? "").trim().toUpperCase();
-  return current != null && id(picked.nid) !== "" && id(current.nidId ?? current.nid) === id(picked.nid);
+  const named = (v: string) => v !== "" && v !== "NEW";
+  const filed = [current?.nidId, current?.nid].map(idOf).find(named);
+  return current != null && filed != null && filed === idOf(picked.nid);
+}
+
+/**
+ * The dam and the place a lookup is asked for (StreamStats peak flows, stream crossings, the DEM crest read): the
+ * record's ids and its location, or null for a record that is gone. Taken when the request starts and again when the
+ * answer lands; the answer is saved only when the two are equal. One that lands after the record was filled with
+ * another dam, or its point moved, is the first dam's, and the job hold on Apply (job-status.ts refillWait) does not
+ * see these requests.
+ */
+export function siteOf(dam: Pick<DamRecord, "nid" | "nidId" | "lat" | "lon"> | undefined): string | null {
+  return dam ? JSON.stringify([idOf(dam.nidId), idOf(dam.nid), dam.lat ?? null, dam.lon ?? null]) : null;
+}
+
+/**
+ * The confirm dialog's words for what each picker's own prefillPatch clears on a record of another dam beside the
+ * elevations and the drawn geometry (ownCleared). Not in REFILL_LABEL: these were cleared before DWR_Plugins #811
+ * too, with nothing said.
+ */
+export const OWN_LABEL: Record<string, string> = {
+  receptors: "structures and roads on the receptor list (cleared)",
+  reachKm: "reach length (back to automatic)",
+  judgmentAsProbable: "judgment zone (back to Medium by rule)",
+};
+
+/**
+ * The OWN_LABEL entries for what the record holds. A dam added by hand and filled from a list for the first time is
+ * on this path (a blank NID box is never the same dam): the structures typed on it go, and the dialog now says so
+ * before Apply. The five starter receptors of a blank record (source "sample") are the desk's own and are not listed.
+ */
+export function ownCleared(current: Pick<DamRecord, "receptors" | "reachKm" | "judgmentAsProbable">): string[] {
+  const out: string[] = [];
+  if (current.receptors?.some((r) => r.source !== "sample")) out.push("receptors");
+  if (current.reachKm) out.push("reachKm");
+  if (current.judgmentAsProbable === true) out.push("judgmentAsProbable");
+  return out;
 }
 
 const nOf = (r: DamRecord["roughness"]) => `${r?.nChannel ?? ""}|${r?.nFloodplain ?? ""}`;
@@ -65,6 +109,27 @@ export function riverWithoutPeak(river: RiverChoice): RiverChoice {
   const { peakSource: _source, ...rest } = river;
   void _source;
   return { ...rest, peakCfs: 0 };
+}
+
+/**
+ * The New study wizard after a dam was filled into its draft record, on its map or through its search box (the
+ * pickers' "Apply to this record"): the river's inflow, which the wizard keeps in its own state until Create study,
+ * and the dam step's note. With another dam than the draft was (`otherDam`: also a listed dam picked over a point
+ * clicked on the map, which was another place) the peak flow typed or taken from StreamStats for the first one goes,
+ * so Run is stopped by the red check for a peak that is not set; in a river study that had one, the note says so.
+ */
+export function wizardAfterPick(
+  river: RiverChoice,
+  picked: { nid: string; name?: string | null; otherNames?: string | null },
+  o: { otherDam: boolean; list: string; riverStudy: boolean },
+): { river: RiverChoice; note: string } {
+  const nm = picked.name ?? picked.otherNames;
+  const who = nm && !nm.includes(picked.nid) ? `${nm} (${picked.nid})` : (nm ?? picked.nid);
+  const had = o.otherDam && o.riverStudy && (river.peakCfs > 0 || river.peakSource != null);
+  return {
+    river: o.otherDam ? riverWithoutPeak(river) : river,
+    note: `Picked ${who} from the ${o.list}. Check its values on the Record step after Create study.${had ? " The river's peak flow entered before this dam was picked was cleared: enter it for this dam on Inputs." : ""}`,
+  };
 }
 
 /**

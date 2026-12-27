@@ -16,9 +16,9 @@
  * - NID hazard is shown as reported (FEMA class), never used by the screen and never the class of record.
  */
 import type { DamRecord, NidHazard, NidRef, Provenance } from "./types.ts";
-import { classificationForState } from "./jurisdiction.ts";
+import { classificationForState, damChoice } from "./jurisdiction.ts";
 import { loadBundle } from "./data-bundle.ts";
-import { type FreshSettings, isSameDam, otherDamReset, REFILL_LABEL } from "./refill.ts";
+import { type FreshSettings, isSameDam, otherDamReset, OWN_LABEL, ownCleared, REFILL_LABEL } from "./refill.ts";
 import type { Warning } from "./warnings.ts";
 
 export type NidDam = {
@@ -282,6 +282,8 @@ export const FIELD_LABEL: Record<string, string> = {
   classOfRecord: "class of record (cleared)",
   isNew: "new dam flag (cleared)",
   geometry: "drawn dam, breach point and AOI (cleared)",
+  classification: "jurisdiction and classification methods (back to the state's preset)",
+  ...OWN_LABEL,
   ...REFILL_LABEL,
 };
 
@@ -404,6 +406,12 @@ export function prefillPatch(
     if (current?.geometry) replaced.push("geometry");
     // Only over a record that exists: a new one is spread under this patch with its shared defaults already set.
     if (current) {
+      // A jurisdiction chosen on the record that is not the new dam's state preset is replaced by it (above), and
+      // the structures on it, a typed reach length and the judgment-zone option go too: said, not silent.
+      const was = current.classification ? damChoice(current) : null;
+      const now = patch.classification;
+      if (was && (was.mode !== "preset" || was.preset !== now?.preset || (was.advisory === true) !== (now?.advisory === true))) replaced.push("classification");
+      replaced.push(...ownCleared(current));
       const reset = otherDamReset(current, fresh);
       Object.assign(patch, reset.patch);
       replaced.push(...reset.replaced);

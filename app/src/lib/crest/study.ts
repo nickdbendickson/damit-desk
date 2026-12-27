@@ -144,10 +144,12 @@ export function accuracyOf(f: Pick<RunFields, "model" | "boannSolver" | "purpose
 /**
  * What a record filled with another dam goes back to (refill.ts otherDamReset), as the pickers hand it over: the
  * starting pool and Manning's n of `blank`, a new record with the shared defaults applied, and on a record with a
- * study the cell size of the study's own dial position.
+ * study the cell size of the study's own dial position. A study with no dial position this desk knows (only a record
+ * kept in the browser can hold one; a desk file's is read by parseStudy) gives none, and the cell size stays.
  */
 export function refillDefaults(blank: Pick<DamRecord, "startPool" | "roughness">, current: Pick<DamRecord, "study">): FreshSettings {
-  return { startPool: blank.startPool, roughness: blank.roughness, ...(current.study ? { studyCellM: ACCURACY_PRESETS[current.study.accuracy].cellM } : {}) };
+  const cellM = current.study ? ACCURACY_PRESETS[current.study.accuracy]?.cellM : undefined;
+  return { startPool: blank.startPool, roughness: blank.roughness, ...(cellM != null ? { studyCellM: cellM } : {}) };
 }
 
 // ---- the study on the record -----------------------------------------------------------------------------------
