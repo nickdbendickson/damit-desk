@@ -2,6 +2,44 @@
 
 ## Unreleased
 
+- **Crest: screens that read Low, or showed another dam's results, with nothing said (DWR_Plugins 0d5d2a9a, #811).**
+  - *An imported run keeps the desk's Review holds.* With a run as the source of record the screen was ranked again on
+    the run and lost every hold the desk puts on it: crest more than 5 ft from the DEM crest, crest not tied, downstream
+    direction unknown, 911 points or their ground heights not looked up, pad estimated. Such a dam could read Low on the
+    Screen step, the dashboard, the report and in dam.json, and "Clearly trivial" in the triage. It now reads Review with
+    the run's class beside it, for example *Review (crest does not match the DEM; High on the imported run)*. Expect some
+    dams with a run to go from a class to Review.
+  - *Structures a later flood reaches are screened.* On a dam picked from a list, the Flood step looked the structures up
+    once (ND 911 address points, or NSI structures in other states) and never again. It now adds the ones that a terrain
+    layer, a changed input or an imported run reaches later, and looks them up again when the flood outgrows the saved
+    box. Until they are on the record the screen holds at Review with the count (a High stays High). A structure you
+    remove stays out. A record saved before this version does not know what was removed, so the desk asks you to add the
+    missing ones or leave them out, all together or one at a time.
+  - *A run of record is tested against its own flood.* While its rasters are not loaded, another run is loaded over it, or
+    it gives no flood strip below the dam, the screen holds at Review and says which. Once its flood was tested and
+    nothing is missing the record remembers that. It forgets it when a later test finds structures missing, or when the
+    dam point or the downstream direction changes. **An existing dam with an imported run reads Review until that run is
+    imported once more.**
+  - *An imported run is read at the house.* A home from a 911 or NSI point keeps its own location, so the run is read
+    there and not where the desk's straight valley put the home; a wet house could read dry. A home with no saved
+    location, or whose saved sample was read more than 10 m from the house, is unresolved and holds the screen at Review
+    until the points are looked up or the run is imported again.
+  - *Apply to this record, with another dam, starts clean.* The first dam's run, screening and Classify results,
+    Structure Review rule and last outcome, flood-model dam point and cell size, starting pool, Manning's n, DEM check,
+    rainfall, land cover, StreamStats peaks, crossings, river peak flow and typed raster paths stayed on the record, so the
+    new dam was screened and run on them. They are now cleared or put back to the defaults, and the confirm box lists each
+    one, with the structures, reach length and judgment-zone option it already cleared unsaid. It waits while a job runs
+    for that record, and a lookup still on its way for the first dam is not saved. The New study wizard clears the river
+    peak whichever way the second dam is picked. A dam whose NID ID was typed in lower case or with a space is no longer
+    taken for another dam.
+  - *Dams added by hand no longer share a folder.* Every dam whose NID box still said NEW had its storm and river studies,
+    downloaded DEM and land cover written to one `NEW` folder, so a second dam's results replaced the first one's, and its
+    run-time estimate read the first dam's last run. Each now uses its own record id. An old `dams/NEW` folder is left as
+    it is and named in the log: run those dams again instead of taking results from it.
+  - *Restore samples only adds.* A sample you changed stays, and the original is added beside it once as *(original
+    sample)*. A sample that was renamed, or came from an earlier desk's file, is recognised.
+  - `rationale.json`: `deskScreen.consistent` is true for a screen held at Review on the record itself. It read false,
+    which looked like a fault in the screen.
 - **Crest engine 2026.12.25, from damit: floods follow valley bends, and an empty receptor list is not Low.** Distance
   down the traced channel is measured along the channel, so the routed flood no longer nearly vanishes where a valley
   turns sharply (ND00199 on its test terrain: 5,893 to 6,289 ac; a straight valley moves about 0.2 ft at most). With no
