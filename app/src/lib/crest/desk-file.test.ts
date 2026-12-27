@@ -444,6 +444,17 @@ describe("Restore samples (restoreSamples)", () => {
     assert.doesNotMatch(r.note, /you changed/);
   });
 
+  it("a sample a review job ran on is still that sample, unless the rule it counts structures by was changed", () => {
+    // "Save review and re-run Classify" writes the rule the reclassify used on the record (desk.tsx pollJob). "legacy"
+    // is the default written out (qgis_run.py sends HABITABLE_RULE only for "reviewed"), like the job results beside
+    // it; "reviewed" is the box the user ticked in Structure Review.
+    const rest = [SAMPLE_DAMS[1], SAMPLE_DAMS[2]];
+    assert.equal(restoreSamples([{ ...SAMPLE_DAMS[0], habitableRule: "legacy" }, ...rest]).firstId, null);
+    const ticked = restoreSamples([{ ...SAMPLE_DAMS[0], habitableRule: "reviewed" }, ...rest], () => "desk-back");
+    assert.equal(ticked.firstId, "desk-back");
+    assert.equal(ticked.dams[3].habitableRule, undefined);
+  });
+
   it("the samples are the same in every profile: a sample filled with another dam is not that sample any more", () => {
     const refilled = { ...SAMPLE_DAMS[0], nid: "ND00486", nidId: "ND00486", isSample: undefined, sampleNote: undefined, receptors: [] };
     const r = restoreSamples([refilled, SAMPLE_DAMS[1], SAMPLE_DAMS[2]], () => "desk-back");

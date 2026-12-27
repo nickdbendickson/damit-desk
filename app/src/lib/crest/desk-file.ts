@@ -498,8 +498,10 @@ export function mergeSummary(
  * A sample as it shipped, whatever id or name it has now and whatever was looked up, built or run for it since: the
  * terrain layer, the saved 911 / PLSS, rainfall, StreamStats and stream-crossing lookups, and the last QGIS screening
  * and classify results. None of those is an input the user changed, and neither is the "Sample" badge or the sample's
- * caption: a desk file saved by an earlier desk has its samples without the badge and with that desk's caption. An
- * imported run, a model setting, downloaded land cover (it changes the run's roughness) and the receptor list are.
+ * caption: a desk file saved by an earlier desk has its samples without the badge and with that desk's caption. Nor
+ * is the default habitable-structure rule a review job writes out ("legacy"); the one ticked in Structure Review
+ * ("reviewed") is. An imported run, a model setting, downloaded land cover (it changes the run's roughness) and the
+ * receptor list are.
  */
 const asSample = (d: DamRecord): DamRecord => ({
   ...d,
@@ -507,6 +509,7 @@ const asSample = (d: DamRecord): DamRecord => ({
   name: "",
   isSample: undefined,
   sampleNote: undefined,
+  habitableRule: d.habitableRule === "reviewed" ? "reviewed" : undefined,
   outline: undefined,
   nd911: undefined,
   plss: undefined,
