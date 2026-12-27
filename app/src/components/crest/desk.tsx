@@ -817,16 +817,17 @@ function useFloodArea(dam: DamRecord, result: ReturnType<typeof analyze>) {
 }
 
 /**
- * What nd911Gap finds against the flood shown now, and the run of record marked as checked once its own flood was
- * tested and nothing is missing (nd911.ts nd911Check, which decides both). For a picked dam after its first lookup:
- * 911 address points in North Dakota, NSI structures elsewhere.
+ * What nd911Gap finds against the flood shown now, and the record's checked-run mark kept as that check leaves it:
+ * set once the run of record's own flood was tested and nothing is missing, taken back when it was tested and
+ * structures are missing (nd911.ts nd911Check, which decides both). For a picked dam after its first lookup: 911
+ * address points in North Dakota, NSI structures elsewhere.
  */
 function useHomesGap(dam: DamRecord, result: ReturnType<typeof analyze>) {
   const update = useDesk((s) => s.update);
   const { online, against, area, ownRun } = useFloodArea(dam, result);
   const { gap, runKey } = useMemo(() => nd911Check(dam, area, online, against, ownRun), [dam, area, online, against, ownRun]);
   useEffect(() => {
-    if (runKey && dam.nd911RunKey !== runKey) update({ nd911RunKey: runKey });
+    if (dam.nd911RunKey !== runKey) update({ nd911RunKey: runKey });
   }, [runKey, dam.nd911RunKey, update]);
   return gap;
 }

@@ -212,7 +212,11 @@ export type DamRecord = {
   nd911Removed?: string[];
   /** On such an older record: nd911Removed holds what was left out since, and other homes are still in doubt. */
   nd911RemovedPartial?: boolean;
-  /** The imported run (nd911.ts nd911RunKey) whose own flood the homes were last checked against, all accounted for. */
+  /**
+   * The imported run whose own flood the homes were last checked against, all accounted for, with the dam point and
+   * direction that flood was cut at (nd911.ts nd911RunMark). Taken back when a later check of that flood finds
+   * structures missing (nd911.ts nd911Check).
+   */
   nd911RunKey?: string;
   /** Set when the record was filled from the NID (ND dam picker). Optional, so crest-desk-v2 state still loads. */
   nidId?: string;

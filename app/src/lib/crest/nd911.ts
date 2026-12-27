@@ -564,10 +564,26 @@ export function nd911LeaveOutPatch(dam: DamRecord, ids: string[] | undefined, ta
   return withRemoved(dam, removeNd911Seeds(dam.receptors, out), new Set([...(dam.nd911Removed ?? []), ...out]), table);
 }
 
-/** Which imported run this is, by what its files hold: the same run imported again keeps its key. */
+/**
+ * Which imported run this is, by what its files hold: the same run imported again keeps its key, in whatever order
+ * its files were picked.
+ */
 export function nd911RunKey(ref: ResultsOfRecord): string {
   const s = ref.stats;
-  return JSON.stringify([ref.source, ref.label, ref.files, ref.crs, s.cells, s.wetAcAll, s.peakDepthAllFt]);
+  return JSON.stringify([ref.source, ref.label, [...ref.files].sort(), ref.crs, s.cells, s.wetAcAll, s.peakDepthAllFt]);
+}
+
+/**
+ * The mark a checked run leaves on the record (DamRecord.nd911RunKey): which run (nd911RunKey), and the dam point and
+ * downstream direction its flood was cut at. A run's flood is its wet cells below the dam line (results.ts
+ * stripFromGrid), so with the dam point moved or the direction turned the same rasters give another flood. The mark
+ * then no longer matches, and the run counts as not checked until its rasters are loaded and tested again.
+ */
+export function nd911RunMark(dam: DamRecord, rec: ResultsOfRecord): string {
+  const at = damLocation(dam);
+  const u = at ? downstreamDirection(dam.geometry, at).u : null;
+  const r = (v: number, per: number) => Math.round(v * per) / per;
+  return JSON.stringify([nd911RunKey(rec), at ? [r(at.lon, 1e6), r(at.lat, 1e6)] : null, u ? [r(u[0], 1e3), r(u[1], 1e3)] : null]);
 }
 
 /**
@@ -582,7 +598,7 @@ export function nd911Gap(dam: DamRecord, state: Nd911State, against: string, fro
   const points = structureWords(dam).noun;
   const rec = dam.resultsOfRecord;
   if (rec && !fromRun) {
-    if (dam.nd911RunKey === nd911RunKey(rec)) return null;
+    if (dam.nd911RunKey === nd911RunMark(dam, rec)) return null;
     const why = `The structures inside the ${rec.label} flood are not checked: the run's rasters are not loaded, so it is not known whether it reaches structures that are not on this record. Import the run again on Results, then open the Flood step.`;
     return { homes: null, against, why, source };
   }
@@ -601,13 +617,18 @@ export function sameRun(rec: ResultsOfRecord | undefined, loaded: ResultsOfRecor
 
 /**
  * The check the desk makes on every step for a picked dam after its first lookup (desk.tsx useHomesGap): the gap
- * against the flood shown now (nd911Gap), and the run of record to mark as checked (DamRecord.nd911RunKey), or null.
+ * against the flood shown now (nd911Gap), and `runKey`, what the record's checked-run mark (DamRecord.nd911RunKey)
+ * is after this check. The desk writes it when it differs from the record's.
  *
- * A run is marked only when the structures really were tested against its own flood and none is missing. "No gap" is
- * not enough: nd911Gap also says nothing while the elevations are blank (nothing is computed then), and a run marked
- * on that read Low in the next session with the structures its flood reaches still off the record. `fromRun` is true
- * only when the flood shown is the strip of the run the record names (sameRun), not of another run loaded over it
- * that a check keeps from becoming the record.
+ * Only a test against the run of record's own flood changes the mark. `fromRun` is true only when the flood shown is
+ * the strip of the run the record names (sameRun), cut at the dam point and direction the record has now, not of
+ * another run loaded over it that a check keeps from becoming the record.
+ * - Nothing missing: the run is marked (nd911RunMark), so the next session, with the rasters not loaded, has no hold.
+ * - Structures missing: the mark is taken back. A run marked earlier whose flood now reaches structures that are not
+ *   on the record (a lookup renewed, a record saved without its left-out list) held in this session only, and read
+ *   Low in the next one with those structures still off the record.
+ * - Nothing tested: the mark stays as it was. "No gap" is not a test: nd911Gap also says nothing while the
+ *   elevations are blank (nothing is computed then), and a flood with nothing in it holds every lookup box.
  */
 export function nd911Check(
   dam: DamRecord,
@@ -615,12 +636,12 @@ export function nd911Check(
   online: boolean,
   against: string,
   fromRun: boolean,
-): { gap: HomesGap | null; runKey: string | null } {
-  if (!pickedDam(dam) || !dam.nd911AutoAdded) return { gap: null, runKey: null };
+): { gap: HomesGap | null; runKey: string | undefined } {
+  if (!pickedDam(dam) || !dam.nd911AutoAdded) return { gap: null, runKey: dam.nd911RunKey };
   const gap = nd911Gap(dam, nd911State(dam, area, online, against), against, fromRun);
   const rec = dam.resultsOfRecord;
-  const tested = fromRun && !gap && !!rec && !elevationsMissing(dam);
-  return { gap, runKey: tested ? nd911RunKey(rec) : null };
+  if (!fromRun || !rec || elevationsMissing(dam) || !area?.features.length) return { gap, runKey: dam.nd911RunKey };
+  return { gap, runKey: gap ? undefined : nd911RunMark(dam, rec) };
 }
 
 // ---- exports ------------------------------------------------------------------------------------------------
