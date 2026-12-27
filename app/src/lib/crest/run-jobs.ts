@@ -99,11 +99,26 @@ export function damFolderKeys(dam: Pick<DamRecord, "id" | "nid" | "nidId">): str
  * (trimmed), else the record's own id, as the desk server keeps them (jobtimes.py dam_key). Never the "NEW"
  * placeholder, which every dam added by hand on an older desk shares: under it a second new dam's estimate read "this
  * dam's last run here" for the first dam's run. A box that holds only spaces is blank, for the same reason.
+ *
+ * Both sides take the same blanks off the ends of the box (keyBlank), or the page asks under one key and the server
+ * keeps the run under another, and the estimate never reads "this dam's last run here".
  */
 export function runTimeKey(dam: Pick<DamRecord, "id" | "nid">): string {
-  const nid = (dam.nid ?? "").trim();
+  const box = String(dam.nid || "");
+  let a = 0;
+  let b = box.length;
+  while (a < b && keyBlank(box[a])) a++;
+  while (b > a && keyBlank(box[b - 1])) b--;
+  const nid = box.slice(a, b);
   return (nid && !isPlaceholderNid(nid) ? nid : "") || dam.id;
 }
+
+/**
+ * A blank at an end of the NID box, to the page and to the desk server alike: what trim() takes off, and U+001C to
+ * U+001F and U+0085, which only Python's str.strip() does. jobtimes.py adds the byte order mark (U+FEFF), which only
+ * trim() does. One character at a time, so no control character has to be written into a pattern.
+ */
+const keyBlank = (c: string) => c.trim() === "" || (c >= "\u001c" && c <= "\u001f") || c === "\u0085";
 
 const parts = (p: string) => p.replace(/\\/g, "/").split("/").filter(Boolean);
 

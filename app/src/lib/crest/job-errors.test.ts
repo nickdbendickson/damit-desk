@@ -161,6 +161,27 @@ describe("a dam added by hand: the NEW in its NID box is not its folder or its k
     assert.equal(runTimeKey({ id: "desk-aaaaaa", nid: "ND00199" }), "ND00199");
     assert.equal(runTimeKey({ id: "desk-aaaaaa", nid: " ND00199 " }), "ND00199");
     assert.equal(runTimeKey({ id: "desk-aaaaaa", nid: "NEWDALE" }), "NEWDALE");
+    // The page and the desk server take the same blanks off the box, or the page asks for the estimate under one
+    // key and the server keeps the run under another. JS trim() and Python str.strip() are not the same set: a byte
+    // order mark (U+FEFF, as a paste from a file can bring) is blank to JS only, U+001C to U+001F and U+0085 to
+    // Python only. The same boxes and keys are in desktop/tests/test_new_dam_ids.py (RunTimeKeyTests).
+    const BOXES: [string, string][] = [
+      ["\ufeff", "desk-aaaaaa"],
+      ["\ufeffND00199", "ND00199"],
+      [" \ufeff ND00199\ufeff ", "ND00199"],
+      ["\u0085", "desk-aaaaaa"],
+      ["\u001c", "desk-aaaaaa"],
+      ["ND00199\u001f", "ND00199"],
+      ["\u001d\u001eND00199\u0085 ", "ND00199"],
+      ["\u00a0ND00199\u2003", "ND00199"],
+      ["\ufeffnew\u0085", "desk-aaaaaa"],
+      ["ND\u001f00199", "ND\u001f00199"],
+    ];
+    for (const [nid, key] of BOXES) assert.equal(runTimeKey({ id: "desk-aaaaaa", nid }), key, JSON.stringify(nid));
+    // A box that is not text cannot come in from a desk file (desk-file.ts shortText); one that did must not stop
+    // the estimate line with an error.
+    assert.equal(runTimeKey({ id: "desk-aaaaaa", nid: 199 as unknown as string }), "199");
+    assert.equal(runTimeKey({ id: "desk-aaaaaa", nid: 0 as unknown as string }), "desk-aaaaaa");
   });
 
   it("the desk asks for the estimate, and for another dam's rasters, by those keys", () => {

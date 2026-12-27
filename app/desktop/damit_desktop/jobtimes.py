@@ -11,6 +11,7 @@ Kept in job_times.json in the desk's settings folder (the last MAX_ROWS finished
 from __future__ import annotations
 
 import json
+import re
 import statistics
 import threading
 import time
@@ -34,17 +35,24 @@ def timed_kind(kind: str, model: str = "boann", screen_engine: str = "boann") ->
     return kind
 
 
+# A blank at an end of the NID box, to the desk server and to the page alike: what str.strip() takes off (\s), and the
+# byte order mark, which only JavaScript's trim() does. run-jobs.ts adds U+001C to U+001F and U+0085, which only
+# str.strip() does.
+_KEY_BLANKS = re.compile(r"^[\s\ufeff]+|[\s\ufeff]+$")
+
+
 def dam_key(dam: dict | None) -> str:
     """The key a dam's job times are kept under: what is in its NID box (trimmed), else the desk record's own id.
 
     Never the "NEW" placeholder (handoff.PLACEHOLDER_NID), which every dam added by hand on an older desk shares:
     under it a second new dam's estimate read "this dam's last run here" for the first dam's run (DWR_Plugins #811).
     A box that holds only spaces is blank, for the same reason.
-    The page sends the same key with GET /api/estimate (src/lib/crest/run-jobs.ts runTimeKey)."""
+    The page sends the same key with GET /api/estimate (src/lib/crest/run-jobs.ts runTimeKey), so both take the same
+    blanks off the ends of the box (_KEY_BLANKS)."""
     from damit_desktop.handoff import is_placeholder_nid
 
     dam = dam or {}
-    nid = str(dam.get("nid") or "").strip()
+    nid = _KEY_BLANKS.sub("", str(dam.get("nid") or ""))
     return str((None if is_placeholder_nid(nid) else nid) or dam.get("id") or "")
 
 

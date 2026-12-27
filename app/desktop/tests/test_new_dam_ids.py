@@ -463,6 +463,27 @@ class RunTimeKeyTests(unittest.TestCase):
         self.assertEqual(jobtimes.dam_key({"nid": "NEW"}), "")
         self.assertEqual(jobtimes.dam_key(None), "")
 
+    def test_the_key_takes_off_the_same_blanks_as_the_page(self):
+        # The page asks for the estimate under run-jobs.ts runTimeKey and the server keeps the run under dam_key.
+        # JS trim() and Python str.strip() are not the same set: a byte order mark (U+FEFF) is blank to JS only,
+        # U+001C to U+001F and U+0085 to Python only. The same boxes and keys are in src/lib/crest/job-errors.test.ts.
+        boxes = [
+            ("\ufeff", "desk-aaaaaa"),
+            ("\ufeffND00199", "ND00199"),
+            (" \ufeff ND00199\ufeff ", "ND00199"),
+            ("\u0085", "desk-aaaaaa"),
+            ("\u001c", "desk-aaaaaa"),
+            ("ND00199\u001f", "ND00199"),
+            ("\u001d\u001eND00199\u0085 ", "ND00199"),
+            ("\u00a0ND00199\u2003", "ND00199"),
+            ("\ufeffnew\u0085", "desk-aaaaaa"),
+            ("ND\u001f00199", "ND\u001f00199"),
+        ]
+        for nid, key in boxes:
+            self.assertEqual(jobtimes.dam_key({"id": "desk-aaaaaa", "nid": nid}), key, repr(nid))
+        self.assertEqual(jobtimes.dam_key({"id": "desk-aaaaaa", "nid": 199}), "199")
+        self.assertEqual(jobtimes.dam_key({"id": "desk-aaaaaa", "nid": 0}), "desk-aaaaaa")
+
     def test_a_second_new_dams_estimate_is_not_the_first_dams_run(self):
         def wait_rows(path: Path, count: int) -> list[dict]:
             for _ in range(250):
