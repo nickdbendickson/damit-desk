@@ -10,11 +10,12 @@
  *                  Write-the-dam-folder dam.json, carries the engineering inputs only and comes back as a new record
  *                  from those, with a note saying what the file did not hold.
  *   mergeIntoDesk  adds the opened dams to the desk without overwriting anything, or replaces the desk with them.
+ *   restoreSamples "Restore samples": adds back the bundled samples that are missing, by the same no-overwrite rule.
  *
  * A file is data from outside: every record is rebuilt field by field onto an empty record (emptyDam, never blankDam
  * with its placeholder numbers), wrong types are dropped with a note, and nothing in it is run or rendered as markup.
  */
-import { blankDam, emptyDam } from "./samples.ts";
+import { blankDam, emptyDam, SAMPLE_DAMS } from "./samples.ts";
 import { parseStudy } from "./study.ts";
 import { parseCrossings, parseLandcover, parseRainfall, parseStreamStats } from "./study-inputs.ts";
 import type { BreachMethod, DamRecord, DatumName, EngineName, FailureMode } from "./types.ts";
@@ -154,6 +155,9 @@ const READ: { [K in keyof Required<DamRecord>]: (v: unknown) => unknown } = {
   crossings: parseCrossings,
   receptorSource: oneOf(["nd911", "nsi"] as const),
   nd911AutoAdded: bool,
+  nd911Removed: (v) => (Array.isArray(v) && v.every((x) => typeof x === "string") ? v : undefined),
+  nd911RemovedPartial: bool,
+  nd911RunKey: longText,
   nidId: longText,
   nidHazard: oneOf(["Low", "Significant", "High", "Undetermined"] as const),
   provenance: obj,
@@ -488,4 +492,76 @@ export function mergeSummary(
   if (m.unchanged) parts.push(`${n(m.unchanged, "dam")} already on the desk, unchanged`);
   const what = file.kind === "desk" ? "Desk file opened" : "dam.json opened";
   return `${what}: ${parts.join("; ")}.`;
+}
+
+/**
+ * A sample as it shipped, whatever id or name it has now and whatever was looked up, built or run for it since: the
+ * terrain layer, the saved 911 / PLSS, rainfall, StreamStats and stream-crossing lookups, and the last QGIS screening
+ * and classify results. None of those is an input the user changed, and neither is the "Sample" badge or the sample's
+ * caption: a desk file saved by an earlier desk has its samples without the badge and with that desk's caption. Nor
+ * is the default habitable-structure rule a review job writes out ("legacy"); the one ticked in Structure Review
+ * ("reviewed") is. An imported run, a model setting, downloaded land cover (it changes the run's roughness) and the
+ * receptor list are.
+ */
+const asSample = (d: DamRecord): DamRecord => ({
+  ...d,
+  id: "",
+  name: "",
+  isSample: undefined,
+  sampleNote: undefined,
+  habitableRule: d.habitableRule === "reviewed" ? "reviewed" : undefined,
+  outline: undefined,
+  nd911: undefined,
+  plss: undefined,
+  rainfall: undefined,
+  streamstats: undefined,
+  crossings: undefined,
+  hazardResult: undefined,
+  screeningResult: undefined,
+});
+
+/**
+ * "Restore samples": the bundled samples that are not on the desk any more, added after the dams that are. Nothing on
+ * the desk is removed or changed, so there is nothing to confirm. A sample that differs from the one shipped now
+ * (edited, or as an earlier desk shipped it) stays as it is, and the original comes back beside it as a second record
+ * (new id, name ending "(original sample)"); that copy is the sample again on the next click, so copies never pile up.
+ * The note does not say who changed it. The samples are the same in every profile.
+ */
+export function restoreSamples(
+  existing: readonly DamRecord[],
+  makeId: () => string = () => blankDam().id,
+): {
+  dams: DamRecord[];
+  /** The first sample added, or null when there was none to add. */
+  firstId: string | null;
+  /** The note shown over the desk. */
+  note: string;
+} {
+  const ids = new Set(existing.map((d) => d.id));
+  const back: DamRecord[] = [];
+  const originals: string[] = [];
+  for (const s of SAMPLE_DAMS) {
+    if (existing.some((d) => same(asSample(d), asSample(s)))) continue;
+    let landed = structuredClone(s);
+    if (ids.has(s.id)) {
+      let id = makeId();
+      while (ids.has(id)) id = makeId();
+      landed = { ...landed, id, name: `${s.name} (original sample)` };
+      originals.push(`"${landed.name}"`);
+    }
+    ids.add(landed.id);
+    back.push(landed);
+  }
+  if (!back.length) return { dams: [...existing], firstId: null, note: "Every sample is already on the desk. Nothing was changed." };
+  const many = originals.length > 1;
+  const beside = originals.length
+    ? many
+      ? ` ${originals.slice(0, -1).join(", ")} and ${originals[originals.length - 1]} are the samples as they ship now; the ones already in the list differ from them and are still there.`
+      : ` ${originals[0]} is the sample as it ships now; the one already in the list differs from it and is still there.`
+    : "";
+  return {
+    dams: [...existing, ...back],
+    firstId: back[0].id,
+    note: `Added ${back.length} sample dam${back.length === 1 ? "" : "s"} to the list. Your dams were not changed.${beside}`,
+  };
 }

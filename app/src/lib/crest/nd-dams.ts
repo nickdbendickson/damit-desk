@@ -19,6 +19,7 @@
  */
 import type { DamRecord, NidHazard, NidRef, Provenance } from "./types.ts";
 import { loadBundle } from "./data-bundle.ts";
+import { type FreshSettings, isSameDam, otherDamReset, OWN_LABEL, ownCleared, REFILL_LABEL } from "./refill.ts";
 import type { Warning } from "./warnings.ts";
 
 export type NdDam = {
@@ -356,18 +357,24 @@ export const FIELD_LABEL: Record<string, string> = {
   surfaceAreaAc: "surface area (cleared)",
   classOfRecord: "class of record (cleared)",
   geometry: "drawn dam, breach point and AOI (cleared)",
+  ...OWN_LABEL,
+  ...REFILL_LABEL,
 };
 
 /**
  * Decision 6-8: the patch "Fill this record from the NID" applies, its provenance, and the replaced-field list.
  * Elevations are cleared (NaN, datum unset), never filled. When the record was a different dam, its drawn geometry,
- * class of record, notes and surface area are cleared too, so nothing from the previous dam carries over.
+ * class of record, notes, surface area, imported run, screening and classify results and model settings are cleared
+ * too (refill.ts otherDamReset), so nothing from the previous dam carries over. `fresh` is a new record with the
+ * shared defaults applied (settings.ts applyDefaults): the starting pool and Manning's n go back to its values.
+ * `otherDam` says the record was a different dam (or there was none).
  */
 export function prefillPatch(
   d: NdDam,
   data: Pick<NdData, "dwr" | "nidSource"> & { dwrSource?: DwrSource | null },
   current?: DamRecord,
-): { patch: Partial<DamRecord>; replaced: string[] } {
+  fresh?: FreshSettings,
+): { patch: Partial<DamRecord>; replaced: string[]; otherDam: boolean } {
   const asOf = data.nidSource.fetchedUtc.slice(0, 10);
   const dwr = data.dwr.get(d.nid);
   const h = heightFor(d, dwr);
@@ -432,7 +439,7 @@ export function prefillPatch(
   };
   const replaced = ["name", "nid", "county", "year", "lat", "lon", "heightFt", "lengthFt", "storageAcFt", "drainageMi2"];
   replaced.push("crestFt", "streambedFt", "demCrestFt", "statedDatum", "spillwayFt", "normalPoolFt");
-  const otherDam = !current || (current.nidId ?? current.nid) !== d.nid;
+  const otherDam = !isSameDam(d, current);
   if (otherDam) {
     Object.assign(patch, {
       surfaceAreaAc: undefined,
@@ -447,14 +454,25 @@ export function prefillPatch(
       receptors: [],
       receptorSource: "nd911",
       nd911AutoAdded: undefined,
+      nd911Removed: undefined,
+      nd911RemovedPartial: undefined,
+      nd911RunKey: undefined,
       nd911: undefined,
       judgmentAsProbable: false,
     } as Partial<DamRecord>);
     if (current?.surfaceAreaAc != null) replaced.push("surfaceAreaAc");
     if (current?.classOfRecord) replaced.push("classOfRecord");
     if (current?.geometry) replaced.push("geometry");
+    // Only over a record that exists: a new one is spread under this patch with its shared defaults already set.
+    if (current) {
+      // The structures on it, a typed reach length and the judgment-zone option go too (above): said, not silent.
+      replaced.push(...ownCleared(current));
+      const reset = otherDamReset(current, fresh);
+      Object.assign(patch, reset.patch);
+      replaced.push(...reset.replaced);
+    }
   }
-  return { patch, replaced };
+  return { patch, replaced, otherDam };
 }
 
 /** The confirm dialog's text. */

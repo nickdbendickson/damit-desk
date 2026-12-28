@@ -26,6 +26,7 @@ from damit_desktop.algorithms import HandoffConfig, find_damit_cli, load_config
 from damit_desktop.hazard_class import class_ordinal
 from damit_desktop import profile as desk_profile
 from damit_desktop.handoff import (
+    dam_folder_name,
     handoff_ids,
     nid_problem,
     HandoffError,
@@ -3398,7 +3399,9 @@ def run_download_dem(dam: dict, options: dict, work: str | None, log, cancel: th
     area = dem_area(dam, options, log)
     if area is None:
         return {"ok": False, "stopped": True, "work": str(root), "folder": ""}
-    dam_id = safe_name(str(dam.get("nid") or dam.get("id") or "dam"))
+    # The dam's own folder name (handoff.dam_folder_name), never what the NID box holds: every dam whose box said NEW
+    # shared <work>/dem/NEW, DAM_ID=NEW and, for the lidar tiles, another dam's <work>/dams/NEW (DWR_Plugins #811).
+    dam_id = dam_folder_name(dam)
     out_dir = root / "dem" / dam_id
     out_dir.mkdir(parents=True, exist_ok=True)
     n = dem_fetch.cells_of(dem_fetch.snap(area["extent"], cell), cell)
@@ -3515,7 +3518,8 @@ def run_download_landcover(dam: dict, options: dict, work: str | None, log, canc
     area = landcover_area(dam, options, log)
     if area is None:
         return {"ok": False, "stopped": True, "work": str(root), "folder": ""}
-    dam_id = safe_name(str(dam.get("nid") or dam.get("id") or "dam"))
+    # The dam's own folder name, as Download DEM: never the NID box's placeholder.
+    dam_id = dam_folder_name(dam)
     box = landcover.snap(area["extent"])
     tag = "_".join(f"{v:.0f}" for v in box).replace("-", "m")
     out = root / "landcover" / dam_id / f"{dam_id}_nlcd2021_{tag}.tif"

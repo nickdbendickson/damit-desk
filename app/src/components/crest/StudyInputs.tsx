@@ -11,6 +11,7 @@ import { useDemCheck, useDemSource } from "./use-run-setup";
 import { crestApiHeaders, hasDesktopServer } from "@/lib/crest/desktop-server";
 import { handoffDam } from "@/lib/crest/handoff";
 import { useProfile } from "@/lib/crest/profile";
+import { siteOf } from "@/lib/crest/refill";
 import { useRunStore } from "@/lib/crest/run-store";
 import { sharedNow } from "@/lib/crest/settings-store";
 import { useDesk } from "@/lib/crest/store";
@@ -30,7 +31,7 @@ import type { DamRecord } from "@/lib/crest/types";
 
 const small = "inline-flex h-8 items-center rounded-sm border border-line bg-paper px-3 text-xs disabled:cursor-not-allowed disabled:opacity-50";
 
-type LcJob = { id: string; done: boolean; ok: boolean; log: string };
+type LcJob = { id: string; damId: string; done: boolean; ok: boolean; log: string };
 
 /** NOAA Atlas 14 at the dam: fetched when the record has none (and there is a desk server), then kept on it. */
 function useRainfall(dam: DamRecord): string | null {
@@ -86,7 +87,7 @@ export function StudyInputs({ dam, compact = false }: { dam: DamRecord; compact?
       });
       if (!r.ok) throw new Error(((await r.json().catch(() => ({}))) as { error?: string }).error ?? `HTTP ${r.status}`);
       const { id } = (await r.json()) as { id: string };
-      setJob({ id, done: false, ok: false, log: "Starting…" });
+      setJob({ id, damId: dam.id, done: false, ok: false, log: "Starting…" });
     } catch (e) {
       setLcErr(`The download did not start: ${(e as Error).message}`);
     }
@@ -94,16 +95,16 @@ export function StudyInputs({ dam, compact = false }: { dam: DamRecord; compact?
 
   useEffect(() => {
     if (!job || job.done) return;
-    const damId = dam.id;
     const t = window.setInterval(async () => {
       try {
         const f = (await (await fetch(`/api/job?id=${job.id}`, { headers: crestApiHeaders() })).json()) as Record<string, unknown>;
-        const next: LcJob = { id: job.id, done: Boolean(f.done), ok: Boolean(f.ok), log: String(f.log ?? "") };
+        const next: LcJob = { id: job.id, damId: job.damId, done: Boolean(f.done), ok: Boolean(f.ok), log: String(f.log ?? "") };
         setJob(next);
         if (!next.done) return;
         window.clearInterval(t);
         if (next.ok && typeof f.landcover === "string") {
-          updateDam(damId, {
+          // The dam it was started for, whichever is open now.
+          updateDam(job.damId, {
             landcover: {
               path: f.landcover,
               use: true,
@@ -122,13 +123,16 @@ export function StudyInputs({ dam, compact = false }: { dam: DamRecord; compact?
       }
     }, 1000);
     return () => window.clearInterval(t);
-  }, [job, dam.id, updateDam]);
+  }, [job, updateDam]);
 
   const getCrossings = useCallback(async () => {
     const { id, lat, lon } = dam;
     if (lat == null || lon == null) return;
     setXingErr(null);
     setXingBusy(true);
+    // Saved only while the record is still this dam at this point (refill.ts siteOf): not after "Apply to this
+    // record" with another dam, or a moved location.
+    const site = siteOf(dam);
     try {
       const q = new URLSearchParams({ lat: String(lat), lon: String(lon) });
       const box = demCheck?.ok ? demCheck.extent_lonlat : null;
@@ -136,7 +140,8 @@ export function StudyInputs({ dam, compact = false }: { dam: DamRecord; compact?
       if (dam.streamstats?.drainageMi2 != null) q.set("drainageMi2", String(dam.streamstats.drainageMi2));
       const raw = (await (await fetch(`/api/crossings?${q}`, { headers: crestApiHeaders() })).json()) as { error?: string };
       const parsed = parseCrossings(raw);
-      if (parsed) updateDam(id, { crossings: parsed });
+      if (siteOf(useDesk.getState().dams.find((d) => d.id === id)) !== site) setXingErr("the dam or its location changed while the streams were looked up, so the answer was not kept. Look them up again.");
+      else if (parsed) updateDam(id, { crossings: parsed });
       else setXingErr(String(raw?.error ?? "no streams came back"));
     } catch {
       setXingErr("the desk server did not answer");

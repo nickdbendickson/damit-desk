@@ -1,10 +1,10 @@
 import { downstreamDirection, toLocal, type XY } from "./aoi.ts";
 import { csvCell } from "./csv.ts";
-import { damLocation } from "./engine.ts";
+import { damLocation, elevationsMissing } from "./engine.ts";
 import { DEPTH_BANDS, exportFloodStripGeoJson, exportFloodStripKml, type FloodStrip } from "./floodstrip.ts";
-import { bboxContains, padBbox, plssKmlLines, plssProperties, stripBbox, type Bbox, type PlssTable } from "./plss.ts";
-import { fetchNsi, NSI_ID_PREFIX, NSI_OFFLINE, structureSource } from "./nsi.ts";
-import type { Analysis, DamRecord, ReceptorSeed } from "./types.ts";
+import { bboxContains, bboxUnion, padBbox, plssKmlLines, plssProperties, stripBbox, type Bbox, type PlssTable } from "./plss.ts";
+import { fetchNsi, NSI_ID_PREFIX, NSI_MAX_DEG2, NSI_OFFLINE, nsiBbox, structureSource } from "./nsi.ts";
+import type { Analysis, DamRecord, HomesGap, ReceptorSeed, ResultsOfRecord } from "./types.ts";
 
 /**
  * ND NG911 Site/Structure Address Points near the flood strip (PierreD, 2026-10-30: "is it possible to show the 911
@@ -15,8 +15,11 @@ import type { Analysis, DamRecord, ReceptorSeed } from "./types.ts";
  * below are requested; the points that come back are saved on the dam record, so the map, the list and the exports
  * keep working offline afterwards. Nothing statewide is bundled.
  *
- * The points only inform: they never change the desk screen by themselves. "Add as structures for review" turns
- * chosen points into receptor seeds that the user then classifies (habitable or not), and they can be removed again.
+ * On a sample or hand-made dam the points only inform: "Add as structures for review" turns chosen points into receptor
+ * seeds that the user then classifies (habitable or not), and they can be removed again. On a picked dam (pickedDam:
+ * these address points in North Dakota, the NSI structures of nsi.ts in any other state) the ones inside the flood are
+ * the screen's structures: the desk adds them, again when a later flood reaches more, and one that is inside but not
+ * on the record holds the screen (nd911Gap) unless the user left it out.
  */
 
 export const ND911_LAYER =
@@ -290,13 +293,20 @@ export async function fetchNd911(
   };
 }
 
-/** The lookup for this dam's structure source: NSI structures outside ND, the ND 911 address points in ND. */
-export function fetchStructures(
-  dam: Pick<DamRecord, "receptorSource" | "nd911">,
-  area: FloodStrip | Bbox,
-  fetchFn?: Fetch,
-): Promise<Nd911Cache> {
-  return structureSource(dam) === "nsi" ? fetchNsi(area, fetchFn) : fetchNd911(area, fetchFn);
+/**
+ * The lookup for this dam's structure source: NSI structures outside ND, the ND 911 address points in ND. While the
+ * run of record counts as checked (nd911RunMark), the box also covers the saved one, which held the run's flood when
+ * it was checked: a lookup for the desk's own flood alone took its place, and a structure new in the run's flood was
+ * then never compared with it (untestedInRun). Where that is more than the NSI service answers, the flood's box alone
+ * is asked for, and nd911LookupPatch takes the mark back.
+ */
+export function fetchStructures(dam: DamRecord, area: FloodStrip | Bbox, fetchFn?: Fetch): Promise<Nd911Cache> {
+  const nsi = structureSource(dam) === "nsi";
+  const need = Array.isArray(area) ? area : nsi ? nsiBbox(area) : nd911Bbox(area);
+  const rec = dam.resultsOfRecord;
+  const both = dam.nd911 && rec && dam.nd911RunKey === nd911RunMark(dam, rec) ? bboxUnion(dam.nd911.bbox, need) : need;
+  if (!nsi) return fetchNd911(both, fetchFn);
+  return fetchNsi((both[2] - both[0]) * (both[3] - both[1]) > NSI_MAX_DEG2 ? need : both, fetchFn);
 }
 
 // ---- geometry ------------------------------------------------------------------------------------------------
@@ -327,6 +337,24 @@ export function bandAt(area: FloodStrip, lon: number, lat: number): { id: string
   return best ? { id: best.id, label: best.label } : null;
 }
 
+type Band = { id: string; label: string } | null;
+const BANDS = new WeakMap<FloodStrip, WeakMap<Nd911Cache, Band[]>>();
+
+/**
+ * The band of `area` each point of a saved lookup falls in (bandAt), in the lookup's order. Worked out once for one
+ * flood and one lookup, and kept by the identity of the two: a built terrain layer, a run's strip and the saved lookup
+ * stay the same objects while the record is edited, and the desk checks the structures against the flood on every
+ * edit, on every step (desk.tsx useHomesGap). The point-in-polygon tests are the slow part of that, and an NSI lookup
+ * near a town holds thousands of structures. Neither object is ever changed in place.
+ */
+export function nd911Bands(area: FloodStrip, cache: Nd911Cache): Band[] {
+  let byCache = BANDS.get(area);
+  if (!byCache) BANDS.set(area, (byCache = new WeakMap()));
+  let bands = byCache.get(cache);
+  if (!bands) byCache.set(cache, (bands = cache.points.map((p) => bandAt(area, p.lon, p.lat))));
+  return bands;
+}
+
 function frame(dam: DamRecord, area: FloodStrip) {
   const loc = damLocation(dam) ?? { lon: area.properties.breach_lon, lat: area.properties.breach_lat };
   const o = { lon: area.properties.breach_lon, lat: area.properties.breach_lat };
@@ -345,8 +373,9 @@ export function nd911Table(dam: DamRecord, area: FloodStrip, cache: Nd911Cache, 
   const added = new Set(dam.receptors.filter((r) => r.id.startsWith(ND911_SEED_PREFIX)).map((r) => r.id));
   const rows: Omit<Nd911Row, "order">[] = [];
   const outside: Nd911Point[] = [];
-  for (const p of cache.points) {
-    const band = bandAt(area, p.lon, p.lat);
+  const bands = nd911Bands(area, cache);
+  for (const [i, p] of cache.points.entries()) {
+    const band = bands[i];
     if (!band) {
       outside.push(p);
       continue;
@@ -439,7 +468,56 @@ export function nd911Seed(row: Nd911Row, result: Pick<Analysis, "flood">): Recep
     padFt: 0,
     source: "nd911",
     sourceRef: row.nguid,
+    // The point's own place: an imported run is read here, not where the desk's straight valley puts the seed.
+    lon: row.lon,
+    lat: row.lat,
   };
+}
+
+/**
+ * Where a home made from a 911 address point or an NSI structure really is: the seed's own lon/lat, or, on a record
+ * saved before the seeds kept it (2026-12-26), the point of the saved lookup it was made from (by the seed id, which
+ * also finds a point with no site id; else by the site id the seed carries). Null when neither has it, and for a seed
+ * that is not from a looked-up point.
+ */
+export function nd911Location(dam: Pick<DamRecord, "nd911">, seed: ReceptorSeed): { lon: number; lat: number } | null {
+  if (seed.source !== "nd911") return null;
+  if (Number.isFinite(seed.lon) && Number.isFinite(seed.lat)) return { lon: seed.lon!, lat: seed.lat! };
+  const points = dam.nd911?.points ?? [];
+  const p = points.find((q) => seedId(q.nguid, q.lon, q.lat) === seed.id) ?? (seed.sourceRef ? points.find((q) => q.nguid === seed.sourceRef) : undefined);
+  return p && Number.isFinite(p.lon) && Number.isFinite(p.lat) ? { lon: p.lon, lat: p.lat } : null;
+}
+
+/**
+ * True when a new lookup holds a structure that the run of record was never tested with: not in the saved lookup at
+ * that place, not on the record and not left out. Only inside the saved lookup's box: the run was marked when its own
+ * flood lay inside it (nd911State "ready"), and every lookup since covered that box (fetchStructures), so what a
+ * larger box adds outside is not in that flood. A new lookup that does not cover the saved box says nothing about the
+ * rest of it, so the run counts as not tested then too.
+ */
+function untestedInRun(dam: DamRecord, cache: Nd911Cache): boolean {
+  const old = dam.nd911;
+  if (!old || !bboxContains(cache.bbox, old.bbox)) return true;
+  const idOf = (p: Nd911Cache["points"][number]) => seedId(p.nguid, p.lon, p.lat);
+  const placeOf = (p: Nd911Cache["points"][number]) => `${idOf(p)} ${p.lon.toFixed(5)} ${p.lat.toFixed(5)}`;
+  const tested = new Set(old.points.map(placeOf));
+  const known = new Set([...dam.receptors.map((r) => r.id), ...(dam.nd911Removed ?? [])]);
+  return cache.points.some((p) => !known.has(idOf(p)) && !tested.has(placeOf(p)) && bboxContains(old.bbox, [p.lon, p.lat, p.lon, p.lat]));
+}
+
+/**
+ * A finished lookup saved on the record. The homes already added take their location from the old one first. A checked
+ * run's mark (nd911RunKey) is taken back when the lookup brings a structure the run was not tested with: with its
+ * rasters not loaded the run can not be tested again, and the dam read Low with that structure inside its flood. With
+ * them loaded, nd911Check tests it at once and writes the mark again.
+ */
+export function nd911LookupPatch(dam: DamRecord, cache: Nd911Cache): Partial<DamRecord> {
+  const receptors = dam.receptors.map((r) => {
+    const at = Number.isFinite(r.lon) && Number.isFinite(r.lat) ? null : (nd911Location(dam, r) ?? nd911Location({ nd911: cache }, r));
+    return at ? { ...r, ...at } : r;
+  });
+  const unmark = dam.nd911RunKey !== undefined && untestedInRun(dam, cache);
+  return { nd911: cache, ...(unmark ? { nd911RunKey: undefined } : {}), ...(receptors.some((r, i) => r !== dam.receptors[i]) ? { receptors } : {}) };
 }
 
 /** Receptors with the chosen rows added (rows already added are left as they are). */
@@ -455,19 +533,164 @@ export function removeNd911Seeds(receptors: ReceptorSeed[], ids?: string[]): Rec
   return receptors.filter((r) => !(r.source === "nd911" && (!only || only.has(r.id))));
 }
 
-/** True when a picked dam (receptorSource "nd911" for ND, "nsi" elsewhere) should look its structures up without a
- * click. */
-export function wantsNd911Lookup(dam: DamRecord, state: Nd911State): boolean {
-  return (dam.receptorSource === "nd911" || dam.receptorSource === "nsi") && !dam.nd911AutoAdded && state.state === "lookup";
+/**
+ * A dam picked from an inventory: the desk looks its structures up itself, the ND 911 address points for a North
+ * Dakota dam (receptorSource "nd911") and the NSI structures anywhere else ("nsi"). Both are kept the same way.
+ */
+export const pickedDam = (dam: Pick<DamRecord, "receptorSource">): boolean => dam.receptorSource === "nd911" || dam.receptorSource === "nsi";
+
+/** The desk may add homes to this record by itself: the first time, and later only when what the user took out is known. */
+const mayAutoAdd = (dam: DamRecord) => pickedDam(dam) && (!dam.nd911AutoAdded || (dam.nd911Removed != null && !dam.nd911RemovedPartial));
+
+/** The listed homes the screen does not have: not on the record, and not left out by the user. */
+export function nd911Pending(dam: DamRecord, table: Nd911Table): Nd911Row[] {
+  const out = new Set(dam.nd911Removed ?? []);
+  return table.rows.filter((r) => !r.added && !out.has(seedId(r.nguid, r.lon, r.lat)));
 }
 
 /**
- * For a picked ND dam: once the points are listed, add every point inside the strip as a receptor seed (once; later
- * removals and classifications stick). Null when there is nothing to do.
+ * True when a picked dam should look its structures up without a click: the first time, and again when the flood has
+ * grown past the box that was looked up.
+ */
+export function wantsNd911Lookup(dam: DamRecord, state: Nd911State): boolean {
+  return mayAutoAdd(dam) && state.state === "lookup";
+}
+
+/**
+ * For a picked dam: once the points are listed, add every point inside the flood as a receptor seed. A later flood
+ * (a terrain layer, a changed input, an imported run) adds the homes it newly reaches; removals and classifications
+ * stick. Null when there is nothing to do.
  */
 export function nd911AutoPatch(dam: DamRecord, state: Nd911State, result: Pick<Analysis, "flood">): Partial<DamRecord> | null {
-  if ((dam.receptorSource !== "nd911" && dam.receptorSource !== "nsi") || dam.nd911AutoAdded || state.state !== "ready") return null;
-  return { receptors: addNd911Seeds(dam.receptors, state.table.rows, result), nd911AutoAdded: true };
+  if (!mayAutoAdd(dam) || state.state !== "ready") return null;
+  const rows = nd911Pending(dam, state.table);
+  if (dam.nd911AutoAdded && rows.length === 0) return null;
+  return { receptors: addNd911Seeds(dam.receptors, rows, result), nd911AutoAdded: true, nd911Removed: dam.nd911Removed ?? [] };
+}
+
+/**
+ * The record with new receptors and the user's left-out list. On a record saved without a list (nd911Removed in
+ * types.ts) the list is partial until nothing listed is in doubt: what the user leaves out is kept, the other homes
+ * stay counted by nd911Gap, and the desk adds none by itself.
+ */
+function withRemoved(dam: DamRecord, receptors: ReceptorSeed[], removed: Set<string>, table: Nd911Table | null): Partial<DamRecord> {
+  if (!pickedDam(dam)) return { receptors };
+  const have = new Set(receptors.map((r) => r.id));
+  const settled = !!table && table.rows.every((r) => [have, removed].some((s) => s.has(seedId(r.nguid, r.lon, r.lat))));
+  const partial = (!dam.nd911Removed || !!dam.nd911RemovedPartial) && !settled;
+  return { receptors, nd911Removed: [...removed], nd911RemovedPartial: partial || undefined };
+}
+
+/** The user adds these listed homes (back). */
+export function nd911AddPatch(dam: DamRecord, rows: Nd911Row[], result: Pick<Analysis, "flood">, table: Nd911Table | null): Partial<DamRecord> {
+  const removed = new Set(dam.nd911Removed ?? []);
+  for (const r of rows) removed.delete(seedId(r.nguid, r.lon, r.lat));
+  return withRemoved(dam, addNd911Seeds(dam.receptors, rows, result), removed, table);
+}
+
+/** The user takes these homes out, or leaves out ones that were never added (seed ids; all the looked-up homes by default). */
+export function nd911LeaveOutPatch(dam: DamRecord, ids: string[] | undefined, table: Nd911Table | null): Partial<DamRecord> {
+  const out = ids ?? dam.receptors.filter((r) => r.source === "nd911").map((r) => r.id);
+  return withRemoved(dam, removeNd911Seeds(dam.receptors, out), new Set([...(dam.nd911Removed ?? []), ...out]), table);
+}
+
+/**
+ * Which imported run this is, by what its files hold: the same run imported again keeps its key, in whatever order
+ * its files were picked.
+ */
+export function nd911RunKey(ref: ResultsOfRecord): string {
+  const s = ref.stats;
+  return JSON.stringify([ref.source, ref.label, [...ref.files].sort(), ref.crs, s.cells, s.wetAcAll, s.peakDepthAllFt]);
+}
+
+/**
+ * The mark a checked run leaves on the record (DamRecord.nd911RunKey): which run (nd911RunKey), and the dam point and
+ * downstream direction its flood was cut at. A run's flood is its wet cells below the dam line (results.ts
+ * stripFromGrid), so with the dam point moved or the direction turned the same rasters give another flood. The mark
+ * then no longer matches, and the run counts as not checked until its rasters are loaded and tested again.
+ */
+export function nd911RunMark(dam: DamRecord, rec: ResultsOfRecord): string {
+  const at = damLocation(dam);
+  const u = at ? downstreamDirection(dam.geometry, at).u : null;
+  const r = (v: number, per: number) => Math.round(v * per) / per;
+  return JSON.stringify([nd911RunKey(rec), at ? [r(at.lon, 1e6), r(at.lat, 1e6)] : null, u ? [r(u[0], 1e3), r(u[1], 1e3)] : null]);
+}
+
+/**
+ * How the run of record's own flood stands in this session (results.ts recordFlood): "own" when it is the flood shown
+ * and the structures are tested against it, else why it is not.
+ */
+export type RunFlood = "own" | "building" | "empty" | "other" | "absent";
+
+/** Why the structures inside the run of record's flood are not checked, by what keeps its own flood from being shown. */
+const NOT_CHECKED: Record<Exclude<RunFlood, "own">, string> = {
+  absent: "are not checked: the run's rasters are not loaded, so it is not known whether it reaches structures that are not on this record. Import the run again on Results, then open the Flood step.",
+  other:
+    "are not checked: the run loaded in this session is not the run on this record (a check on Results keeps it from becoming the record), so it is not known whether the run on this record reaches structures that are not on it. Import that run again on Results, then open the Flood step.",
+  empty:
+    "are not checked: the run gives no flood strip below the dam (no dam location, no cell 0.1 ft deep or more downstream of it, or the strip could not be built), so there is nothing to test them against. Check the dam location and the downstream direction, then import the run again on Results.",
+  building: "are not checked yet: the run is being read and its flood strip built.",
+};
+
+/**
+ * What the screen of a picked dam is missing after its first lookup, or null when every home inside the flood is on the
+ * record or was left out by the user. `state` is the list against the flood shown now, `against` its name, `fromRun`
+ * whether that flood is the run of record's own, and `flood` why it is not when a run is the record (rasters not
+ * loaded, unless said otherwise). The words name the dam's own source (911 address points or NSI structures).
+ */
+export function nd911Gap(dam: DamRecord, state: Nd911State, against: string, fromRun: boolean, flood?: RunFlood | null): HomesGap | null {
+  if (!pickedDam(dam) || !dam.nd911AutoAdded || elevationsMissing(dam)) return null;
+  const source = structureSource(dam);
+  const points = structureWords(dam).noun;
+  const rec = dam.resultsOfRecord;
+  if (rec && !fromRun) {
+    if (dam.nd911RunKey === nd911RunMark(dam, rec)) return null;
+    const why = `The structures inside the ${rec.label} flood ${NOT_CHECKED[flood && flood !== "own" ? flood : "absent"]}`;
+    return { homes: null, against, why, source };
+  }
+  if (state.state === "none")
+    return { homes: null, against, source, why: `There is no flood strip to test the ${points} against, so structures the flood reaches may be missing from the screen. Check the dam location and the downstream direction.` };
+  if (state.state !== "ready")
+    return { homes: null, against, source, why: `The ${against} reaches past the ${points} saved with this dam, so structures there are not screened and how many is not known. Look them up on the Flood step.` };
+  const n = nd911Pending(dam, state.table).length;
+  return n ? { homes: n, against, source } : null;
+}
+
+/** True when `loaded` (the run loaded in this session, as results-flow.ts refFromRun reads it) is the run the record names. */
+export function sameRun(rec: ResultsOfRecord | undefined, loaded: ResultsOfRecord | null | undefined): boolean {
+  return !!rec && !!loaded && nd911RunKey(rec) === nd911RunKey(loaded);
+}
+
+/**
+ * The check the desk makes on every step for a picked dam after its first lookup (desk.tsx useHomesGap): the gap
+ * against the flood shown now (nd911Gap), and `runKey`, what the record's checked-run mark (DamRecord.nd911RunKey)
+ * is after this check. The desk writes it when it differs from the record's.
+ *
+ * Only a test against the run of record's own flood changes the mark. `fromRun` is true only when the flood shown is
+ * the strip of the run the record names (sameRun), cut at the dam point and direction the record has now, not of
+ * another run loaded over it that a check keeps from becoming the record (results.ts recordFlood "own"). `flood` is
+ * that state, for the hold's words when it is not.
+ * - Nothing missing: the run is marked (nd911RunMark), so the next session, with the rasters not loaded, has no hold.
+ * - Structures missing: the mark is taken back. A run marked earlier whose flood now reaches structures that are not
+ *   on the record (a lookup renewed, a record saved without its left-out list) held in this session only, and read
+ *   Low in the next one with those structures still off the record.
+ * - Nothing tested: the mark stays as it was. "No gap" is not a test: nd911Gap also says nothing while the
+ *   elevations are blank (nothing is computed then), and a flood with nothing in it holds every lookup box.
+ */
+export function nd911Check(
+  dam: DamRecord,
+  area: FloodStrip | null,
+  online: boolean,
+  against: string,
+  fromRun: boolean,
+  flood?: RunFlood | null,
+): { gap: HomesGap | null; runKey: string | undefined } {
+  const mark = dam.nd911RunKey;
+  if (!pickedDam(dam) || !dam.nd911AutoAdded) return { gap: null, runKey: mark };
+  const gap = nd911Gap(dam, nd911State(dam, area, online, against), against, fromRun, flood);
+  const rec = dam.resultsOfRecord;
+  if (!fromRun || !rec || elevationsMissing(dam) || !area?.features.length) return { gap, runKey: mark };
+  return { gap, runKey: gap ? undefined : nd911RunMark(dam, rec) };
 }
 
 // ---- exports ------------------------------------------------------------------------------------------------

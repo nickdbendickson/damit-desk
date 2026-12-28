@@ -3,7 +3,9 @@
  * (GET /api/jobs), which running job to reattach to after a reload, the request path of a job kind, and which typed
  * raster paths belong to a dam's own folder. Pure functions; desk.tsx does the fetching.
  */
+import { isPlaceholderNid } from "./nid-dams.ts";
 import type { ReadyRow, RunFields } from "./run-setup.ts";
+import type { DamRecord } from "./types.ts";
 
 export type JobState = "running" | "ok" | "failed" | "cancelled" | "partial";
 
@@ -81,6 +83,43 @@ export function damFolderName(id: string): string {
   return id.replace(/[^\w\- ]+/g, "_").trim() || "dam";
 }
 
+/**
+ * The names this dam's own folder under <work>/dams can have: the record's id, and the id in its NID box or from its
+ * NID pick (the desk server files a dam under its NID ID, in the North Dakota profile a DWR id, else the record's own
+ * id: handoff.py dam_folder_name). Never the "NEW" placeholder: <work>/dams/NEW is where an older desk put every dam
+ * added by hand, so a file in it may be another dam's and is asked about like any other foreign path.
+ */
+export function damFolderKeys(dam: Pick<DamRecord, "id" | "nid" | "nidId">): string[] {
+  const boxed = [dam.nid ?? "", dam.nidId ?? ""].filter((k) => k.trim() && !isPlaceholderNid(k));
+  return [...new Set([dam.id, ...boxed])];
+}
+
+/**
+ * The key a dam's run times are kept under on this computer (GET /api/estimate `dam`): what is in its NID box
+ * (trimmed), else the record's own id, as the desk server keeps them (jobtimes.py dam_key). Never the "NEW"
+ * placeholder, which every dam added by hand on an older desk shares: under it a second new dam's estimate read "this
+ * dam's last run here" for the first dam's run. A box that holds only spaces is blank, for the same reason.
+ *
+ * Both sides take the same blanks off the ends of the box (keyBlank), or the page asks under one key and the server
+ * keeps the run under another, and the estimate never reads "this dam's last run here".
+ */
+export function runTimeKey(dam: Pick<DamRecord, "id" | "nid">): string {
+  const box = String(dam.nid || "");
+  let a = 0;
+  let b = box.length;
+  while (a < b && keyBlank(box[a])) a++;
+  while (b > a && keyBlank(box[b - 1])) b--;
+  const nid = box.slice(a, b);
+  return (nid && !isPlaceholderNid(nid) ? nid : "") || dam.id;
+}
+
+/**
+ * A blank at an end of the NID box, to the page and to the desk server alike: what trim() takes off, and U+001C to
+ * U+001F and U+0085, which only Python's str.strip() does. jobtimes.py adds the byte order mark (U+FEFF), which only
+ * trim() does. One character at a time, so no control character has to be written into a pattern.
+ */
+const keyBlank = (c: string) => c.trim() === "" || (c >= "\u001c" && c <= "\u001f") || c === "\u0085";
+
 const parts = (p: string) => p.replace(/\\/g, "/").split("/").filter(Boolean);
 
 /** True when `path` is inside <work>/dams/<one of the dam's folder names>/ (case-insensitive, either slash). */
@@ -147,6 +186,25 @@ export function flagOf(list: ForeignRaster[]): FlaggedRasters {
   const out: FlaggedRasters = {};
   for (const f of list) out[f.key] = f.path;
   return out;
+}
+
+/**
+ * A record filled with another dam ("Apply to this record"): the typed raster paths that go with the first dam. Every
+ * one outside the new dam's own folder, <work>/dams/<its NID ID>; the record's own id is not its folder here, since
+ * what was filed under it was the first dam's. The picker clears them (run-store.ts clearRefillRasters).
+ */
+export function refillRasters(fields: Pick<RunFields, RasterKey>, nid: string | undefined): FlaggedRasters {
+  const key = (nid ?? "").trim();
+  return flagOf(foreignRasters(fields, key && !isPlaceholderNid(key) ? [key] : []));
+}
+
+/**
+ * The confirm dialog's entries for "Apply to this record": the picker's own (prefillPatch `replaced`), and
+ * "rasterPaths" (refill.ts REFILL_LABEL) when the fill is another dam and the run panel holds raster paths typed for
+ * the first one. `fields` is the record's run-panel fields, absent when it has none.
+ */
+export function refillListed(replaced: string[], otherDam: boolean, fields: Pick<RunFields, RasterKey> | undefined, nid: string | undefined): string[] {
+  return otherDam && fields && Object.keys(refillRasters(fields, nid)).length ? [...replaced, "rasterPaths"] : replaced;
 }
 
 /** The flagged paths not answered yet: still in their field as they were flagged (a path typed again or changed since

@@ -144,6 +144,21 @@ def find_boann_root(profile_dir: Path | None, profile: str, environ=None) -> Pat
     return None
 
 
+def study_folder(root: Path, dam: dict, log) -> tuple[str, Path]:
+    """(the dam's folder name, <work>/dams/<name>): where a storm or river study of this dam goes, the folder the
+    hand-off writes its dam.json in (handoff.dam_folder_name).
+
+    Never named by what the NID box holds: every dam whose box said NEW had its study in <work>/dams/NEW, the second
+    dam's run over the first one's (DWR_Plugins #811). A dams/NEW left from then is not used, and the log says so."""
+    from damit_desktop.handoff import dam_folder_name, old_placeholder_folder_note
+
+    name = dam_folder_name(dam)
+    note = old_placeholder_folder_note(root, dam)
+    if note:
+        log(note)
+    return name, root / "dams" / name
+
+
 def run_storm(dam: dict, options: dict, work: str | None, log, cancel: threading.Event | None = None,
               runner=None) -> dict:
     """The "storm" job: build the Boann case for the dam's design storm and run it. options: duration, ari, hsg,
@@ -153,8 +168,7 @@ def run_storm(dam: dict, options: dict, work: str | None, log, cancel: threading
 
     dam = dam or {}
     root = q.work_dir(work)
-    dam_id = q.safe_name(str(dam.get("nid") or dam.get("id") or "dam"))
-    folder = root / "dams" / dam_id
+    dam_id, folder = study_folder(root, dam, log)
     out = folder / "storm"
     rain = dam.get("rainfall") if isinstance(dam.get("rainfall"), dict) else None
     fail = {"ok": False, "stopped": True, "work": str(root), "folder": str(folder)}
@@ -289,8 +303,7 @@ def run_river(dam: dict, options: dict, work: str | None, log, cancel: threading
 
     dam = dam or {}
     root = q.work_dir(work)
-    dam_id = q.safe_name(str(dam.get("nid") or dam.get("id") or "dam"))
-    folder = root / "dams" / dam_id
+    dam_id, folder = study_folder(root, dam, log)
     out = folder / "river"
     fail = {"ok": False, "stopped": True, "work": str(root), "folder": str(folder)}
     try:

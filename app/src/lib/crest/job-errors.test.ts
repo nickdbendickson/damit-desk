@@ -1,6 +1,7 @@
 // Errors that say what to do (job-errors.ts; field test 2026-12-01) and the run panel's jobs across dam switches and
 // reloads (run-jobs.ts): the log → cause / fix mapping, the job list, reattach, and per-dam raster paths.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import { explainFailure, firstErrorLine } from "./job-errors.ts";
@@ -126,6 +127,74 @@ describe("per-dam raster paths", () => {
     assert.equal(damFolderName("DWR-2801/x"), "DWR-2801_x");
     assert.ok(insideDamFolder("c:/w/DAMS/dwr-2801_x/run/a.tif", ["DWR-2801/x"]));
     assert.ok(!insideDamFolder("c:/w/dams/ND00199", ["ND00199"]));
+  });
+});
+
+describe("a dam added by hand: the NEW in its NID box is not its folder or its key", () => {
+  // DWR_Plugins #811: an older desk put "NEW" in the NID box of every dam added by hand, so <work>/dams/NEW held
+  // whichever of them ran last. The desk server files each one under its own id now (handoff.py dam_folder_name).
+  it("a path in <work>/dams/NEW is from another dam, for a dam whose NID box says NEW", async () => {
+    const { damFolderKeys, foreignRasters } = await import("./run-jobs.ts");
+    assert.deepEqual(damFolderKeys({ id: "desk-aaaaaa", nid: "NEW" }), ["desk-aaaaaa"]);
+    assert.deepEqual(damFolderKeys({ id: "desk-aaaaaa", nid: " new " }), ["desk-aaaaaa"]);
+    assert.deepEqual(damFolderKeys({ id: "desk-aaaaaa", nid: "" }), ["desk-aaaaaa"]);
+    assert.deepEqual(damFolderKeys({ id: "nid-nd00199-1", nid: "ND00199", nidId: "ND00199" }), ["nid-nd00199-1", "ND00199"]);
+    assert.deepEqual(damFolderKeys({ id: "desk-aaaaaa", nid: "", nidId: "ND00199" }), ["desk-aaaaaa", "ND00199"]);
+    assert.deepEqual(damFolderKeys({ id: "desk-aaaaaa", nid: "DWR-16431" }), ["desk-aaaaaa", "DWR-16431"]);
+    const fields = {
+      ...DEFAULT_RUN_FIELDS,
+      depth: "C:\\w\\dams\\NEW\\storm\\Depth (Max).tif",
+      velocity: "C:\\w\\dams\\desk-aaaaaa\\storm\\Velocity (Max).tif",
+    };
+    const found = foreignRasters(fields, damFolderKeys({ id: "desk-aaaaaa", nid: "NEW" }));
+    assert.deepEqual(found.map((f) => [f.key, f.folder]), [["depth", "NEW"]]);
+    assert.deepEqual(foreignRasters(fields, damFolderKeys({ id: "desk-bbbbbb", nid: "NEW" })).map((f) => f.key), ["depth", "velocity"]);
+  });
+
+  it("the run-time estimate of a dam is not kept under NEW", async () => {
+    const { runTimeKey } = await import("./run-jobs.ts");
+    // A box that holds only spaces is blank to the eye, and blank to the key.
+    for (const nid of ["NEW", " new ", "", " ", "   "]) assert.equal(runTimeKey({ id: "desk-aaaaaa", nid }), "desk-aaaaaa", JSON.stringify(nid));
+    assert.notEqual(runTimeKey({ id: "desk-aaaaaa", nid: "NEW" }), runTimeKey({ id: "desk-bbbbbb", nid: "NEW" }));
+    assert.notEqual(runTimeKey({ id: "desk-aaaaaa", nid: "  " }), runTimeKey({ id: "desk-bbbbbb", nid: "  " }));
+    // whatever else is in the NID box stays the key, as the desk server keeps it (jobtimes.py dam_key)
+    assert.equal(runTimeKey({ id: "desk-aaaaaa", nid: "ND00199" }), "ND00199");
+    assert.equal(runTimeKey({ id: "desk-aaaaaa", nid: " ND00199 " }), "ND00199");
+    assert.equal(runTimeKey({ id: "desk-aaaaaa", nid: "NEWDALE" }), "NEWDALE");
+    // The page and the desk server take the same blanks off the box, or the page asks for the estimate under one
+    // key and the server keeps the run under another. JS trim() and Python str.strip() are not the same set: a byte
+    // order mark (U+FEFF, as a paste from a file can bring) is blank to JS only, U+001C to U+001F and U+0085 to
+    // Python only. The same boxes and keys are in desktop/tests/test_new_dam_ids.py (RunTimeKeyTests).
+    const BOXES: [string, string][] = [
+      ["\ufeff", "desk-aaaaaa"],
+      ["\ufeffND00199", "ND00199"],
+      [" \ufeff ND00199\ufeff ", "ND00199"],
+      ["\u0085", "desk-aaaaaa"],
+      ["\u001c", "desk-aaaaaa"],
+      ["ND00199\u001f", "ND00199"],
+      ["\u001d\u001eND00199\u0085 ", "ND00199"],
+      ["\u00a0ND00199\u2003", "ND00199"],
+      ["\ufeffnew\u0085", "desk-aaaaaa"],
+      ["ND\u001f00199", "ND\u001f00199"],
+    ];
+    for (const [nid, key] of BOXES) assert.equal(runTimeKey({ id: "desk-aaaaaa", nid }), key, JSON.stringify(nid));
+    // A box that is not text cannot come in from a desk file (desk-file.ts shortText); one that did must not stop
+    // the estimate line with an error.
+    assert.equal(runTimeKey({ id: "desk-aaaaaa", nid: 199 as unknown as string }), "199");
+    assert.equal(runTimeKey({ id: "desk-aaaaaa", nid: 0 as unknown as string }), "desk-aaaaaa");
+  });
+
+  it("the desk asks for the estimate, and for another dam's rasters, by those keys", () => {
+    // Both rules above are only as good as their call sites: with `dam.nid || dam.id` back in either estimate line,
+    // or the record's id alone as its folder, every test of the rules still passed.
+    const src = (f: string) => readFileSync(new URL(`../../components/crest/${f}`, import.meta.url), "utf8");
+    for (const f of ["desk.tsx", "NewStudy.tsx"]) {
+      const s = src(f);
+      assert.match(s, /damKey=\{runTimeKey\(dam\)\}/, f);
+      assert.doesNotMatch(s, /damKey=\{dam\.(nid|id)\b/, f);
+    }
+    assert.match(src("desk.tsx"), /foreignRasters\(runFields\(dam\.id\), damFolderKeys\(\{ id: dam\.id, nid: dam\.nid, nidId: dam\.nidId \}\)\)/);
+    assert.doesNotMatch(src("desk.tsx"), /foreignRasters\(runFields\(dam\.id\), \[/);
   });
 });
 

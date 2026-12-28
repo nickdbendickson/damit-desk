@@ -9,14 +9,16 @@
  * The desk has no critical-facility, lifeline or environmental receptors, so FACILITIES / LIFELINES / ENVIRONMENT are
  * never written from here. A drawn downstream area goes as DOMAIN.
  *
- * Position, in order: the seed's own lon/lat ("mapped"); a 911 seed's address point from the NG911 cache ("911
- * address point"); else where the desk's straight valley puts it from the breach along the downstream direction
+ * Position, in order: a seed made from a 911 address point or an NSI structure at that point, which it keeps itself
+ * or, on an older record, takes from the saved lookup ("911 address point", nd911.ts nd911Location); any other seed's
+ * own lon/lat ("mapped"); else where the desk's straight valley puts it from the breach along the downstream direction
  * ("desk valley", schematic). A receptor none of these can place is skipped and listed with the reason.
  */
 import { downstreamDirection, fromLocal, toLocal, type XY } from "./aoi.ts";
 import { damLocation } from "./engine.ts";
 import { classifyAlgorithm, ND_ALGORITHMS } from "./handoff.ts";
 import { damChoice, handoffChoice, resolveChoice } from "./jurisdiction.ts";
+import { nd911Location } from "./nd911.ts";
 import { halfAt } from "./results.ts";
 import type { Analysis, ClassificationChoice, DamRecord, GeoJSONFeature, HazardResult, ReceptorSeed } from "./types.ts";
 
@@ -66,10 +68,13 @@ export function layerFor(kind: string): ClassifyLayer | null {
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const r7 = (v: number) => Math.round(v * 1e7) / 1e7;
 
+/**
+ * A looked-up home's point. It is named "911 address point" whether the seed keeps the location or the saved lookup
+ * has it: the place is the same, so a classify result does not read out of date when a seed takes its location back.
+ */
 function nd911Point(dam: DamRecord, seed: ReceptorSeed): [number, number] | null {
-  if (seed.source !== "nd911" || !seed.sourceRef) return null;
-  const p = dam.nd911?.points?.find((q) => q.nguid === seed.sourceRef);
-  return p && finite(p.lon) && finite(p.lat) ? [p.lon, p.lat] : null;
+  const p = nd911Location(dam, seed);
+  return p ? [p.lon, p.lat] : null;
 }
 
 /** The receptor layers and DOMAIN for damit:classify, from the record's seeds and the desk analysis' reach. */
@@ -88,8 +93,8 @@ export function classifyReceptors(dam: DamRecord, result: Pick<Analysis, "flood"
     const ranked = result.flood.receptors[i];
     let at: [number, number] | null = null;
     let placed: ReceptorPlacement = "mapped";
-    if (finite(seed.lon) && finite(seed.lat)) at = [seed.lon, seed.lat];
-    else if ((at = nd911Point(dam, seed))) placed = "911 address point";
+    if ((at = nd911Point(dam, seed))) placed = "911 address point";
+    else if (finite(seed.lon) && finite(seed.lat)) at = [seed.lon, seed.lat];
     else if (loc && u && ranked && finite(ranked.distanceKm)) {
       const x = ranked.distanceKm * 1000;
       const h = halfAt(result.flood.stations, ranked.distanceKm);

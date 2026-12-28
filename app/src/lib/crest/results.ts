@@ -4,9 +4,12 @@
  * Screen, PLSS list and Report use when a model run is the source of record.
  */
 import { rankReceptor, WET_FT } from "./acer.ts";
-import { downstreamDirection, fromLocal, type XY } from "./aoi.ts";
+import { downstreamDirection, fromLocal, toLocal, type XY } from "./aoi.ts";
 import { damLocation, screenReceptors } from "./engine.ts";
+import { nd911Location, type RunFlood, sameRun, structureWords } from "./nd911.ts";
+import { applyHolds, reviewHolds } from "./screen-holds.ts";
 import { bandFor, DEPTH_BANDS, type FloodStrip, type StripCommon, type StripFeature } from "./floodstrip.ts";
+import type { RunState } from "./results-store.ts";
 import type { Analysis, DamRecord, ReceptorKind, ReceptorSample, ResultSource, ResultsOfRecord, RunStats } from "./types.ts";
 
 export const SOURCE_LABEL: Record<ResultSource | "desk", string> = {
@@ -66,7 +69,8 @@ export function halfAt(stations: Analysis["flood"]["stations"], xKm: number) {
 }
 
 /**
- * Ground position of each record receptor: its own lon/lat when mapped, else the desk valley's place for it
+ * Ground position of each record receptor: its own lon/lat when mapped (for a home from a 911 address point or an NSI
+ * structure, that point: nd911.ts nd911Location), else the desk valley's place for it
  * (distance along the downstream direction from the breach, `lateral` across the desk half-width; -1 = left bank
  * looking downstream). Receptors with no breach location or direction are left out.
  */
@@ -76,8 +80,9 @@ export function receptorPoints(dam: DamRecord, result: Analysis): ResultPoint[] 
   const out: ResultPoint[] = [];
   dam.receptors.forEach((seed, i) => {
     const r = result.flood.receptors[i];
-    if (seed.lon != null && seed.lat != null && Number.isFinite(seed.lon) && Number.isFinite(seed.lat)) {
-      out.push({ id: seed.id, name: seed.name, kind: seed.kind, lon: seed.lon, lat: seed.lat, source: "receptor", placed: "mapped" });
+    const at = nd911Location(dam, seed) ?? seed;
+    if (at.lon != null && at.lat != null && Number.isFinite(at.lon) && Number.isFinite(at.lat)) {
+      out.push({ id: seed.id, name: seed.name, kind: seed.kind, lon: at.lon, lat: at.lat, source: "receptor", placed: "mapped" });
       return;
     }
     if (!loc || !u || !r) return;
@@ -177,6 +182,25 @@ export function disagreement(ranks: Partial<Record<ResultSource | "desk", Source
   return out;
 }
 
+/** A saved sample read farther than this (m) from a 911 or NSI home is not that home's depth. */
+const HOME_SAMPLE_M = 10;
+
+/**
+ * The run's saved sample for one receptor. A home from a 911 address point or an NSI structure that was added before
+ * the seeds kept their location (2026-12-26) was sampled where the desk's straight valley put it, which can be
+ * hundreds of metres from the house: such a sample is not used, and neither is one for a home whose location is on
+ * neither the seed nor the saved lookup.
+ */
+function sampleOf(dam: DamRecord, i: number, s: ReceptorSample | undefined): { s: ReceptorSample | undefined; lost: boolean } {
+  const seed = dam.receptors[i];
+  if (seed?.source !== "nd911") return { s, lost: false };
+  const at = nd911Location(dam, seed);
+  if (!at) return { s: undefined, lost: true };
+  if (!s) return { s, lost: false };
+  const [x, y] = toLocal(s.lon, s.lat, at);
+  return { s: Math.hypot(x, y) <= HOME_SAMPLE_M ? s : undefined, lost: false };
+}
+
 const DESK_LINES = [
   /^Velocities are desk estimates/,
   /^This is a desk screen on a schematic valley/,
@@ -184,14 +208,19 @@ const DESK_LINES = [
 
 /**
  * The analysis as the source of record sees it: the desk analysis unchanged, or the receptors ranked on the
- * imported raster's values and the screen rerun on them. Breach and hydrograph stay the desk's.
+ * imported raster's values and the screen rerun on them. Breach and hydrograph stay the desk's, and so do the desk's
+ * Review holds (screen-holds.ts): a run says how deep the water is at the receptors listed, not that the list, the
+ * crest or the elevations are right.
  */
 export function analysisOfRecord(dam: DamRecord, result: Analysis): { result: Analysis; ref: ResultsOfRecord | null; label: string } {
   const ref = dam.resultsOfRecord ?? null;
   if (!ref) return { result, ref: null, label: SOURCE_LABEL.desk };
   const byId = new Map(ref.samples.map((s) => [s.id, s]));
+  const homes = new Set(dam.receptors.filter((r) => r.source === "nd911").map((r) => r.id));
+  const lostWhy = `unresolved: this home's location is not saved with the record, look the ${structureWords(dam).noun} up again on the Flood step; not screened`;
   const receptors: Ranked[] = result.flood.receptors.map((r, i) => {
-    const k = rankSample(dam, i, byId.get(r.id), ref.label);
+    const { s, lost } = sampleOf(dam, i, byId.get(r.id));
+    const k = rankSample(dam, i, s, ref.label);
     return {
       ...r,
       depthFt: k.depthFt,
@@ -203,32 +232,42 @@ export function analysisOfRecord(dam: DamRecord, result: Analysis): { result: An
       wouldBe: null,
       zone: k.zone,
       ndClass: k.ndClass,
-      rankReason: k.reason,
+      rankReason: lost ? lostWhy : k.reason,
       needsJudgment: k.judgment,
     };
   });
-  // The desk holds the screen at Review when it ranked nothing (elevations missing, 911 points not looked up). With no
-  // receptor to rank on the run either, that hold stands: screening an empty list would read Low.
-  const held = !receptors.length && result.screen.level === "Review";
-  const screen = held
+  // The desk's holds reach the run's screen one of two ways. When the desk ranked nothing (elevations missing, an empty
+  // list) there is no receptor to rank on the run either: the desk's own screen stands, with the holds analyze() put on
+  // it. Otherwise the receptors are screened again on the run, and the holds are put back on that screen below.
+  const unranked = !receptors.length && result.screen.level === "Review";
+  const screen = unranked
     ? { ...result.screen, reasons: [...result.screen.reasons], judgment: [...result.screen.judgment] }
     : screenReceptors(receptors, dam.receptors, { judgmentAsProbable: dam.judgmentAsProbable ?? false });
   // The desk's own "Class of record" line goes too: it is written again below, with the screen's final label.
   screen.reasons = screen.reasons.filter((l) => !DESK_LINES.some((re) => re.test(l)) && !/^Class of record: /.test(l));
   const st = ref.stats;
   const source = `Source of record: ${ref.label}, imported ${ref.importedAt.slice(0, 10)} (${ref.files.length} file${ref.files.length === 1 ? "" : "s"}).`;
-  if (held) screen.reasons.push(`${source} No receptor is ranked on it while the desk holds the screen at Review.`);
+  if (unranked) screen.reasons.push(`${source} No receptor is ranked on it while the desk holds the screen at Review.`);
   else
     screen.reasons.push(
       `${source} Receptor depths are the raster's maximum depth at each receptor (no pad subtracted)${st.maxVelocityFps == null ? "; no velocity raster, so TM 11 zones use depth alone" : ""}.`,
     );
-  if (receptors.some((r, i) => dam.receptors[i] && dam.receptors[i].lon == null))
+  if (receptorPoints(dam, result).some((p) => p.placed === "desk valley" && !homes.has(p.id)))
     screen.reasons.push("Receptors without a mapped location are sampled where the desk's straight valley puts them, so a miss can be placement, not the model.");
   screen.reasons.push(
-    held
+    unranked
       ? "This screen is not an official hazard classification of record."
       : "This screen uses an imported model run. It is still not an official hazard classification of record.",
   );
+  const holds = reviewHolds(dam, result);
+  if (unranked) {
+    // The desk's screen names one hold and may leave another unsaid (analyze() says the crest off the DEM only when
+    // nothing else holds): every hold on the record is a reason here, as on a list that was ranked, each said once.
+    // The lines are compared as they are: the one desk sentence that says more than its hold (generic seeds with no
+    // direction) needs receptors on the list, and this branch has none.
+    const said = new Set(screen.reasons);
+    screen.reasons.unshift(...holds.map((h) => h.reason).filter((r) => !said.has(r)));
+  } else applyHolds(screen, holds, "on the imported run");
   if (dam.classOfRecord) {
     screen.classOfRecord = dam.classOfRecord;
     screen.reasons.unshift(`Class of record: ${dam.classOfRecord}. This screen (${screen.label}) is not the class of record.`);
@@ -305,6 +344,61 @@ export function recordChecks(
   if (stats.edgeWetCells > 0)
     out.push({ level: "warn", text: `${stats.edgeWetCells.toLocaleString("en-US")} wet cells touch the raster edge: the flood runs off the grid there.` });
   return out;
+}
+
+/** Raster checks plus the record checks (dam match, coverage, edge). */
+export function allChecks(dam: DamRecord, result: Analysis, run: Pick<RunState, "summary"> | undefined): Check[] {
+  const s = run?.summary;
+  if (!s) return [];
+  const out = [...s.checks];
+  if (s.stats) out.push(...recordChecks(dam, result, s.stats, s.runDam));
+  else out.push({ level: "error", text: "No breach location on this record, so the run cannot be placed or compared." });
+  return out;
+}
+
+/** A run loaded in this session as the record keeps it (DamRecord.resultsOfRecord), or null before it has numbers and samples. */
+export function refFromRun(dam: DamRecord, result: Analysis, run: Pick<RunState, "source" | "summary" | "samples" | "importedAt">): ResultsOfRecord | null {
+  const s = run.summary;
+  if (!s?.stats || !run.samples) return null;
+  return {
+    source: run.source,
+    label: s.label,
+    files: s.used.map((n) => n.split(/[\\/]/).pop() ?? n),
+    importedAt: run.importedAt ?? new Date().toISOString(),
+    crs: s.crs,
+    stats: s.stats,
+    samples: run.samples,
+    warnings: allChecks(dam, result, run)
+      .filter((c) => c.level !== "ok")
+      .map((c) => c.text),
+  };
+}
+
+/**
+ * How the run of record's own flood stands in this session, for the lists, the strip exports and the check for missing
+ * structures (results-flow.ts useStripOfRecord); null with no run of record. `run` is what is loaded under the
+ * record's source, if anything.
+ *   "own"       the run loaded is the one the record names (nd911.ts sameRun) and its strip is built for the dam point
+ *               and direction the record has now: that strip is the record's flood.
+ *   "building"  that run is being read or scanned again, or its strip is on the way: the desk strip stands in.
+ *   "empty"     that run is loaded but gives no strip: no dam location, no cell 0.1 ft deep or more below the dam
+ *               line, or the strip could not be built.
+ *   "other"     another run is loaded over it, which an import check keeps from becoming the record. Its strip is not
+ *               the record's flood: nothing is listed, added or looked up against it under the record's name.
+ *   "absent"    the record's rasters are not loaded, or could not be read.
+ * A strip cut for an earlier dam point or direction is never "own": the rescan and the new strip are on the way
+ * ("building"), or the rescan failed ("absent").
+ */
+export function recordFlood(dam: DamRecord, result: Analysis, run: RunState | undefined): RunFlood | null {
+  const rec = dam.resultsOfRecord;
+  if (!rec) return null;
+  if (!run || run.status === "error") return "absent";
+  if (run.status === "loading") return "building";
+  if (!sameRun(rec, refFromRun(dam, result, run))) return "other";
+  const ctx = resultsContext(dam, result).ctx;
+  if (!ctx) return "empty";
+  if (run.stripKey !== JSON.stringify(ctx) || run.strip === undefined) return "building";
+  return run.strip ? "own" : "empty";
 }
 
 // ---------------------------------------------------------------------------------------------------------------

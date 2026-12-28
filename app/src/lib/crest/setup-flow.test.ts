@@ -7,6 +7,7 @@ import { describe, it } from "node:test";
 import { analyze, isNdDam, localCrestRule } from "./engine.ts";
 import { nextBlockers, nidIdProblem, runBlockers, stepChecklist } from "./checklist.ts";
 import { demDatumCheck } from "./datum-suggest.ts";
+import { restoreSamples } from "./desk-file.ts";
 import { distanceM, nearestDwr, parseDamId, searchAllDams, dwrJoined, dwrValuePatch } from "./dam-search.ts";
 import { guidedNext, guidedPrev } from "./guided.ts";
 import { handoffDam } from "./handoff.ts";
@@ -15,7 +16,7 @@ import { loadNdStructures } from "./nd-structures.ts";
 import { demTieOffer, isSampleRecord, missingForNext, prefillPatch, type NidDam } from "./nid-dams.ts";
 import { blankDam, emptyDam, SAMPLE_DAMS } from "./samples.ts";
 import { areaSources, knownArea, sourcePatch, storageSources } from "./sources.ts";
-import { migrateDesk, restoreSamples, useDesk } from "./store.ts";
+import { migrateDesk, useDesk } from "./store.ts";
 import type { DamRecord } from "./types.ts";
 
 const nd = (): DamRecord => structuredClone(SAMPLE_DAMS.find((d) => d.id === "nd00199")!);
@@ -48,15 +49,16 @@ describe("samples", () => {
   it("Restore samples adds only the missing samples and never removes a dam", () => {
     const mine = { ...emptyDam(), id: "desk-mine" };
     const edited = { ...nd(), name: "renamed sample" };
-    assert.deepEqual(restoreSamples([mine, edited]).map((d) => d.id), ["local-sample", "prairie"]);
-    assert.deepEqual(restoreSamples(SAMPLE_DAMS), []);
+    assert.deepEqual(restoreSamples([mine, edited]).dams.map((d) => d.id), ["desk-mine", "nd00199", "local-sample", "prairie"]);
+    assert.equal(restoreSamples([mine, edited]).firstId, "local-sample");
+    assert.deepEqual(restoreSamples(SAMPLE_DAMS), { dams: SAMPLE_DAMS, firstId: null, note: "Every sample is already on the desk. Nothing was changed." });
 
     useDesk.setState({ dams: [mine, edited], activeId: mine.id, step: "record", stepByDam: {}, guidedByDam: {} });
-    assert.equal(useDesk.getState().restore(), 2);
+    assert.equal(useDesk.getState().restore(), "Added 2 sample dams to the list. Your dams were not changed.");
     const ids = useDesk.getState().dams.map((d) => d.id);
     assert.deepEqual(ids, ["desk-mine", "nd00199", "local-sample", "prairie"]);
     assert.equal(useDesk.getState().dams[1].name, "renamed sample");
-    assert.equal(useDesk.getState().restore(), 0);
+    assert.equal(useDesk.getState().restore(), "Every sample is already on the desk. Nothing was changed.");
   });
 
   it("an old saved desk gets the flag on its sample records only", () => {

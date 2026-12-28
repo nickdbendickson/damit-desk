@@ -8,6 +8,7 @@ import { useId, useState } from "react";
 
 import { crestApiHeaders, hasDesktopServer } from "@/lib/crest/desktop-server";
 import { useProfile } from "@/lib/crest/profile";
+import { siteOf } from "@/lib/crest/refill";
 import { useDesk } from "@/lib/crest/store";
 import { riverText, type RiverChoice } from "@/lib/crest/study";
 import { aepWords, parseStreamStats, streamStatsState } from "@/lib/crest/study-inputs";
@@ -54,9 +55,13 @@ function StreamStatsPeaks({ dam, onUse }: { dam: DamRecord; onUse: (cfs: number,
     if (!ok || busy) return;
     setBusy(true);
     setErr(null);
+    // The answer takes up to a minute. It is this dam's only while the record is still this dam at this point: after
+    // "Apply to this record" with another dam, or a moved location, it is not saved (refill.ts siteOf).
+    const site = siteOf(dam);
     fetch(`/api/streamstats?lat=${dam.lat}&lon=${dam.lon}&state=${state}`, { headers: crestApiHeaders() })
       .then((r) => r.json())
       .then((raw: unknown) => {
+        if (siteOf(useDesk.getState().dams.find((d) => d.id === dam.id)) !== site) return setErr("the dam or its location changed while StreamStats was answering, so its answer was not kept. Ask again.");
         const got = parseStreamStats(raw);
         if (got) updateDam(dam.id, { streamstats: got });
         else setErr(String((raw as { error?: unknown })?.error ?? "no peak flows came back"));

@@ -38,6 +38,14 @@ network for ND; no national bundle is committed. Outside the North Dakota profil
 dugout or unknown-structure layer and no state suite pack (`NDSUITE_DATA`, `~/.ndsuite`) is read or shipped. Receptors (ND 911
 address points for ND dams, or the user's own), DEMs (3DEP or a local DEM) and NHD streams are separate inputs.
 
+**Structures on a dam filled from the NID** are looked up and added on the Flood step: the ND 911 address points inside
+its flood for a North Dakota dam, the USACE NSI structures for a dam in any other state. When a later flood (a terrain
+layer, a changed input, an imported run) reaches more of them, the Flood step adds those too; one you remove stays out.
+Until then the Screen, the Report, `dam.json` and the triage say how many structures are not screened, and the desk
+screen reads Review (a High stays High, with the count beside it). A record saved before 2026-12-26 does not know which
+structures were removed, so the desk asks you to add them or leave them out. With an imported run as the source of
+record the structures are tested against the run's own flood, once its rasters are loaded.
+
 **Profiles: United States (default) and North Dakota** (0.1.4; PierreD, 2026-11-22: damit-desk is the one desk codebase,
 and the ND DWR desk `dwr_crest` retires into it). *Settings > Dam inventory profile*, open the desk at `?profile=nd`, or start it with `bin/damit-desk --profile nd`
 (`DAMIT_DESK_PROFILE=nd`; the suite installer's North Dakota launcher does this).
@@ -189,6 +197,8 @@ see. Under the dam list:
 - **Open desk file or dam.json** reads that file back. *Add to this desk* never changes a dam already on the desk: a
   dam that is already there and identical is left alone, and one with the same id but different content is added
   beside it as "(from file)". *Replace this desk* makes the desk exactly the file's dams.
+- **Restore samples** adds back the sample dams that are missing. It never removes or changes a dam on the desk; the
+  original of a sample you have edited is added beside it.
 - A **dam.json** opens too. One from the Report step carries the whole record (`crest_record`, without the terrain
   layer) and comes back as it was. The dam folder's `dam.json` (`damit/dam_record`, written by the hand-off) holds the
   engineering inputs only: it opens as a new record with those inputs and a note that receptors, drawn geometry and
@@ -206,7 +216,8 @@ Needs QGIS 3.28–4.x with the DamIT plugins installed. The buttons do nothing i
   download a USGS 3DEP DEM and NHD streams and waterbodies for the drawn area (United States).
 - **Write the dam folder** — `<work>/dams/<id>/` with `dam.json` (`damit/dam_record`, including the jurisdiction
   choice), the drawn geometries, both hydrographs, the LISFLOOD `.par` / `.bci` / `.bdy` and the flood strip. Starts
-  nothing.
+  nothing. `<id>` is the NID ID; a dam added by hand has none, so it goes under its record's own `desk-…` id,
+  whether its NID box is blank or still says NEW.
 - **Write folder and run screening** — the preflight algorithm, then the screening chain **only if READY**, for this
   dam only (DamIT Screener 0.2.0 runs its 2D screening flood on the mapped structures and writes a preliminary
   class). A missing algorithm or a FAIL stops there. Cancel stops `qgis_process`; `DAMIT_SCREENING_TIMEOUT_S` sets a

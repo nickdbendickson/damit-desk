@@ -30,11 +30,18 @@ import {
 import { EXAMPLE_STATE, NID_STATES, stateName } from "@/lib/crest/nid-state";
 import { deskBundles, staleBundleBanner } from "@/lib/crest/data-provenance";
 import { selectNidState, useNidData, useSelectedNidState } from "@/lib/crest/use-nid-data";
+import { refillWait, useJobStatus } from "@/lib/crest/job-status";
+import { refillListed } from "@/lib/crest/run-jobs";
+import { clearRefillRasters, useRunStore } from "@/lib/crest/run-store";
 import { blankDam } from "@/lib/crest/samples";
 import { applyDefaults } from "@/lib/crest/settings";
 import { sharedNow } from "@/lib/crest/settings-store";
 import { useDesk } from "@/lib/crest/store";
+import { dropReviewOf } from "@/lib/crest/structure-review";
+import { refillDefaults } from "@/lib/crest/study";
 import type { DamRecord } from "@/lib/crest/types";
+
+import { dropRunsOf } from "./results-flow";
 
 const MAX_OPTIONS = 60;
 
@@ -55,10 +62,18 @@ export function StaleBundleBanner({ data, className = "mt-2" }: { data: NidData 
   );
 }
 
-export function NidDamPicker({ dam }: { dam: DamRecord }) {
+export function NidDamPicker({
+  dam,
+  onApplied,
+}: {
+  dam: DamRecord;
+  /** After "Apply to this record": the dam applied, and whether the record was another dam before. The New study
+   *  wizard keeps state of its own for the dam it holds (NewStudy.tsx afterPick). */
+  onApplied?: (picked: NidDam, otherDam: boolean) => void;
+}) {
   const state = useSelectedNidState();
   const { data, error, loading, reload } = useNidData();
-  const update = useDesk((s) => s.update);
+  const updateDam = useDesk((s) => s.updateDam);
   const addDam = useDesk((s) => s.addDam);
   const dams = useDesk((s) => s.dams);
   const select = useDesk((s) => s.select);
@@ -74,7 +89,13 @@ export function NidDamPicker({ dam }: { dam: DamRecord }) {
   const counties = useMemo(() => (data ? countyOptions(data.dams) : []), [data]);
   const results = useMemo(() => (data ? searchDams(data.dams, query, county) : []), [data, query, county]);
   const shown = results.slice(0, MAX_OPTIONS);
-  const confirm = useMemo(() => (picked && data ? prefillPatch(picked, data, dam) : null), [picked, data, dam]);
+  // With a new record's defaults: a record filled with another dam goes back to them (starting pool, Manning's n, and
+  // on a study record the cell size of the study's dial).
+  const confirm = useMemo(() => (picked && data ? prefillPatch(picked, data, dam, refillDefaults(applyDefaults(blankDam(), sharedNow().values), dam)) : null), [picked, data, dam]);
+  // The run panel's fields of this record: raster paths typed for the first dam go with it, and the dialog says so.
+  const typed = useRunStore((s) => s.fields[dam.id]);
+  // A job still running for this record would save the first dam's result on the new dam: Apply waits for it.
+  const wait = useJobStatus((s) => refillWait(s, dam.id));
   // Another record already filed under this NID ID: "Apply" would make two (this one and that one); "New record"
   // also counts this record when it already has the NID ID.
   const dupOthers = useMemo(() => (picked ? duplicateNidRecords(dams, picked.nid, dam.id) : []), [picked, dams, dam.id]);
@@ -214,7 +235,7 @@ export function NidDamPicker({ dam }: { dam: DamRecord }) {
       </div>
       {picked && confirm && data ? (
         <div role="alertdialog" aria-label="Fill from the NID" className="mt-3 rounded-sm border border-line bg-card p-3 text-sm">
-          <p>{confirmText(confirm.replaced)}</p>
+          <p>{confirmText(refillListed(confirm.replaced, confirm.otherDam, typed, confirm.patch.nidId))}</p>
           <p className="mt-1 text-muted">
             {damOptionLabel(picked)}. {elevationNote(confirm.replaced)}
           </p>
@@ -239,13 +260,24 @@ export function NidDamPicker({ dam }: { dam: DamRecord }) {
               </div>
             </div>
           ) : null}
+          {confirm.otherDam && wait ? <p className="mt-2 text-amber" role="status" data-testid="nid-refill-wait">{wait}</p> : null}
           <div className="mt-2 flex flex-wrap gap-2">
             <button
               type="button"
               className="h-10 rounded-sm border border-water bg-water px-3 text-card disabled:opacity-50"
-              disabled={blocked}
+              disabled={blocked || (confirm.otherDam && wait != null)}
               onClick={() => {
-                update(confirm.patch);
+                // Another dam: the first dam's run must not stay loaded, or it is adopted as the record again, and
+                // the raster paths typed for it are cleared, so Classify never reads them for this one. Its last
+                // Structure Review outcome is kept by record id, and would be shown as this dam's. The record filled is the
+                // one this picker was given: in the New study wizard its draft, which need not be the open one.
+                if (confirm.otherDam) {
+                  dropRunsOf(dam);
+                  clearRefillRasters(dam.id, confirm.patch.nidId);
+                  dropReviewOf(dam.id);
+                }
+                updateDam(dam.id, confirm.patch);
+                onApplied?.(picked, confirm.otherDam);
                 setPicked(null);
               }}
             >

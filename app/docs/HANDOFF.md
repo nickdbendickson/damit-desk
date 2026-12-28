@@ -321,7 +321,15 @@ Details:
   given one: `nid_id` is left out and `dam_id` is the desk record's own id. Such a record is handed off only when it
   is a **new (proposed) dam** (`is_new: true`, the *New dam* box) or one of the built-in fictional **samples**
   (`is_sample: true`; `SAMPLE-4031` and `DESK-014` are not NID IDs); otherwise the job stops before `qgis_process`
-  with "… is not an NID ID". DWR-, DUG- or other inventory ids are never sent or substituted: when a screener's
+  with "… is not an NID ID". One id names everything the desk keeps for a dam (`handoff.py dam_folder_name`):
+  `<work>/dams/<id>/` with its `storm/` and `river/` studies, `<work>/dem/<id>/`, `<work>/landcover/<id>/` and
+  `<work>/handoff/<id>/`. `NEW`, which an older desk put in the NID box of every dam added by hand (and which a
+  `dam.json` with no id still opens as), is a placeholder and never that id: two such dams get two folders, two
+  `DAM_ID`s and two `only_ids`. A `<work>/dams/NEW` left by an earlier Crest or DamIT Desk is not read or written;
+  the log names it, and the dam on its `dam.json`, when a dam whose box says NEW is handed off or run, and the run
+  panel asks about a raster path inside it like any other dam's (`run-jobs.ts damFolderKeys`). The run-time
+  estimate is not kept under `NEW` either (`jobtimes.py dam_key`, `run-jobs.ts runTimeKey`).
+  DWR-, DUG- or other inventory ids are never sent or substituted: when a screener's
   outputs name the dam by another id, the log says so and the results are read by the NID ID only. The DamIT
   plugins apply the same rule (a non-NID id is a FAIL; new / sample records pass with a warning). It is one rule, not a
   copy: the desktop server loads DamIT Catalog's `nid_rule` from `damit_catalog/handoff.py` (`damit_desktop/nid_rule.py`;

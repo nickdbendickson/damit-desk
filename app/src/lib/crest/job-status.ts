@@ -13,13 +13,16 @@ export type JobStatus = {
   busy: boolean;
   /** The running (or last) job, in words: "Check QGIS hand-off", "Run the flood model", … */
   label: string | null;
+  /** The desk record the running job was started for; null when it is not known (a job taken up again after a reload
+   * that did not say). */
+  damId: string | null;
   last: { label: string; ok: boolean; cancelled: boolean; partial: boolean; at: string } | null;
   check: { ok: boolean; found: number; total: number; missing: string[]; slow?: string[]; at: string } | null;
   /** No desk server answered (a page opened without bin/damit-desk). */
   noServer: boolean;
 };
 
-export const useJobStatus = create<JobStatus>(() => ({ busy: false, label: null, last: null, check: null, noServer: false }));
+export const useJobStatus = create<JobStatus>(() => ({ busy: false, label: null, damId: null, last: null, check: null, noServer: false }));
 
 export const JOB_LABEL: Record<string, string> = {
   "/api/check": "Check QGIS hand-off",
@@ -42,8 +45,19 @@ export const JOB_LABEL: Record<string, string> = {
   "/api/rerun_from": "Re-run the screening from a step",
 };
 
-export function jobStarted(path: string): void {
-  useJobStatus.setState({ busy: true, label: JOB_LABEL[path] ?? path, noServer: false });
+export function jobStarted(path: string, damId: string | null = null): void {
+  useJobStatus.setState({ busy: true, label: JOB_LABEL[path] ?? path, damId, noServer: false });
+}
+
+/**
+ * Why "Apply to this record" with another dam must wait (NdDamPicker / NidDamPicker), or null. A job that is still
+ * running saves its screening or Classify result on the record it was started for when it ends: on a record filled
+ * with another dam meanwhile that would be the first dam's result on the new dam, which the refill has just cleared
+ * (refill.ts otherDamReset). Another record is not held; a job whose record is not known holds every record.
+ */
+export function refillWait(s: Pick<JobStatus, "busy" | "label" | "damId">, damId: string): string | null {
+  if (!s.busy || (s.damId != null && s.damId !== damId)) return null;
+  return `${s.label ?? "A plugin job"} is still running${s.damId != null ? " for this record" : ""}. Wait for it to end, or cancel it, before filling the record with another dam: what it saves would be the first dam's.`;
 }
 
 /** A finished job, from the server's job record (GET /api/job). */

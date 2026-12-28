@@ -1,10 +1,11 @@
 // The status bar's plugin state (job-status.ts) and the palette-to-panel job hand-off.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, it } from "node:test";
 
-import { checkProblem, checkSummary, engineText, jobFinished, jobNoServer, jobStarted, requestJob, resetJobStarter, runText, setJobStarter, useJobStatus } from "./job-status.ts";
+import { checkProblem, checkSummary, engineText, jobFinished, jobNoServer, jobStarted, refillWait, requestJob, resetJobStarter, runText, setJobStarter, useJobStatus } from "./job-status.ts";
 
-const reset = () => useJobStatus.setState({ busy: false, label: null, last: null, check: null, noServer: false });
+const reset = () => useJobStatus.setState({ busy: false, label: null, damId: null, last: null, check: null, noServer: false });
 
 describe("job status", () => {
   beforeEach(() => {
@@ -25,6 +26,39 @@ describe("job status", () => {
     assert.equal(runText(useJobStatus.getState()), "Idle · last: Run the flood model cancelled");
     jobFinished("/api/screen", { ok: true, partial: true });
     assert.equal(runText(useJobStatus.getState()), "Idle · last: Write folder and run screening partial result");
+  });
+
+  it("a record is not filled with another dam while a job runs for it", () => {
+    // The job saves its screening or Classify result on the record it was started for when it ends (desk.tsx
+    // pollJob): on a record filled with another dam meanwhile, that would be the first dam's result on the new dam.
+    const now = () => useJobStatus.getState();
+    assert.equal(refillWait(now(), "desk-aaaaaa"), null);
+    jobStarted("/api/screen", "desk-aaaaaa");
+    assert.equal(
+      refillWait(now(), "desk-aaaaaa"),
+      "Write folder and run screening is still running for this record. Wait for it to end, or cancel it, before filling the record with another dam: what it saves would be the first dam's.",
+    );
+    // Another record can be set up while it runs.
+    assert.equal(refillWait(now(), "desk-bbbbbb"), null);
+    jobFinished("/api/screen", { ok: true });
+    assert.equal(refillWait(now(), "desk-aaaaaa"), null);
+    // A job whose record is not known (taken up again after a reload without one) holds every record.
+    jobStarted("/api/classify");
+    assert.match(refillWait(now(), "desk-bbbbbb")!, /^Classify is still running\. Wait for it to end/);
+    jobNoServer();
+    assert.equal(refillWait(now(), "desk-bbbbbb"), null);
+    // The desk says which record each job is for, and the pickers hold "Apply to this record" on it.
+    const src = (f: string) => readFileSync(new URL(`../../components/crest/${f}`, import.meta.url), "utf8");
+    const desk = src("desk.tsx");
+    assert.match(desk, /jobStarted\(path, dam\.id\);/);
+    assert.match(desk, /jobStarted\(path, j\.damId \|\| null\);/);
+    assert.doesNotMatch(desk, /jobStarted\(path\);/);
+    for (const f of ["NdDamPicker.tsx", "NidDamPicker.tsx"]) {
+      const s = src(f);
+      assert.match(s, /const wait = useJobStatus\(\(s\) => refillWait\(s, dam\.id\)\);/, f);
+      assert.match(s, /disabled=\{(blocked \|\| \()?confirm\.otherDam && wait != null\)?\}/, f);
+      assert.match(s, /\{confirm\.otherDam && wait \? <p [^>]*role="status"[^>]*>\{wait\}<\/p> : null\}/, f);
+    }
   });
 
   it("Check QGIS hand-off: all found, some missing, or no qgis_process", () => {

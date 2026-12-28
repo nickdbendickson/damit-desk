@@ -2,6 +2,7 @@
 // when it carries crest_record, inputs-only otherwise), a bad file is refused with a reason, and opening a file never
 // overwrites a dam on the desk.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import {
@@ -12,10 +13,12 @@ import {
   mergeSummary,
   openDeskFile,
   recordFromFile,
+  restoreSamples,
 } from "./desk-file.ts";
 import { nextBlockers } from "./checklist.ts";
 import { analyze } from "./engine.ts";
 import { exportDamJson } from "./export.ts";
+import { handoffIds } from "./nid-dams.ts";
 import { blankDam, emptyDam, SAMPLE_DAMS } from "./samples.ts";
 import type { DamRecord } from "./types.ts";
 
@@ -25,6 +28,46 @@ const ok = (r: ReturnType<typeof openDeskFile>) => {
 };
 /** What a record looks like after JSON (NaN -> null) and back through the reader (null -> NaN). */
 const viaJson = (d: DamRecord) => JSON.parse(JSON.stringify(d));
+
+describe("dam.json export: a dam added by hand goes out under its own id, never NEW", () => {
+  const out = (d: DamRecord) => JSON.parse(exportDamJson(d, analyze(d)));
+  const idOf = (d: DamRecord) => out(d).dam_id;
+
+  it("two new records go out under their own ids, the NID box blank or the old NEW; a typed NID ID stays", () => {
+    const [a, b] = [blankDam(), blankDam()];
+    assert.equal(a.nid, "");
+    assert.notEqual(a.id, b.id);
+    assert.deepEqual([idOf(a), idOf(b)], [a.id, b.id]);
+    for (const nid of ["NEW", " new "]) assert.deepEqual([idOf({ ...a, nid }), idOf({ ...b, nid })], [a.id, b.id], nid);
+    assert.equal(idOf({ ...a, nid: "ND00199" }), "ND00199");
+  });
+
+  it("two dam.json files with no id open as NEW, and each goes out under its own record's id", () => {
+    const open = (name: string) => ok(openDeskFile(JSON.stringify({ name, height_ft: 20, storage_acft: 300 }))).dams[0];
+    const [a, b] = [open("Dam A"), open("Dam B")];
+    assert.deepEqual([a.nid, b.nid], ["NEW", "NEW"]);
+    assert.notEqual(a.id, b.id);
+    assert.deepEqual([idOf(a), idOf(b)], [a.id, b.id]);
+    assert.deepEqual([out(a).name, out(b).name], ["Dam A", "Dam B"]);
+  });
+
+  // The desktop server writes dam.json too (desktop/damit_desktop/handoff.py handoff_ids). Both are held to one list
+  // of cases, read by desktop/tests/test_new_dam_ids.py as well, so the two cannot drift apart.
+  it("agrees with the desktop server on every case of the shared list", () => {
+    type Case = { why: string; dam: { id: string; nid: string; nidId?: string; isNew?: boolean }; dam_id: string; nid_id: string | null; is_new: boolean; is_sample: boolean };
+    const file = new URL("../../../desktop/tests/fixtures/handoff_ids.json", import.meta.url);
+    const { cases } = JSON.parse(readFileSync(file, "utf8")) as { cases: Case[] };
+    assert.ok(cases.length >= 10);
+    for (const c of cases) {
+      const d: DamRecord = { ...blankDam(), ...c.dam };
+      assert.deepEqual(handoffIds(d), { damId: c.dam_id, nidId: c.nid_id, isNew: c.is_new, isSample: c.is_sample }, c.why);
+      const j = out(d);
+      assert.equal(j.dam_id, c.dam_id, c.why);
+      assert.equal(j.is_new, c.is_new, c.why);
+      assert.equal(j.is_sample === true, c.is_sample, c.why);
+    }
+  });
+});
 
 describe("desk file", () => {
   it("round-trips the whole desk, including a terrain layer and blank outlet levels", () => {
@@ -334,6 +377,91 @@ describe("merging an opened file into the desk", () => {
     const m = mergeIntoDesk(desk, only, "replace", "missing");
     assert.deepEqual(m.dams, only);
     assert.equal(m.activeId, "desk-only");
+  });
+});
+
+describe("Restore samples (restoreSamples)", () => {
+  const mine = { ...emptyDam(), id: "desk-mine", name: "Mine" };
+
+  it("adds the missing samples after the dams that are there, and changes none of them", () => {
+    const existing = [mine, SAMPLE_DAMS[2]];
+    const r = restoreSamples(existing);
+    assert.deepEqual(r.dams.map((d) => d.id), ["desk-mine", "prairie", "nd00199", "local-sample"]);
+    assert.equal(r.dams[0], mine);
+    assert.equal(r.dams[1], SAMPLE_DAMS[2]);
+    assert.deepEqual(r.dams.slice(2), [SAMPLE_DAMS[0], SAMPLE_DAMS[1]]);
+    assert.equal(r.firstId, "nd00199");
+    assert.equal(r.note, "Added 2 sample dams to the list. Your dams were not changed.");
+    assert.deepEqual(existing, [mine, SAMPLE_DAMS[2]], "the list handed in is not changed");
+    // An emptied desk gets all of them back.
+    assert.deepEqual(restoreSamples([mine]).dams.slice(1), SAMPLE_DAMS);
+  });
+
+  it("the original of an edited sample comes back under an id nothing on the desk has", () => {
+    const a = { ...SAMPLE_DAMS[0], heightFt: 40 };
+    const b = { ...SAMPLE_DAMS[1], receptors: [] };
+    const taken = { ...mine, id: "desk-taken" };
+    const ids = ["desk-taken", "nd00199", "desk-free1", "desk-free1", "desk-free2"];
+    const r = restoreSamples([a, b, taken, SAMPLE_DAMS[2]], () => ids.shift()!);
+    assert.deepEqual(r.dams.map((d) => d.id), ["nd00199", "local-sample", "desk-taken", "prairie", "desk-free1", "desk-free2"]);
+    assert.deepEqual(r.dams.slice(4).map((d) => d.name), [`${SAMPLE_DAMS[0].name} (original sample)`, `${SAMPLE_DAMS[1].name} (original sample)`]);
+    assert.deepEqual({ ...r.dams[4], id: "nd00199", name: SAMPLE_DAMS[0].name }, SAMPLE_DAMS[0]);
+    assert.equal(r.firstId, "desk-free1");
+    assert.equal(
+      r.note,
+      `Added 2 sample dams to the list. Your dams were not changed. "${SAMPLE_DAMS[0].name} (original sample)" and "${SAMPLE_DAMS[1].name} (original sample)" are the samples as they ship now; the ones already in the list differ from them and are still there.`,
+    );
+    // The copies are the samples from then on: a second click adds nothing.
+    assert.deepEqual(restoreSamples(r.dams), { dams: r.dams, firstId: null, note: "Every sample is already on the desk. Nothing was changed." });
+  });
+
+  it("a desk saved to a file and opened again still has its samples", () => {
+    const opened = openDeskFile(deskFileText(SAMPLE_DAMS, SAMPLE_DAMS[0].id));
+    assert.ok(opened.ok);
+    assert.equal(restoreSamples(opened.dams).firstId, null);
+  });
+
+  it("a sample from an earlier desk is still that sample: its badge and its caption are not something the user changed", () => {
+    // A desk file saved by an earlier DamIT Desk and opened today: its samples have no isSample flag (before
+    // 2026-12-01, when the badge came in) and an earlier caption (sampleNote), and the store's own migration does not
+    // run on a file. They were each added again as "(original sample)", with a note saying the user had changed them;
+    // a file of 2026-12-01 or later, which has the flag, brought back only the sample whose caption had changed.
+    const earlier = SAMPLE_DAMS.map((s) => {
+      const { isSample: _flag, ...rest } = s;
+      void _flag;
+      return { ...rest, sampleNote: "An earlier caption for this sample." };
+    });
+    const opened = openDeskFile(deskFileText(earlier, earlier[0].id));
+    assert.ok(opened.ok);
+    assert.deepEqual(restoreSamples(opened.dams), { dams: opened.dams, firstId: null, note: "Every sample is already on the desk. Nothing was changed." });
+    assert.equal(restoreSamples([{ ...SAMPLE_DAMS[0], isSample: undefined, sampleNote: undefined }, SAMPLE_DAMS[1], SAMPLE_DAMS[2]]).firstId, null);
+    // One that differs in what the record is screened on (here the datum note the engine reads) comes back beside it,
+    // and the note does not say who changed it: an earlier desk shipped it so.
+    const r = restoreSamples([{ ...SAMPLE_DAMS[0], datumNote: "Crest converted from NGVD29; do not shift again." }, SAMPLE_DAMS[1], SAMPLE_DAMS[2]], () => "desk-back");
+    assert.equal(
+      r.note,
+      `Added 1 sample dam to the list. Your dams were not changed. "${SAMPLE_DAMS[0].name} (original sample)" is the sample as it ships now; the one already in the list differs from it and is still there.`,
+    );
+    assert.doesNotMatch(r.note, /you changed/);
+  });
+
+  it("a sample a review job ran on is still that sample, unless the rule it counts structures by was changed", () => {
+    // "Save review and re-run Classify" writes the rule the reclassify used on the record (desk.tsx pollJob). "legacy"
+    // is the default written out (qgis_run.py sends HABITABLE_RULE only for "reviewed"), like the job results beside
+    // it; "reviewed" is the box the user ticked in Structure Review.
+    const rest = [SAMPLE_DAMS[1], SAMPLE_DAMS[2]];
+    assert.equal(restoreSamples([{ ...SAMPLE_DAMS[0], habitableRule: "legacy" }, ...rest]).firstId, null);
+    const ticked = restoreSamples([{ ...SAMPLE_DAMS[0], habitableRule: "reviewed" }, ...rest], () => "desk-back");
+    assert.equal(ticked.firstId, "desk-back");
+    assert.equal(ticked.dams[3].habitableRule, undefined);
+  });
+
+  it("the samples are the same in every profile: a sample filled with another dam is not that sample any more", () => {
+    const refilled = { ...SAMPLE_DAMS[0], nid: "ND00486", nidId: "ND00486", isSample: undefined, sampleNote: undefined, receptors: [] };
+    const r = restoreSamples([refilled, SAMPLE_DAMS[1], SAMPLE_DAMS[2]], () => "desk-back");
+    assert.equal(r.dams.length, 4);
+    assert.equal(r.dams[3].id, "desk-back");
+    assert.equal(r.dams[3].isSample, true);
   });
 });
 

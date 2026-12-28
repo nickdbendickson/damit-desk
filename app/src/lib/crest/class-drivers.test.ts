@@ -92,6 +92,23 @@ describe("the desk screen's drivers", () => {
     assert.deepEqual(s.drivers.map((x) => x.id), ["a", "c"]);
     assert.equal(s.resolvedClass, "Medium");
   });
+
+  it("a Review with no receptor behind it is explained only when the record itself holds the screen", () => {
+    const rs = [
+      { id: "a", name: "A", kind: "house", ndClass: null, unresolved: false, depthFt: 0, velocityFps: 0, rankReason: "dry", needsJudgment: false, zone: null },
+    ] as unknown as Ranked[];
+    const screen = { ...screenReceptors(rs), level: "Review" as const, label: "Review (crest does not match the DEM)" };
+    const flood = { receptors: rs } as Analysis["flood"];
+    // Not told of a hold: the engine and this module disagree, as before.
+    assert.equal(screenDrivers({ flood, screen }).consistent, false);
+    assert.equal(screenDrivers({ flood, screen }, [], false).consistent, false);
+    // The record holds it (screen-holds.ts reviewHolds, or an empty list): no receptor has to.
+    const held = screenDrivers({ flood, screen }, [], true);
+    assert.equal(held.consistent, true);
+    assert.deepEqual(held.drivers, []);
+    // A hold never excuses a class the receptors do not give.
+    assert.equal(screenDrivers({ flood, screen: { ...screen, level: "High", label: "High" } }, [], true).consistent, false);
+  });
 });
 
 const nd199 = (): DamRecord => structuredClone(SAMPLE_DAMS.find((d) => d.nid === "ND00199")!);

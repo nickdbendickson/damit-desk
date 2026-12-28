@@ -55,7 +55,7 @@ import { useDemCheck, useDemSource, useEngines, useWindows, useWorkCheck } from 
 import { choiceKey, choiceText, classifyReceptors, receptorKey, reportLead } from "@/lib/crest/classify-receptors";
 import { crestApiHeaders, hasDesktopServer, serverNotices, workFolderHint } from "@/lib/crest/desktop-server";
 import { ClassificationPanel } from "@/components/crest/ClassificationPanel";
-import { lookupPads, padPoints, padsToRetry, resetFailedPads } from "@/lib/crest/nd911-pads";
+import { lookupPads, padPoints, padsToRetry, resetFailedPads, takePads } from "@/lib/crest/nd911-pads";
 import { exportDamJson, exportHydrographCsv, generateLisfloodPackage } from "@/lib/crest/export";
 import { floodStrip, type FloodStrip } from "@/lib/crest/floodstrip";
 import {
@@ -69,17 +69,22 @@ import {
   type PlssState,
 } from "@/lib/crest/plss";
 import {
-  addNd911Seeds,
   exportFloodGeoJson,
   exportFloodKml,
   exportNd911Csv,
   fetchStructures,
+  nd911AddPatch,
   nd911AutoPatch,
+  nd911Bbox,
+  nd911Check,
+  nd911LeaveOutPatch,
+  nd911LookupPatch,
+  nd911Pending,
+  pickedDam,
   wantsNd911Lookup,
   ND911_ATTRIBUTION,
   ND911_DROPPED_FIELDS,
   nd911State,
-  removeNd911Seeds,
   seedId,
   structureWords,
   type Nd911Row,
@@ -111,11 +116,14 @@ import {
 import { ROUTED_LABEL, volumeCheck } from "@/lib/crest/inundation";
 import { buildInundationInWorker, CANCELLED } from "@/lib/crest/inundation-client";
 import { layerOfRecord, terrainAreaOfRecord } from "@/lib/crest/layer-of-record";
+import { withHomesGap } from "@/lib/crest/screen-holds";
 import { CONFIDENCE_LABEL, triageDam } from "@/lib/crest/triage";
 import { num } from "@/lib/crest/format";
 import { saveText } from "@/lib/crest/save";
 import { demTieOffer, isSampleRecord, needsDemTie, unlinkPatch } from "@/lib/crest/nid-dams";
 import { onOutlineSaveChange, outlineSaveError } from "@/lib/crest/outline-store";
+import { type Asked, askedOf, landsOn, siteOf } from "@/lib/crest/refill";
+import { fillOf } from "@/lib/crest/results-store";
 import { activeDam, hydrateDesk, useDesk, useSaveStatus } from "@/lib/crest/store";
 import { DeskFiles } from "./DeskFiles";
 import type {
@@ -197,7 +205,7 @@ import { ClassBanner } from "./ClassBanner";
 import { useRationaleExport } from "./use-rationale-export";
 import { parseDriving } from "@/lib/crest/class-drivers";
 import { explainFailure, type Failure } from "@/lib/crest/job-errors";
-import { clearPatch, flagOf, foreignRasters, foreignText, KIND_PATH, parseJobs, rastersRow, reattachJob, unansweredRasters } from "@/lib/crest/run-jobs";
+import { clearPatch, damFolderKeys, flagOf, foreignRasters, foreignText, KIND_PATH, parseJobs, rastersRow, reattachJob, runTimeKey, unansweredRasters } from "@/lib/crest/run-jobs";
 
 // Leaflet touches `window` when it loads, so the map is a client-only chunk.
 const MapDraw = lazy(() => import("./MapDraw").then((m) => ({ default: m.MapDraw })));
@@ -395,16 +403,14 @@ export function Desk() {
   useRulingBackfill(dam);
   // Recomputed when the server's VERTCON shift for the dam's point arrives (the engine reads it from the cache).
   const vtick = useVertconPrefetch(dam);
-  const result = useMemo(() => (void vtick, withSampleSeeds(dam, analyze(dam))), [dam, vtick]);
-  // "Restore samples" adds the missing samples; it never removes or replaces a dam (field test 2026-12-01).
-  const restoreClick = () => {
-    const n = restore();
-    setOpenNote(
-      n
-        ? `Added ${n} sample dam${n === 1 ? "" : "s"} to the list. Your dams were not changed.`
-        : "Every sample is already on the desk. Nothing was changed.",
-    );
-  };
+  const analysis = useMemo(() => (void vtick, withSampleSeeds(dam, analyze(dam))), [dam, vtick]);
+  // The looked-up structures (911 address points, NSI) this dam's flood reaches that the screen does not have, on
+  // every step: the lists are on Flood only.
+  const gap = useHomesGap(dam, analysis);
+  const result = useMemo(() => withHomesGap(analysis, gap), [analysis, gap]);
+  // "Restore samples" adds the missing samples; it never removes or replaces a dam (field test 2026-12-01), so there
+  // is nothing to confirm. The note says what was added (desk-file.ts restoreSamples).
+  const restoreClick = () => setOpenNote(restore());
   useResultsSync(dam, result);
   const recordAnalysis = useAnalysisOfRecord(dam, result).result;
 
@@ -787,23 +793,49 @@ export function Desk() {
   );
 }
 
+/** The flood the lists are read against: the run of record's own, else the terrain layer, else the schematic strip. */
+function useFloodArea(dam: DamRecord, result: ReturnType<typeof analyze>) {
+  const online = useOnline();
+  // The strip of record: an imported run's raster strip when it is the source of record and loaded, else the desk strip.
+  const strip = useStripOfRecord(dam, result);
+  const outline = useMemo(() => outlineState(dam, result, online), [dam, result, online]);
+  const ol = outline.state === "ready" ? outline.outline : null;
+  // An imported run of record is the layer of record whatever the gate picks (layer-of-record.ts): once its raster
+  // strip is built, the PLSS and 911 lists run against it, not against the terrain layer. Only the strip of the run
+  // the record names is its flood (useStripOfRecord fromRun): with another run loaded over it the lists read the
+  // terrain layer or the desk strip, as in a session without the rasters.
+  const run = strip.fromRun && dam.resultsOfRecord ? dam.resultsOfRecord.label : null;
+  const against = run ? `${run} run` : ol ? (outline.state === "ready" && outline.layer === "routed" ? "routed flood" : "terrain outline") : "flood strip";
+  const area = run ? strip.strip : (ol ?? strip.strip);
+  return { online, strip, outline, ol, run, against, area };
+}
+
+/**
+ * What nd911Gap finds against the flood shown now, and the record's checked-run mark kept as that check leaves it:
+ * set once the run of record's own flood was tested and nothing is missing, taken back when it was tested and
+ * structures are missing (nd911.ts nd911Check, which decides both). For a picked dam after its first lookup: 911
+ * address points in North Dakota, NSI structures elsewhere.
+ */
+function useHomesGap(dam: DamRecord, result: ReturnType<typeof analyze>) {
+  const update = useDesk((s) => s.update);
+  const { online, against, area, strip } = useFloodArea(dam, result);
+  // fromRun: the flood shown is the run of record's own (useStripOfRecord); flood: why not, for the hold's words.
+  const { fromRun, flood } = strip;
+  const { gap, runKey } = useMemo(() => nd911Check(dam, area, online, against, fromRun, flood), [dam, area, online, against, fromRun, flood]);
+  useEffect(() => {
+    if (dam.nd911RunKey !== runKey) update({ nd911RunKey: runKey });
+  }, [runKey, dam.nd911RunKey, update]);
+  return gap;
+}
+
 /**
  * The flood areas of one dam: the schematic strip, the terrain outline when it is built, and the PLSS and 911 lists
  * against the outline when there is one (else the strip). Lookups cover the strip and the outline together, so one
  * saved lookup serves both.
  */
 function useFloodAreas(dam: DamRecord, result: ReturnType<typeof analyze>) {
-  const online = useOnline();
-  // The strip of record: an imported run's raster strip when it is the source of record and loaded, else the desk strip.
-  const strip = useStripOfRecord(dam, result);
+  const { online, strip, outline, ol, run, against, area } = useFloodArea(dam, result);
   const basis = strip.basis;
-  const outline = useMemo(() => outlineState(dam, result, online), [dam, result, online]);
-  const ol = outline.state === "ready" ? outline.outline : null;
-  // An imported run of record is the layer of record whatever the gate picks (layer-of-record.ts): once its raster
-  // strip is built, the PLSS and 911 lists run against it, not against the terrain layer.
-  const run = strip.fromRun && dam.resultsOfRecord ? dam.resultsOfRecord.label : null;
-  const against = run ? `${run} run` : ol ? (outline.state === "ready" && outline.layer === "routed" ? "routed flood" : "terrain outline") : "flood strip";
-  const area = run ? strip.strip : (ol ?? strip.strip);
   const lookup = useMemo(() => (strip.strip ? (run ? strip.strip : lookupArea(strip.strip, ol)) : null), [strip.strip, ol, run]);
   const plss = useMemo<PlssState>(() => plssState(dam, area, online, against), [dam, area, online, against]);
   const nd911 = useMemo<Nd911State>(() => nd911State(dam, area, online, against), [dam, area, online, against]);
@@ -907,11 +939,17 @@ function DemCrestField({ dam }: { dam: DamRecord }) {
   const readGround = async () => {
     setGround({ busy: true, msg: null });
     const id = dam.id;
+    // The terrain is read at this dam's point. Its answer is this record's only while the record is still this dam
+    // there: after "Apply to this record" with another dam (the picker is on this step), or a moved location, it
+    // would set the DEM crest the fill just cleared to the first dam's ground (refill.ts siteOf).
+    const site = siteOf(dam);
     try {
       const g = await fetchDem(nearRequest(dam.lon!, dam.lat!, 0.3, 5));
       const d = deriveFromDem(g, dam.lon!, dam.lat!);
       if (!d) throw new Error("No terrain at this point.");
       if (useDesk.getState().activeId !== id) return setGround({ busy: false, msg: null });
+      if (siteOf(useDesk.getState().dams.find((r) => r.id === id)) !== site)
+        return setGround({ busy: false, msg: "The dam or its location changed while the terrain was read, so the DEM crest was not set. Read the ground again." });
       update({ demCrestFt: Math.round(d.crestFt * 100) / 100 });
       setGround({ busy: false, msg: `DEM crest set to ${d.crestFt.toFixed(2)} ft NAVD 88: the highest ground within ${CREST_SNAP_M} m of the point. It is the crest only if the point is on the embankment top.` });
     } catch (e) {
@@ -1213,6 +1251,7 @@ class MapPanelBoundary extends Component<{ children: ReactNode }, { error: strin
 
 function FloodStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof analyze> }) {
   const update = useDesk((s) => s.update);
+  const updateDam = useDesk((s) => s.updateDam);
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
   const onGeometry = useCallback((geometry: DamGeometry) => update({ geometry }), [update]);
@@ -1235,10 +1274,15 @@ function FloodStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof 
   const pickAuto = async () => {
     setAuto({ busy: true, note: null, error: null });
     const id = dam.id;
+    // The terrain is read at this dam. A record filled with another dam meanwhile keeps its id, and the first dam's
+    // breach point would put the second one's flood and structures at the first (refill.ts siteOf).
+    const site = siteOf(dam);
     const r = await autoBreachPoint(dam);
     if (useDesk.getState().activeId !== id) return setAuto({ busy: false, note: null, error: null });
+    if (siteOf(useDesk.getState().dams.find((d) => d.id === id)) !== site)
+      return setAuto({ busy: false, note: null, error: "The dam or its location changed while the terrain was read, so no breach point was set. Pick it again." });
     if (r.ok) {
-      update({ geometry: r.geometry });
+      updateDam(id, { geometry: r.geometry });
       setMapRev((v) => v + 1);
       setAuto({ busy: false, note: r.note, error: null });
     } else setAuto({ busy: false, note: null, error: r.reason });
@@ -1522,19 +1566,22 @@ function OutlinePanel({
   const building = useRef<AbortController | null>(null);
   useEffect(() => onStatus?.({ busy, error }), [busy, error, onStatus]);
   // A build keeps running when the user moves to another step meanwhile; its result is still saved on its own dam
-  // (the activeId guard below drops it only if another dam is active by then). Only Cancel stops it.
+  // (landsOn below drops it if another dam is open by then, or the record was filled with another dam: this one would
+  // take the place of that dam's own layer). Only Cancel stops it.
   if (outline.state === "none") return null;
   const build = async () => {
     const io = outlineInputs(dam, result);
     if (!io.ok) return setError(io.reason);
-    const id = dam.id;
+    const asked = askedOf(dam);
     setError(null);
     const ctl = new AbortController();
     building.current = ctl;
     try {
       setBusy("Preparing the terrain request…");
       const r = await buildInundationInWorker(dam, result, { yieldFn: breathe, onStatus: setBusy, signal: ctl.signal });
-      if (useDesk.getState().activeId !== id) return;
+      const at = landsOn(asked, activeDam(useDesk.getState()));
+      if (at === "away") return;
+      if (at === "moved") return setError("The dam or its location changed while the terrain layer was built, so it was not saved. Build it again.");
       // Stamped with the terrain it was built on (the local DEM in use, else 3DEP): labels and credits read it.
       if (r.ok) update({ outline: stampTerrain(r.cache) });
       else setError(r.reason);
@@ -1752,10 +1799,12 @@ function PlssPanel({ lookup, plss, against, basis }: { lookup: FloodStrip | null
     if (!lookup) return;
     setBusy(true);
     setError(null);
-    const id = useDesk.getState().activeId;
+    const asked = askedOf(activeDam(useDesk.getState()));
     try {
       const p = await fetchPlss(lookup);
-      if (useDesk.getState().activeId === id) update({ plss: p });
+      const at = landsOn(asked, activeDam(useDesk.getState()));
+      if (at === "here") update({ plss: p });
+      else if (at === "moved") setError("The dam or its location changed while the sections were looked up, so they were not saved. Look them up again.");
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -1837,8 +1886,27 @@ const HAB_OPTIONS: [string, string][] = [
 ];
 
 /**
- * 911 address points: looked up on request, listed when inside the strip. They never change the screen on their own;
- * "Add for review" makes receptor seeds the user classifies, and "Remove" takes them away again.
+ * Looks the structures up for `lookup` and saves them on the open record while it is still the dam, at the place, they
+ * were asked for (refill.ts landsOn, which is returned). A record filled with another dam keeps its id: the first
+ * dam's list was saved on it with its source, and a North Dakota dam was then screened on NSI structures.
+ */
+async function saveStructures(dam: DamRecord, lookup: FloodStrip, update: (p: Partial<DamRecord>) => void) {
+  const asked = askedOf(dam);
+  const c = await fetchStructures(dam, lookup);
+  const now = activeDam(useDesk.getState());
+  const at = landsOn(asked, now);
+  if (at === "here") update(nd911LookupPatch(now, c));
+  return at;
+}
+
+/** A home whose ground was asked for: by dam and place too, since two dams' floods can hold the same address. */
+const padKey = (a: Asked, id: string) => `${a.id} ${a.site} ${id}`;
+
+/**
+ * 911 address points (NSI structures outside North Dakota): looked up on request, listed when inside the flood. On a
+ * sample or hand-made dam they never change the screen on their own; "Add for review" makes receptor seeds the user
+ * classifies, and "Remove" takes them away again. On a picked dam the ones inside are added here, again when a later
+ * flood reaches more (nd911.ts).
  */
 function Nd911Panel({
   dam,
@@ -1854,18 +1922,21 @@ function Nd911Panel({
   const update = useDesk((s) => s.update);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Picked ND dams: look the points up and add the ones inside the strip without a click (once).
-  const autoTried = useRef(false);
+  // Picked dams: look the points up and add the ones inside the flood without a click (once for each box: a flood
+  // that outgrows the saved box asks again, a failed lookup does not).
+  const autoTried = useRef("");
   useEffect(() => {
-    if (!lookup || autoTried.current || !wantsNd911Lookup(dam, nd911)) return;
-    autoTried.current = true;
+    if (!lookup || busy || !wantsNd911Lookup(dam, nd911)) return;
+    const box = `${dam.id} ${nd911Bbox(lookup).join(",")}`;
+    if (autoTried.current === box) return;
+    autoTried.current = box;
     setBusy(true);
-    const id = dam.id;
-    fetchStructures(dam, lookup)
-      .then((c) => { if (useDesk.getState().activeId === id) update({ nd911: c }); })
+    saveStructures(dam, lookup, update)
+      // Not saved on the dam the record is now: asked again for that one, also when its box is the same.
+      .then((at) => { if (at === "moved") autoTried.current = ""; })
       .catch((e) => setError((e as Error).message))
       .finally(() => setBusy(false));
-  }, [dam, nd911, lookup, update]);
+  }, [dam, nd911, lookup, busy, update]);
   useEffect(() => {
     const p = nd911AutoPatch(dam, nd911, result);
     if (p) update(p);
@@ -1873,22 +1944,23 @@ function Nd911Panel({
   // Pads for the 911 seeds: ground at the point minus the channel bed at its station, from 3DEP (once per seed).
   const padTried = useRef(new Set<string>());
   useEffect(() => {
-    const todo = padPoints(dam).filter((p) => !padTried.current.has(p.id));
+    const asked = askedOf(dam);
+    const todo = padPoints(dam).filter((p) => !padTried.current.has(padKey(asked, p.id)));
     if (todo.length === 0) return;
-    todo.forEach((p) => padTried.current.add(p.id));
-    const id = dam.id;
+    todo.forEach((p) => padTried.current.add(padKey(asked, p.id)));
     lookupPads(dam, result)
       .then((receptors) => {
-        // dam switched mid-read: do not write this dam's receptors onto whatever is active now,
-        // and drop the tried ids so the lookup runs again when this dam is active.
-        if (useDesk.getState().activeId !== id) {
-          todo.forEach((p) => padTried.current.delete(p.id));
+        // Another dam is open, or fills this record: its ground is its own (the first dam's height stayed on a home
+        // both floods hold, and that dam read Low). Dropped, and read again when this dam is back.
+        const now = activeDam(useDesk.getState());
+        if (landsOn(asked, now) !== "here") {
+          todo.forEach((p) => padTried.current.delete(padKey(asked, p.id)));
           return;
         }
-        if (receptors) update({ receptors });
+        if (receptors) update({ receptors: takePads(now.receptors, receptors) });
       })
       .catch((e) => {
-        todo.forEach((p) => padTried.current.delete(p.id));
+        todo.forEach((p) => padTried.current.delete(padKey(asked, p.id)));
         setError((e as Error).message);
       });
   }, [dam, result, update]);
@@ -1897,10 +1969,9 @@ function Nd911Panel({
     if (!lookup) return;
     setBusy(true);
     setError(null);
-    const id = dam.id;
     try {
-      const c = await fetchStructures(dam, lookup);
-      if (useDesk.getState().activeId === id) update({ nd911: c });
+      if ((await saveStructures(dam, lookup, update)) === "moved")
+        setError("The dam or its location changed while the structures were looked up, so they were not saved. Look them up again.");
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -1911,17 +1982,27 @@ function Nd911Panel({
   const w = structureWords(dam);
   const isNsi = w.short === "NSI";
   const seeds = new Map(dam.receptors.filter((r) => r.source === "nd911").map((r) => [r.id, r]));
-  const addRows = (rows: Nd911Row[]) => update({ receptors: addNd911Seeds(dam.receptors, rows, result) });
-  const remove = (ids?: string[]) => update({ receptors: removeNd911Seeds(dam.receptors, ids) });
+  const addRows = (rows: Nd911Row[]) => update(nd911AddPatch(dam, rows, result, t));
+  const remove = (ids?: string[]) => update(nd911LeaveOutPatch(dam, ids, t));
   const classify = (id: string, v: string) =>
     update({
       receptors: dam.receptors.map((r) => (r.id === id ? { ...r, habitable: v === "" ? undefined : v === "yes" } : r)),
     });
   const notAdded = t ? t.rows.filter((r) => !r.added) : [];
+  const picked = pickedDam(dam);
+  // Structures that hold the screen: inside the flood, not on the record, and not left out by the user (nd911Gap).
+  const pending = t && picked && dam.nd911AutoAdded ? nd911Pending(dam, t) : [];
+  // What the screen makes of them. It holds for them, unless it reads a run of record whose rasters are not loaded:
+  // this list is then against the terrain layer or the desk strip, and the run's own flood was checked earlier.
+  const pendingSaid = result.homesGap
+    ? ", so the screen says so and does not read Low"
+    : dam.resultsOfRecord && t
+      ? `. The screen reads the ${dam.resultsOfRecord.label} run, whose own flood was checked for missing structures, while this list is against the ${t.against}`
+      : "";
   // Pads left estimated because the terrain REQUEST failed (3DEP 502, timeout), as against no terrain at the point.
   const padRetry = padsToRetry(dam.receptors);
   const retryPads = () => {
-    padRetry.forEach((r) => padTried.current.delete(r.id));
+    padRetry.forEach((r) => padTried.current.delete(padKey(askedOf(dam), r.id)));
     update({ receptors: resetFailedPads(dam.receptors) });
   };
   const btn = "inline-flex h-10 items-center rounded-sm border border-line bg-paper px-3 text-sm text-ink disabled:opacity-50";
@@ -1959,8 +2040,22 @@ function Nd911Panel({
         <>
           <p className="mt-1 text-sm" data-testid="nd911-count">
             <span className="font-medium">{t.rows.length}</span> of {t.total} {isNsi ? "structures" : "address points"} in the
-            looked-up box are inside the {t.against}. They do not change the desk screen unless you add them for review.
+            looked-up box are inside the {t.against}.{" "}
+            {picked
+              ? "On this dam they are the structures the screen reads; one you remove stays out."
+              : "They do not change the desk screen unless you add them for review."}
           </p>
+          {pending.length > 0 ? (
+            <div className="mt-2 text-sm text-amber" role="alert" data-testid="nd911-pending">
+              {pending.length} of them {pending.length === 1 ? "is" : "are"} not on this record{pendingSaid}. The desk
+              did not keep which structures were removed when this record was saved, so it does not add {pending.length === 1 ? "it" : "them"} by itself: add{" "}
+              {pending.length === 1 ? "it" : "them"}, or{" "}
+              <button type="button" className="underline" onClick={() => remove(pending.map((r) => seedId(r.nguid, r.lon, r.lat)))}>
+                leave {pending.length === 1 ? "it" : `these ${pending.length}`} out
+              </button>
+              .
+            </div>
+          ) : null}
           {t.rows.length > 0 ? (
             <div className="mt-2 flex flex-wrap gap-2">
               <button type="button" className={btn} disabled={notAdded.length === 0} onClick={() => addRows(notAdded)}>
@@ -2307,6 +2402,9 @@ const handoff = {
     path: string;
     damId: string;
     damName: string;
+    /** How often that record had been filled with another dam when the job ended (results-store.ts fillOf): once it is
+     * filled again, this job's run is no longer the record's dam's. */
+    fill: number;
     folder: string;
     work: string;
     /** What went wrong in plain words and its fix (job-errors.ts), for a job that did not finish well. */
@@ -2416,6 +2514,7 @@ function pollJob(jobId: string, ctx: PollCtx): void {
       path,
       damId: ctx.damId,
       damName: ctx.damName,
+      fill: fillOf(ctx.damId),
       folder: "",
       work: "",
       failure: null,
@@ -2480,6 +2579,7 @@ function pollJob(jobId: string, ctx: PollCtx): void {
           path,
           damId: forDam,
           damName: typeof found.damName === "string" && found.damName ? found.damName : ctx.damName,
+          fill: fillOf(forDam),
           folder: typeof found.folder === "string" ? found.folder : "",
           work: typeof found.work === "string" ? found.work : "",
           failure: ok || cancelled ? null : explainFailure(handoff.log, extra),
@@ -2524,7 +2624,7 @@ async function reattachRunningJob(): Promise<void> {
     handoff.startedAt = j.startedAt ? j.startedAt * 1000 : Date.now();
     handoff.log = `${String(snap?.log || "")}\n(The desk was reloaded; it took up this ${handoff.label} for ${j.damName || "a dam"} again.)\n`;
     handoff.done = null;
-    jobStarted(path);
+    jobStarted(path, j.damId || null);
     pollJob(j.id, {
       path,
       damId: j.damId,
@@ -2622,6 +2722,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
   const [dlOpen, setDlOpen] = useState(false);
   /** One line under the result banner: Open folder / Open in QGIS / Import this run outcomes. */
   const [runNote, setRunNote] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
   // Install / Locate: the path box (Locate…), the ANUGA confirm with its size, the suite package folder a job asked for.
   const [engineUi, setEngineUi] = useState<{ locate: EngineJob | null; path: string; confirmAnuga: boolean; needsPackage: EngineJob | null; pkg: string }>({
     locate: null,
@@ -2659,8 +2760,10 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
     const changed = lastPanelDam.id !== "";
     lastPanelDam.id = dam.id;
     if (!changed) return;
-    setForeignRasters(dam.id, flagOf(foreignRasters(runFields(dam.id), [dam.id, dam.nid ?? ""])));
-  }, [dam.id, dam.nid]);
+    // Its own folder is never <work>/dams/NEW (run-jobs.ts damFolderKeys): an older desk filed every dam whose NID box
+    // said NEW there, so a path in it is asked about too.
+    setForeignRasters(dam.id, flagOf(foreignRasters(runFields(dam.id), damFolderKeys({ id: dam.id, nid: dam.nid, nidId: dam.nidId }))));
+  }, [dam.id, dam.nid, dam.nidId]);
   useEffect(() => {
     if (handoffInfos[profile] || !hasDesktopServer()) return;
     let live = true;
@@ -2687,14 +2790,18 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
   const runLabel = dam.resultsOfRecord?.label ? `the imported ${dam.resultsOfRecord.label} run` : "the imported run";
   const autofill = useCallback(async () => {
     if (!hasDesktopServer() || handoff.busy) return;
-    if (handoff.autoFor !== dam.id) handoff.autoNote = "";
-    handoff.autoFor = dam.id;
+    // The search takes up to half a minute. Its answer is this dam's only while the record is not filled with another
+    // dam (it keeps its id) and names the same run: the first dam's depth raster would be classified as the second's.
+    const asked = `${dam.id} ${fillOf(dam.id)}`;
+    if (handoff.autoFor !== asked) handoff.autoNote = "";
+    handoff.autoFor = asked;
     const names = runFiles.map((x) => x.split(/[\\/]/).pop() ?? x).join(",");
     try {
       const r = await fetch(`/api/handoff/autofill?names=${encodeURIComponent(names)}`, { headers: crestApiHeaders() });
       if (!r.ok) return;
       const auto = (await r.json()) as Autofill;
-      if (handoff.autoFor !== dam.id) return;
+      const now = useDesk.getState().dams.find((d) => d.id === dam.id);
+      if (handoff.autoFor !== asked || `${dam.id} ${fillOf(dam.id)}` !== asked || (now?.resultsOfRecord?.files ?? []).join("|") !== runKeyText) return;
       const plan = fillPlan({ ...runFields(dam.id), dem: "terrain choice" }, runFiles, auto, runLabel);
       const { dem: _dem, ...fill } = plan.set;
       void _dem;
@@ -2769,7 +2876,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
           handoff.progress = null;
           handoff.estimate = null;
           handoff.done = null;
-          jobStarted(path);
+          jobStarted(path, dam.id);
           bump((n) => n + 1);
           // Classify: the downstream receptors (and downstream area) go to damit:classify, so the chosen preset or custom
           // methods judge them. The keys tie the result to this choice and these receptors.
@@ -3014,9 +3121,14 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
       .catch((e: Error) => setRunNote(`QGIS could not be started: ${e.message}`));
   /** Import this run: the run's Depth / Velocity / WSE / Arrival rasters into the Results step, as "Load a
    * LISFLOOD-FP run…" does with files picked by hand. */
-  const importThisRun = async (folder: string, damId: string) => {
+  const importThisRun = async (done: NonNullable<typeof handoff.done>) => {
+    const { folder, damId } = done;
     const target = useDesk.getState().dams.find((d) => d.id === damId);
     if (!target) return setRunNote("That dam is no longer on the desk.");
+    const gone = () => fillOf(done.damId) !== done.fill;
+    const notKept = `This run is for ${done.damName || "the dam this record held before"}. The record has been filled with another dam since, so the run was not imported.`;
+    if (gone()) return setRunNote(notKept);
+    setImporting(true);
     setRunNote("Reading the run's rasters…");
     try {
       const list = await getServer<{ files: { name: string; path: string }[] }>(`/api/run/files?folder=${encodeURIComponent(folder)}`);
@@ -3027,11 +3139,15 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
         if (!r.ok) throw new Error(`${f.name}: HTTP ${r.status}`);
         files.push(new File([await r.blob()], f.name, { type: "image/tiff" }));
       }
-      await importRun(target, analyze(target), "lisflood", files, "auto");
+      if (gone()) return setRunNote(notKept);
+      const kept = await importRun(target, analyze(target), "lisflood", files, "auto");
+      if (!kept) return setRunNote(gone() ? notKept : "This import was not kept: the run was removed, or imported again, while it was read.");
       setRunNote(`Imported ${files.map((f) => f.name).join(", ")} into Results for ${target.name}.`);
       if (useDesk.getState().activeId === damId) setStep("results");
     } catch (e) {
       setRunNote(`The run could not be imported: ${(e as Error).message}`);
+    } finally {
+      setImporting(false);
     }
   };
 
@@ -3181,7 +3297,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
           <AccuracyDial value={dial} onChange={setAccuracy} name={`accuracy-${dam.id}`} />
         </div>
         <div className="mt-1">
-          <RunEstimateLine damKey={dam.nid || dam.id} model={f.model} solver={f.model === "boann" ? f.boannSolver : undefined} cellM={dam.lisflood?.cellSizeM} />
+          <RunEstimateLine damKey={runTimeKey(dam)} model={f.model} solver={f.model === "boann" ? f.boannSolver : undefined} cellM={dam.lisflood?.cellSizeM} />
         </div>
         <details className="mt-3" data-testid="run-inputs" onToggle={(e) => setInputsOpen((e.currentTarget as HTMLDetailsElement).open)}>
           <summary className="cursor-pointer text-sm text-water">
@@ -3527,7 +3643,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
                   : handoff.done.ok
                     ? `${handoff.done.label} finished in ${elapsedText(0, handoff.done.secs)}.`
                     : `${handoff.done.label} stopped after ${elapsedText(0, handoff.done.secs)}.${failure?.cause ? "" : " See the log below."}`}
-              {handoff.done.damId && handoff.done.damId !== dam.id ? ` (for ${handoff.done.damName || "another dam"}; its results were saved there)` : ""}
+              {handoff.done.fill !== fillOf(handoff.done.damId) ? ` (for ${handoff.done.damName || "another dam"}; its record has been filled with another dam since)` : handoff.done.damId && handoff.done.damId !== dam.id ? ` (for ${handoff.done.damName || "another dam"}; its results were saved there)` : ""}
             </span>
             <button type="button" className="shrink-0 text-muted underline" onClick={() => ((handoff.done = null), bump((n) => n + 1))} aria-label="Dismiss">
               Dismiss
@@ -3611,8 +3727,8 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
               {server && handoff.done.folder && (handoff.done.path === "/api/model" || handoff.done.path === "/api/storm" || handoff.done.path === "/api/river" || handoff.done.path === "/api/classify") ? (
                 <p className="flex flex-wrap gap-2">
                   {(handoff.done.path === "/api/model" || handoff.done.path === "/api/storm" || handoff.done.path === "/api/river") && handoff.done.ok ? (
-                    <button type="button" className={btn2} data-testid="import-this-run" onClick={() => void importThisRun(handoff.done!.folder, handoff.done!.damId)}>
-                      Import this run
+                    <button type="button" className={btn2} data-testid="import-this-run" disabled={importing} onClick={() => void importThisRun(handoff.done!)}>
+                      {importing ? "Importing…" : "Import this run"}
                     </button>
                   ) : null}
                   {handoffInfo?.qgisLauncher ? (

@@ -16,8 +16,9 @@
  * - NID hazard is shown as reported (FEMA class), never used by the screen and never the class of record.
  */
 import type { DamRecord, NidHazard, NidRef, Provenance } from "./types.ts";
-import { classificationForState } from "./jurisdiction.ts";
+import { classificationForState, damChoice } from "./jurisdiction.ts";
 import { loadBundle } from "./data-bundle.ts";
+import { type FreshSettings, isSameDam, otherDamReset, OWN_LABEL, ownCleared, REFILL_LABEL } from "./refill.ts";
 import type { Warning } from "./warnings.ts";
 
 export type NidDam = {
@@ -83,8 +84,21 @@ export function isSampleRecord(dam: Pick<DamRecord, "isSample">): boolean {
 }
 
 /**
+ * What an older desk (and Crest before it) put in the NID box of a dam added by hand, and what a dam.json with no id
+ * still opens as (desk-file.ts recordFromDamJson). A placeholder every such record shares, never an id (the same word
+ * as desktop/damit_desktop/handoff.py PLACEHOLDER_NID): handoffIds does not take it, and nothing else may name a
+ * folder, a dam or a run by it.
+ */
+export const PLACEHOLDER_NID = "NEW";
+export function isPlaceholderNid(v: unknown): boolean {
+  return String(v ?? "").trim().toUpperCase() === PLACEHOLDER_NID;
+}
+
+/**
  * The ids a record goes out under (same rule as desktop/damit_desktop/handoff.py handoff_ids): dam_id is the NID ID
- * when the record has one (nidId, else nid), else the desk record's own id, never a made-up NID ID.
+ * when the record has one (nidId, else nid), else the desk record's own id, never a made-up NID ID. Two dams added by
+ * hand therefore never share one: a blank NID box, or the old "NEW", gives each its own record id (held to the
+ * desktop server's answer by desktop/tests/fixtures/handoff_ids.json).
  */
 export function handoffIds(dam: { id: string; nid?: string; nidId?: string; isNew?: boolean }): {
   damId: string;
@@ -268,6 +282,9 @@ export const FIELD_LABEL: Record<string, string> = {
   classOfRecord: "class of record (cleared)",
   isNew: "new dam flag (cleared)",
   geometry: "drawn dam, breach point and AOI (cleared)",
+  classification: "jurisdiction and classification methods (back to the state's preset)",
+  ...OWN_LABEL,
+  ...REFILL_LABEL,
 };
 
 /**
@@ -284,9 +301,9 @@ export const ELEVATION_FIELDS = [
   "normalPoolFt",
 ] as const;
 
-/** True when `current` already is NID dam `d` (its NID ID, else its typed NID field, is d's NID ID). */
+/** True when `current` already is NID dam `d` (its NID ID, else its typed NID field, is d's NID ID; refill.ts isSameDam). */
 export function isSameNidDam(d: Pick<NidDam, "nid">, current: Pick<DamRecord, "nid" | "nidId"> | undefined): boolean {
-  return Boolean(current) && (current!.nidId ?? current!.nid) === d.nid;
+  return isSameDam(d, current);
 }
 
 /**
@@ -296,13 +313,17 @@ export function isSameNidDam(d: Pick<NidDam, "nid">, current: Pick<DamRecord, "n
  * has no replacement for them (PierreD, 2026-11-09: "Apply to this record" wiped the DWR crest of ND00199). With no
  * current record, or a record of a different dam (or none named), they are cleared (NaN, datum unset), so neither a
  * blank record's placeholders nor another dam's elevations carry over; its drawn geometry, class of record, notes and
- * surface area are cleared too.
+ * surface area are cleared too, and so are the other dam's imported run, screening and classify results and model
+ * settings (refill.ts otherDamReset). `fresh` is a new record with the shared defaults applied (settings.ts
+ * applyDefaults): the starting pool and Manning's n go back to its values. `otherDam` says the record was a different
+ * dam (or there was none).
  */
 export function prefillPatch(
   d: NidDam,
   data: Pick<NidData, "nidSource">,
   current?: DamRecord,
-): { patch: Partial<DamRecord>; replaced: string[] } {
+  fresh?: FreshSettings,
+): { patch: Partial<DamRecord>; replaced: string[]; otherDam: boolean } {
   const asOf = data.nidSource.fetchedUtc.slice(0, 10);
   const h = heightFor(d);
   const v = storageFor(d);
@@ -368,6 +389,9 @@ export function prefillPatch(
       receptors: [],
       receptorSource: d.nid.toUpperCase().startsWith("ND") ? "nd911" : "nsi",
       nd911AutoAdded: undefined,
+      nd911Removed: undefined,
+      nd911RemovedPartial: undefined,
+      nd911RunKey: undefined,
       nd911: undefined,
       judgmentAsProbable: false,
       // A classify result belongs to the dam and receptors it was run on.
@@ -380,8 +404,20 @@ export function prefillPatch(
     if (current?.classOfRecord) replaced.push("classOfRecord");
     if (current?.isNew) replaced.push("isNew");
     if (current?.geometry) replaced.push("geometry");
+    // Only over a record that exists: a new one is spread under this patch with its shared defaults already set.
+    if (current) {
+      // A jurisdiction chosen on the record that is not the new dam's state preset is replaced by it (above), and
+      // the structures on it, a typed reach length and the judgment-zone option go too: said, not silent.
+      const was = current.classification ? damChoice(current) : null;
+      const now = patch.classification;
+      if (was && (was.mode !== "preset" || was.preset !== now?.preset || (was.advisory === true) !== (now?.advisory === true))) replaced.push("classification");
+      replaced.push(...ownCleared(current));
+      const reset = otherDamReset(current, fresh);
+      Object.assign(patch, reset.patch);
+      replaced.push(...reset.replaced);
+    }
   }
-  return { patch, replaced };
+  return { patch, replaced, otherDam };
 }
 
 /**
