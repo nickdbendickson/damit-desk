@@ -685,10 +685,11 @@ export function nd911Check(
   fromRun: boolean,
   flood?: RunFlood | null,
 ): { gap: HomesGap | null; runKey: string | undefined } {
-  if (!pickedDam(dam) || !dam.nd911AutoAdded) return { gap: null, runKey: dam.nd911RunKey };
+  const mark = dam.nd911RunKey;
+  if (!pickedDam(dam) || !dam.nd911AutoAdded) return { gap: null, runKey: mark };
   const gap = nd911Gap(dam, nd911State(dam, area, online, against), against, fromRun, flood);
   const rec = dam.resultsOfRecord;
-  if (!fromRun || !rec || elevationsMissing(dam) || !area?.features.length) return { gap, runKey: dam.nd911RunKey };
+  if (!fromRun || !rec || elevationsMissing(dam) || !area?.features.length) return { gap, runKey: mark };
   return { gap, runKey: gap ? undefined : nd911RunMark(dam, rec) };
 }
 
