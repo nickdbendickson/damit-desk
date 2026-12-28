@@ -1,6 +1,9 @@
 # Findings of the "Security scans" check that were read and hold no secret. One fingerprint a line:
 # commit:file:rule:line. The scan reads every commit, so rewording a line later does not clear it.
+# Do not quote a flagged line in this file: the scan reads this file too.
 
-# "runKey: dam.nd911RunKey" passes a field along. Reworded in c625abb.
+# A record's field nd911RunKey passed along by name. Reworded in c625abb.
 c5de93204b436ed952f21bd16186301f95e1602d:app/src/lib/crest/nd911.ts:generic-api-key:640
 c5de93204b436ed952f21bd16186301f95e1602d:app/src/lib/crest/nd911.ts:generic-api-key:643
+# The first version of this file quoted that line in a comment.
+3ddb8c286c3f74fd64a14ff8d9b39adef5bf23ad:.gitleaksignore:generic-api-key:4
