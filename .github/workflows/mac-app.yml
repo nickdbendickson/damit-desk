@@ -77,23 +77,25 @@ jobs:
         run: |
           [ ! -d /Library/Frameworks/Python.framework ] || sudo mv /Library/Frameworks/Python.framework /Library/Frameworks/Python.away
           bin="$HOME/envs/ndqgis/bin"
-          mkdir -p "$bin" "$HOME/dam-suite"
+          # A conda env where the suite puts QGIS's, with a real GDAL: the app has none of its own and hands it the DEM
+          # work. (Not Homebrew: it has no GDAL build for Intel Macs any more.)
+          case "$(uname -m)" in
+            arm64) arch=osx-arm64 sha=9288bb5412a65b1f71ee0651292750fe53c91bd49561707a5d4d164d6afdeb6f ;;
+            *) arch=osx-64 sha=535116f6c9ef426f43ca9500615954951fc6f0664f98d43f0d20bc02d6ee8acf ;;
+          esac
+          mm="$RUNNER_TEMP/micromamba"
+          mkdir -p "$mm" "$HOME/dam-suite"
+          curl -fsSL --retry 3 "https://conda.anaconda.org/conda-forge/$arch/micromamba-2.10.0-1.tar.bz2" -o "$mm/mm.tar.bz2"
+          echo "$sha  $mm/mm.tar.bz2" | shasum -a 256 -c -
+          tar -xjf "$mm/mm.tar.bz2" -C "$mm" bin/micromamba
+          "$mm/bin/micromamba" create -y -q -r "$mm/root" -p "$HOME/envs/ndqgis" --override-channels -c conda-forge python=3.12 gdal
+          [ -x "$bin/python3" ] && [ -x "$bin/gdalwarp" ]
           printf '#!/bin/sh\necho "QGIS stand-in, config $QGIS_CUSTOM_CONFIG_PATH"\n' > "$bin/qgis_process"
-          printf '#!/bin/sh\n' > "$bin/gdalwarp"
-          # A Python with a real GDAL, as QGIS's has: the app has none of its own and hands it the DEM work.
-          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 brew install --quiet gdal
-          py=""
-          for p in "$(brew --prefix)"/bin/python3.[0-9]*; do
-            case "$p" in *-config) continue ;; esac
-            if "$p" -c "from osgeo import gdal, osr" 2>/dev/null; then py="$p"; fi
-          done
-          [ -n "$py" ] || { echo "no Homebrew Python has GDAL"; exit 1; }
-          printf '#!/bin/sh\nexec %q "$@"\n' "$py" > "$bin/python3"
           for p in damit damsafety; do
             printf '#!/bin/bash\nexport QGIS_CUSTOM_CONFIG_PATH=%q\nexec %q "$@"\n' "$HOME/dam-suite/qgis-process/$p" "$bin/qgis_process" \
               > "$HOME/dam-suite/qgis-process-$p.sh"
           done
-          chmod +x "$bin"/* "$HOME"/dam-suite/*.sh
+          chmod +x "$bin/qgis_process" "$HOME"/dam-suite/*.sh
       - name: Self-test, with the environment Finder gives an app
         timeout-minutes: 5
         run: |
