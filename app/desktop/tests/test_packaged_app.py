@@ -5,7 +5,9 @@ from __future__ import annotations
 import io
 import os
 import re
+import shutil
 import ssl
+import subprocess
 import sys
 import tempfile
 import types
@@ -115,6 +117,16 @@ class SelfTestTests(unittest.TestCase):
         # pywebview's private mode empties the app's whole store on a Mac
         source = Path(selftest.__file__).read_text(encoding="utf-8")
         self.assertEqual(re.findall(r"private_mode=(\w+)", source), ["False"])
+
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_the_page_script_returns_its_answer(self):
+        # webview_csp.py runs a script as a function body: without a return the answer is None
+        js = ("const document={getElementById:()=>({childElementCount:1})},sessionStorage={getItem:()=>'t'},"
+              "window={pywebview:{api:{save_file(){}}}};class XMLHttpRequest{open(){}setRequestHeader(){}"
+              "send(){this.status=200}};console.log((function(){" + selftest.PAGE_JS + "})())")
+        out = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.stdout.strip(), "1 " + selftest.PAGE_OK, out.stderr)
 
 
 class BuildFilesTests(unittest.TestCase):

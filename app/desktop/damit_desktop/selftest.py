@@ -26,7 +26,8 @@ from damit_desktop import profile as desk_profile
 HTTPS_URLS = ("https://epqs.nationalmap.gov/", "https://nid.sec.usace.army.mil/", "https://hdsc.nws.noaa.gov/")
 WINDOW_TIMEOUT_S = 90
 #: Run in the page: the desk drew itself, the native file bridge is bound, and the page's key opens the local API.
-PAGE_JS = """(function () {
+#: webview_csp.py runs it as a function body, so it needs its `return`.
+PAGE_JS = """
   var root = document.getElementById("root");
   var x = new XMLHttpRequest();
   x.open("GET", "/api/jobs", false);
@@ -34,7 +35,7 @@ PAGE_JS = """(function () {
   x.send();
   return [root ? root.childElementCount : 0,
           typeof (window.pywebview && window.pywebview.api && window.pywebview.api.save_file), x.status].join(" ");
-})()"""
+"""
 PAGE_OK = "function 200"
 
 
