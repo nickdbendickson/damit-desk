@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **License: DamIT Desk is proprietary.** `LICENSE.md` is now an all-rights-reserved notice, the same terms as Boann's, in
+  place of the PolyForm Noncommercial License 1.0.0. Copies published before this keep the PolyForm terms they came with.
+  `THIRD-PARTY-NOTICES.md` is new: the open-source packages in the desk's web bundle, with their license texts. A packaged
+  app (`damit_desk.spec`) carries both files. Nothing in the desk itself changes.
 - **North Dakota profile: the flood model starts on Boann again with the current DamSafety Runner.** The desk asked the
   Runner for Boann by the whole text of its Flood engine option, "Boann, fast (LISFLOOD-FP's ACC scheme; Mac GPU or any
   CPU)". The Runner now says "Boann, fast (ACC local inertial; Mac GPU, OpenCL GPU or any CPU)", so the desk found no

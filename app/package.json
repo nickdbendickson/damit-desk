@@ -2,6 +2,7 @@
   "name": "damit-crest",
   "version": "0.2.0",
   "description": "DamIT Crest: the DamIT desktop desk (pywebview) for dam breach screening, flood views and hand-off to the DamIT QGIS plugins. Adapted from Crest.",
+  "license": "UNLICENSED",
   "private": true,
   "sideEffects": false,
   "type": "module",
