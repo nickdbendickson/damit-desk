@@ -201,10 +201,17 @@ app/                      the desk (React + Leaflet, pywebview)
   desktop/run.py          python entry (the server: desktop/damit_desktop/__main__.py)
   src/lib/crest/          breach screen, handoff, jurisdiction display
 damit_catalog/handoff.py  Catalog's NID-ID rule, the same file the plugins import
-LICENSE.md                PolyForm Noncommercial 1.0.0
+LICENSE.md                Proprietary, all rights reserved
+THIRD-PARTY-NOTICES.md    the open-source packages in the desk, with their licenses
 ```
 
 `app/README.md` is the developer note carried from `damit_crest`: hand-off ids, the NID picker, and how a failure mode you did not choose is sent as piping.
+
+## License
+
+DamIT Desk is proprietary: all rights reserved, and no use, copying, modification or distribution without the copyright
+holder's written permission. See [LICENSE.md](LICENSE.md). The open-source packages inside it keep their own licenses, in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). The DamIT plugins and QGIS are separate programs with their own licenses.
 
 ## Tests
 

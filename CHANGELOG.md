@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **License: DamIT Desk is proprietary.** `LICENSE.md` is now an all-rights-reserved notice, the same terms as Boann's, in
+  place of the PolyForm Noncommercial License 1.0.0. Copies published before this keep the PolyForm terms they came with.
+  `THIRD-PARTY-NOTICES.md` is new: the open-source packages in the desk's web bundle, with their license texts. A packaged
+  app (`damit_desk.spec`) carries both files. Nothing in the desk itself changes.
 - **Crest: screens that read Low, or showed another dam's results, with nothing said (DWR_Plugins 0d5d2a9a, #811).**
   - *An imported run keeps the desk's Review holds.* With a run as the source of record the screen was ranked again on
     the run and lost every hold the desk puts on it: crest more than 5 ft from the DEM crest, crest not tied, downstream
