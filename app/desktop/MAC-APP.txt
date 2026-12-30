@@ -1,0 +1,34 @@
+DamIT Desk for Mac
+==================
+
+Everything the desk needs is inside the app. It installs nothing, downloads
+nothing to start, and works on Apple silicon and Intel Macs (macOS 11 or newer).
+
+1. Drag "DamIT Desk" out of this window. The Applications folder may ask for an
+   administrator's password; a folder of your own (Applications in your home
+   folder, or the Desktop) does not.
+2. Double-click it. The first time, macOS stops it, because the app is not
+   signed with an Apple Developer ID. To allow it:
+     macOS 15 or newer: System Settings > Privacy & Security, scroll down to
+       "DamIT Desk was blocked", choose Open Anyway, then Open. macOS asks for
+       a password, and on a managed Mac it may want an administrator's.
+     macOS 14 or older: right-click the app, choose Open, then Open again.
+   You do this once for each version.
+   If your Mac belongs to your employer and its security software stops the
+   app, ask IT to allow it. SHA256SUMS on the release page identifies the file.
+
+United States or North Dakota: choose the profile in Settings (top bar). The
+desk opens in the one you used last.
+
+The Run, Screen and Classify buttons still need QGIS and the DamIT or
+DamSafety plugins from the suite installer. The app finds them in
+~/dam-suite and ~/dwr-dam-suite by itself. Everything else works without them.
+
+Dams from a desk you started another way (bin/damit-desk, or a browser) are not
+in this app's list: use "Save desk to file" there and "Open desk file" here.
+
+To check the app on this computer, paste into Terminal (one line, with the
+folder you put it in):
+  "/Applications/DamIT Desk.app/Contents/MacOS/DamIT Desk" --self-test
+
+To remove it, drag it to the Trash.

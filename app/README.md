@@ -61,6 +61,9 @@ gives one, else the terrain. The Report step's buttons hand off to the DWR DamSa
 `ndbreach:*`, `ndhazard:classify`) through the DWR install's QGIS profile instead of DamIT's (docs/HANDOFF.md, *North
 Dakota profile*).
 
+DWR's mapped dam lines (`src/lib/crest/data/nd_dam_lines.json`, rebuilt by `npm run data:nd-dam-lines` from
+mapservice.dwr.nd.gov) back the "Use DWR line" buttons in the North Dakota profile.
+
 **A batch of any size can be left running in the desk.** Rows are written to browser storage (IndexedDB) as they
 finish, and again when the window is hidden or closed. The state and the selection being run are saved too, so after
 **Stop**, a closed window or a crash the Batch screen reopens on the same state and selection with a line saying how

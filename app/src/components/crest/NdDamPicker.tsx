@@ -41,6 +41,7 @@ import { sharedNow } from "@/lib/crest/settings-store";
 import { useDesk } from "@/lib/crest/store";
 import { dropReviewOf } from "@/lib/crest/structure-review";
 import { refillDefaults } from "@/lib/crest/study";
+import { fillsAtOnce } from "@/lib/crest/refill";
 import type { DamRecord } from "@/lib/crest/types";
 
 const MAX_OPTIONS = 60;
@@ -92,6 +93,11 @@ export function NdDamPicker({
   const structures = useNdStructures(Boolean(data));
   const listId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
+  // The card's buttons come after the list of fields to be replaced: bring them into view.
+  const cardRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (picked) cardRef.current?.scrollIntoView({ block: "end", behavior: "smooth" });
+  }, [picked]);
 
   const counties = useMemo(() => (data ? countyOptions(data.dams) : []), [data]);
   const results = useMemo(() => (data ? searchAllDams(data, structures, query, county) : []), [data, structures, query, county]);
@@ -104,12 +110,36 @@ export function NdDamPicker({
   // A job still running for this record would save the first dam's result on the new dam: Apply waits for it.
   const wait = useJobStatus((s) => refillWait(s, dam.id));
 
+  // The New-record defaults go with it: a record filled with another dam goes back to them.
+  const fillOfDam = (p: NdDam) => prefillPatch(p, data!, dam, refillDefaults(applyDefaults(blankDam(), sharedNow().values), dam));
+  const applyFill = (p: NdDam, fill: ReturnType<typeof prefillPatch>) => {
+    // Another dam: the first dam's run must not stay loaded, or it is adopted as the record again, and the raster paths
+    // typed for it are cleared, so Classify never reads them for this one. Its last Structure Review outcome is kept by
+    // record id, and would be shown as this dam's. The record filled is the one this picker was given: in the New study
+    // wizard its draft, which need not be the open one.
+    if (fill.otherDam) {
+      dropRunsOf(dam);
+      clearRefillRasters(dam.id, fill.patch.nidId);
+      dropReviewOf(dam.id);
+    }
+    updateDam(dam.id, fill.patch);
+    onApplied?.(p, fill.otherDam);
+  };
+  /** A blank record is filled at once; one that holds anything asks first (the card below). */
+  const pick = (p: NdDam) => {
+    const fill = fillOfDam(p);
+    if (!wait && fillsAtOnce(dam, refillListed(fill.replaced, fill.otherDam, typed, fill.patch.nidId))) {
+      applyFill(p, fill);
+      setPicked(null);
+    } else setPicked(p);
+  };
+
   const choose = (h: DamHit) => {
     setOpen(false);
     setNote(null);
     if (h.kind === "nid") {
       setStructure(null);
-      setPicked(h.dam);
+      pick(h.dam);
       setPickedNote(h.note);
       setQuery(h.dam.name ?? h.dam.otherNames ?? h.dam.nid);
     } else {
@@ -240,7 +270,8 @@ export function NdDamPicker({
         </div>
       </div>
       {picked && confirm && data ? (
-        <div role="alertdialog" aria-label="Fill from the NID" className="mt-3 rounded-sm border border-line bg-card p-3 text-sm">
+        <div role="alertdialog" aria-label="Fill from the NID" ref={cardRef} className="mt-3 rounded-sm border border-line bg-card p-3 text-sm">
+          <p className="mb-1 font-medium">Nothing is filled until you choose below.</p>
           <p>{confirmText(refillListed(confirm.replaced, confirm.otherDam, typed, confirm.patch.nidId))}</p>
           <p className="mt-1 text-muted">
             {damOptionLabel(picked, data.dwr.get(picked.nid))}. Elevations are not in the NID; you enter them next.
@@ -253,17 +284,7 @@ export function NdDamPicker({
               className="h-10 rounded-sm border border-water bg-water px-3 text-card disabled:opacity-50"
               disabled={confirm.otherDam && wait != null}
               onClick={() => {
-                // Another dam: the first dam's run must not stay loaded, or it is adopted as the record again, and
-                // the raster paths typed for it are cleared, so Classify never reads them for this one. Its last
-                // Structure Review outcome is kept by record id, and would be shown as this dam's. The record filled is the
-                // one this picker was given: in the New study wizard its draft, which need not be the open one.
-                if (confirm.otherDam) {
-                  dropRunsOf(dam);
-                  clearRefillRasters(dam.id, confirm.patch.nidId);
-                  dropReviewOf(dam.id);
-                }
-                updateDam(dam.id, confirm.patch);
-                onApplied?.(picked, confirm.otherDam);
+                applyFill(picked, confirm);
                 setPicked(null);
               }}
             >

@@ -8,6 +8,16 @@ The desk is a screen, not an official hazard class. The engineer of record and t
 
 ## Open it
 
+**On a Mac, the app.** Download `damit-desk-<version>-mac.dmg` from the
+[releases page](https://github.com/nickdbendickson/damit-desk/releases), open it and drag **DamIT Desk** to Applications,
+or to any folder of your own (no administrator needed there). It carries its own Python, so there is no script to run
+and nothing to download at the first start, and one file serves Apple silicon and Intel (macOS 11 or newer). It finds
+the suite's `qgis_process` in `~/dam-suite` and `~/dwr-dam-suite` for the two profiles; Settings switches between them.
+See [Unsigned Mac app](#first-run-by-platform) for the first open. Before the first release, or for a change under
+review, the same file is the `damit-desk-mac` artifact of the **Mac app** run on GitHub Actions.
+
+Everywhere else, and from a checkout:
+
 Python 3.10 or newer. Node is not required. The built desk is already in `app/desktop/damit_desktop/web/`.
 
 | | |
@@ -117,7 +127,10 @@ plugin's output while it runs.
 | Settings, chosen DEM, NID downloads | `~/.local/share/damit-desk/` (`$XDG_DATA_HOME/damit-desk`) | `~/Library/Application Support/DamIT Desk/` | `%APPDATA%\DamIT Desk\` |
 | Dam folders, runs, classifications | `~/DamITDams/` (or `DAMIT_WORK`) | same | same |
 | Exports from Save buttons | `~/DamITDams/exports/` (changeable) | the Save dialog | the Save dialog |
-| Dams you entered | the browser's storage for the desk address | the window's storage in the folder above | same |
+| Dams you entered | the browser's storage for the desk address | the window's own storage, under `~/Library/WebKit/` | the window's storage in the folder above |
+
+On a Mac the packaged app and a desk started with `bin/damit-desk` keep separate lists of dams. **Save desk to file** in
+one and **Open desk file** in the other moves them.
 
 **From DamIT Crest.** The first time DamIT Desk starts, it copies the old settings folder (`damit-crest`, or
 `DamIT Crest` on Mac and Windows) to the new one, so dams, the chosen DEM and the NID downloads carry over. It says so
@@ -179,13 +192,16 @@ That puts "DamIT Desk" and "DamIT Desk (North Dakota)" in the Start menu, with t
 - **Python.** The desk needs `python3` (3.10 or newer). A fresh Mac may offer to install the Command Line Tools the
   first time you run `python3` — accept it. Windows needs the [python.org](https://www.python.org/downloads/) installer
   so that `py -3` works.
-- **Unsigned Mac app.** The app is not yet signed with an Apple Developer ID, so the first open may say it "cannot be
-  opened because Apple cannot check it for malicious software". Right-click (or Control-click) the app, choose **Open**,
-  then **Open** again; or allow it under **System Settings → Privacy & Security → Open Anyway**. You only do this once.
+- **Unsigned Mac app.** The app is not signed with an Apple Developer ID, so macOS stops the first open. On macOS 15 or
+  newer: **System Settings → Privacy & Security**, scroll down to the line about DamIT Desk, **Open Anyway**. macOS asks
+  for a password there, and on a managed Mac it may want an administrator's. On macOS 14 or older: right-click (or
+  Control-click) the app, choose **Open**, then **Open** again. You do this once per version.
+- **Is the app all right on this Mac?** `"/Applications/DamIT Desk.app/Contents/MacOS/DamIT Desk" --self-test` in
+  Terminal checks its files, https, the `qgis_process` of each profile and the window, and prints a line for each.
 
 ## What is not in this repo yet
 
-- A signed Mac `.dmg` and a Windows `.exe` installer. The scripts above are the install. The shortcut is the app icon; the signed installers are later.
+- An Apple Developer ID signature on the Mac app, and a Windows `.exe` installer (on Windows the scripts above are the install).
 - A headless engine with QGIS removed from Runner's `engine.py` and Hazard's `classify.py`. That is the later swap, behind this same window. Results people already have do not change, because today this desk calls those plugins as they are.
 
 ## Layout

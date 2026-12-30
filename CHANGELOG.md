@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+- **From trying the desk on North Dakota dams (PierreD, 2026-12-30).**
+  - *DWR's own dam line can be used.* The desk now carries DWR's mapped dam lines (9,950 structures, `nd_dam_lines.json`,
+    rebuilt by `npm run data:nd-dam-lines`). In the North Dakota profile the guided setup's flood page, the Flood step and
+    the Run screen offer **Use DWR line**, with the same distance checks the DamSafety Runner makes on its offline pack.
+  - *The guided flood page can place and draw the dam line.* It asked for the line and had no button for it. Both
+    profiles now get "Place it from the terrain" and "Draw on the map…" there, and the Run screen has a Dam line row.
+  - *A blank record is filled as soon as a dam is picked.* After "+ New", picking a dam showed a card, and height,
+    storage and length stayed missing until "Apply to this record" further down. A record that already holds values
+    still asks first.
+  - *Download DEM works in the Mac app.* It stopped with "No module named 'osgeo'", since the app's own Python has no
+    GDAL. That part now runs in the Python of the QGIS on the machine, and the desk says so when it finds none. The Mac
+    workflow checks the hand-over.
+  - *The automatic breach point looks for downstream along the whole dam line.* Without a reservoir point it compared the
+    ground at one spot each side of the middle, which put the breach and reservoir points on the wrong sides of some
+    bent lines (ND00199 on DWR's line). It now takes the side with the lowest toe anywhere along the line, and the note
+    says which way it took downstream to be. On 14 dams with a mapped stream through the line it agreed with the stream
+    on 12, against 8 before, so look at the direction it names. A drawn reservoir point still decides.
+- **DamIT Desk as a Mac app in a disk image.** `damit-desk-<version>-mac.dmg` holds a self-contained "DamIT Desk.app" for
+  Apple silicon and Intel: no Python to install, no script, nothing downloaded at the first start, no administrator
+  when it is kept in a folder of your own. A new workflow (`mac-app.yml`) builds it on pull requests that touch the
+  desktop, opens it on both kinds of Mac and runs the app's new `--self-test`; `release.yml` attaches it to the release
+  with its SHA-256. It is not signed with an Apple Developer ID, so the first open needs macOS's permission
+  (`MAC-APP.txt`). Screen, Run and Classify still use QGIS and the plugins from the suite installer.
+  - The app checks https against the Mac's own certificate list (truststore). The Python inside it looked for
+    certificates in a folder only the build machine has.
+  - The tools that need QGIS's Python or gdalwarp (storm and river studies, land cover, a local DEM) are now also looked
+    for beside the `qgis_process` the desk uses, since an app opened from Finder has no conda env around it. This also
+    helps `bin/damit-desk` on Mac and Linux when `DAMIT_PYTHON` is not set.
+  - Closing the window always ends the desk. A call from the page that was still being answered could keep it running
+    without a window, holding port 47241, so the next start showed none of your dams.
 - **License: DamIT Desk is proprietary.** `LICENSE.md` is now an all-rights-reserved notice, the same terms as Boann's, in
   place of the PolyForm Noncommercial License 1.0.0. Copies published before this keep the PolyForm terms they came with.
   `THIRD-PARTY-NOTICES.md` is new: the open-source packages in the desk's web bundle, with their license texts. A packaged

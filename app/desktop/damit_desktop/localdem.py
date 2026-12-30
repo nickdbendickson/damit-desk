@@ -57,6 +57,13 @@ def find_gdalwarp() -> str | None:
     found = env_gdalwarp() or shutil.which("gdalwarp")
     if found:
         return found
+    if sys.platform != "win32":
+        # the packaged app, opened from Finder: no conda env and a bare PATH, so look beside the suite's qgis_process
+        from damit_desktop import qgis_run
+
+        beside = qgis_run.qgis_bin_dir()
+        if beside is not None and os.access(beside / "gdalwarp", os.X_OK):
+            return str(beside / "gdalwarp")
     for p in _QGIS_GDALWARP:
         if Path(p).is_file():
             return p
