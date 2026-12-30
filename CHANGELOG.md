@@ -6,6 +6,15 @@
   place of the PolyForm Noncommercial License 1.0.0. Copies published before this keep the PolyForm terms they came with.
   `THIRD-PARTY-NOTICES.md` is new: the open-source packages in the desk's web bundle, with their license texts. A packaged
   app (`damit_desk.spec`) carries both files. Nothing in the desk itself changes.
+- **North Dakota profile: the flood model starts on Boann again with the current DamSafety Runner.** The desk asked the
+  Runner for Boann by the whole text of its Flood engine option, "Boann, fast (LISFLOOD-FP's ACC scheme; Mac GPU or any
+  CPU)". The Runner now says "Boann, fast (ACC local inertial; Mac GPU, OpenCL GPU or any CPU)", so the desk found no
+  such option and did not start the run: "has a Flood engine choice but no ... option". It now matches the start of
+  the text ("Boann, fast (", "Boann, shock-capturing (HLLC", "Recommended (auto)"), which both wordings share, and the
+  log names the option as the installed Runner words it. "Advanced: Boann, fast on a quadtree" is never taken for it.
+  The United States profile was not affected: DamIT Runner's rundam takes the engine word, not this option. Found by
+  running the desk on the current plugins in QGIS 3.34 (DamSafety Runner 3.199.0, DamIT Runner 0.41.0, Boann 17.0.4,
+  2026-12-30). Tests in `test_boann_choice.py`; `docs/HANDOFF.md` updated.
 - **Crest: screens that read Low, or showed another dam's results, with nothing said (DWR_Plugins 0d5d2a9a, #811).**
   - *An imported run keeps the desk's Review holds.* With a run as the source of record the screen was ranked again on
     the run and lost every hold the desk puts on it: crest more than 5 ft from the DEM crest, crest not tied, downstream

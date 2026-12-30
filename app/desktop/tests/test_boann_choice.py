@@ -63,6 +63,23 @@ FLOOD_ENGINES = {
             "Advanced: Boann, sub-grid finite volume (coarse grid; research, can over-pond narrow channels)",
             "Recommended (auto): picks for this computer",
             "Advanced: Boann, sub-grid local inertial (coarse cells that keep the DEM's detail; new)"],
+    # DamSafety Runner 3.199.0 and DamIT Runner 0.41.0 (2026-12-30): the bracket of "Boann, fast" was reworded, the
+    # sub-grid channel option is "Retired: ...", and the quadtree solvers were appended.
+    "current": ["LISFLOOD-FP (the standard engine)",
+                "Boann, fast (ACC local inertial; Mac GPU, OpenCL GPU or any CPU)",
+                "Boann, shock-capturing (HLLC; sharp dam-break fronts and jumps)",
+                "Advanced: Boann, shock-capturing 2nd order (MUSCL + SSP-RK2)",
+                "Advanced: Boann, discontinuous Galerkin 2nd order (RKDG2)",
+                "Retired: Boann, sub-grid channels (use sub-grid local inertial instead)",
+                "Advanced: Boann, sub-grid finite volume (coarse grid; research, can over-pond narrow channels)",
+                "Recommended (auto): picks for this computer",
+                "Advanced: Boann, sub-grid local inertial (coarse cells that keep the DEM's detail; new)",
+                "Advanced: Boann, shock-capturing on a quadtree (fine cells where the ground needs them; new)",
+                "Advanced: Boann, fast on a quadtree (ACC; floodplains, not steep fast fronts; new)"],
+    # the quadtree option listed before the plain one: the plain one is still the one asked for
+    "quadtree_first": ["LISFLOOD-FP (the standard engine)",
+                       "Advanced: Boann, fast on a quadtree (ACC; floodplains, not steep fast fronts; new)",
+                       "Boann, fast (ACC local inertial; Mac GPU, OpenCL GPU or any CPU)"],
     "old": ["LISFLOOD-FP (the standard engine)", "GPU engine (LISFLOOD-FP's ACC scheme on the Apple GPU)"],
 }
 ENUMS = {"MODE": ["preset", "custom"],
@@ -493,7 +510,30 @@ class NdFloodModelTests(Base):
             result = self.model("boann")
         self.assertFalse(result["ok"])
         self.assertEqual(self.runs("rundam"), [])
-        self.assertIn(f'no "{BOANN_LABEL}" option', self.text())
+        self.assertIn('no option that starts "Boann, fast ("', self.text())
+
+    def test_the_current_runners_reworded_option_is_found(self):
+        # Test on the current plugins 2026-12-30: DamSafety Runner 3.199.0 says "Boann, fast (ACC local inertial; Mac
+        # GPU, OpenCL GPU or any CPU)". The desk looked for the 3.44.0 wording whole and did not start the run.
+        with mock.patch.dict(os.environ, {"FAKE_FLOOD_ENGINE": "current"}):
+            result = self.model("boann")
+        self.assertTrue(result["ok"], self.lines)
+        self.assertIn("--FLOOD_ENGINE=1", self.runs("ndbreach:rundam")[-1])
+        self.assertIn("FLOOD_ENGINE=1 (Boann, fast (ACC local inertial; Mac GPU, OpenCL GPU or any CPU)): the Runner "
+                      "runs Boann", self.text())
+
+    def test_every_solver_is_found_in_the_current_runners_list(self):
+        with mock.patch.dict(os.environ, {"FAKE_FLOOD_ENGINE": "current"}):
+            for solver, index in (("fast", "1"), ("shock", "2"), ("auto", "7")):
+                result = self.model("boann", {**DAM, "boannSolver": solver})
+                self.assertTrue(result["ok"], self.lines)
+                self.assertIn(f"--FLOOD_ENGINE={index}", self.runs("ndbreach:rundam")[-1], solver)
+
+    def test_fast_on_a_quadtree_is_never_taken_for_fast(self):
+        with mock.patch.dict(os.environ, {"FAKE_FLOOD_ENGINE": "quadtree_first"}):
+            result = self.model("boann")
+        self.assertTrue(result["ok"], self.lines)
+        self.assertIn("--FLOOD_ENGINE=2", self.runs("ndbreach:rundam")[-1])
 
     def test_the_runner_cli_gets_the_gpu_word(self):
         dam = {**DAM, "lisflood": {"pointX": 600000, "pointY": 5200000}}
@@ -609,7 +649,7 @@ class SolverTests(Base):
                                   str(self.root / "work"), self.log, model="boann")
         self.assertFalse(result["ok"])
         self.assertEqual(self.runs("rundam"), [])
-        self.assertIn('no "Boann, shock-capturing (HLLC; sharp dam-break fronts and jumps)" option', self.text())
+        self.assertIn('no option that starts "Boann, shock-capturing (HLLC"', self.text())
 
     def test_the_solver_is_ignored_for_the_other_models(self):
         result = qr.run_model({**DAM, "boannSolver": "shock"}, ANALYSIS, str(self.work_with_dem()), self.log)
