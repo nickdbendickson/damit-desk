@@ -4,6 +4,11 @@ DamIT Desk
 Python 3.10 or newer. Python 3.14 is fine. You do not need Node.
 The repository README.md has the full guide; this is the short version.
 
+On a Mac there is also a ready-made app, damit-desk-<version>-mac.dmg on the
+releases page: no Python and no terminal. MAC-APP.txt in this folder (in the
+disk image it is "Read me first.txt") has its steps; the rest of this file is
+for the desk started from the repository.
+
 1. Get the damit-desk repository (git clone, or unzip a copy).
 2. Open a terminal in that folder and start the desk. Leave it open.
      bin/damit-desk            (Linux, Mac)
@@ -37,10 +42,8 @@ First run, by platform
 - Python: the desk needs python3 (3.10+). A fresh Mac may ask to install
   the Command Line Tools the first time you run python3 — accept it.
   Windows needs the python.org installer so that "py -3" works.
-- Unsigned Mac app: the app is not yet signed with an Apple Developer ID,
-  so the first open may say it "cannot be opened". Right-click the app,
-  choose Open, then Open again; or allow it under System Settings >
-  Privacy & Security > Open Anyway. You only do this once.
+- Unsigned Mac app: the first open is stopped by macOS. MAC-APP.txt says how
+  to allow it, once per version.
 
 Report step — DamIT plugins in QGIS
 -----------------------------------

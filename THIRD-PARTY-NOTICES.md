@@ -51,8 +51,10 @@ two packages.
   toolchains and what they depend on. They are downloaded by `npm ci` and are not shipped with the desk. Most are MIT,
   ISC, BSD or Apache-2.0; `lightningcss` is MPL-2.0.
 - **pywebview** (BSD-3-Clause), with pythonnet (MIT) on Windows and PyObjC (MIT) on Mac: installed by pip on the first
-  start on Windows and Mac. A packaged app made with PyInstaller (GPL-2.0-or-later, with an exception that lets the
-  packaged app carry any license) would contain them and Python itself (PSF License), so it must carry their notices.
+  start on Windows and Mac. The **packaged Mac app** contains them, with Python itself (PSF License), OpenSSL
+  (Apache-2.0), truststore (MIT) and PyInstaller's start-up program (GPL-2.0-or-later, with an exception that lets the
+  packaged app carry any license). Their notices are in the app as `PACKAGED-APP-LICENSES.txt`, written when it is built
+  (`app/desktop/packaged_licenses.py`), beside this file and LICENSE.md in `Contents/Resources`.
 - **PyQt6 and PyQt6-WebEngine** (GPL-3.0, or a commercial license from Riverbank Computing) are pulled in on Linux by
   `app/desktop/requirements.txt`. The desk does not need them on Linux, where it opens in the browser, and no release
   contains them. **Do not distribute a packaged Linux app that includes PyQt6** under the desk's proprietary license.

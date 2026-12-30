@@ -1,0 +1,119 @@
+name: Mac app
+
+# Builds "DamIT Desk.app" and its disk image (app/desktop/build_mac.sh), then opens the disk image on an Apple silicon
+# and on an Intel Mac runner and runs the app's own --self-test there: https with the system's certificates, the
+# suite's qgis_process in both profiles (stand-ins; no QGIS runs), and the window with its page and local API.
+# The disk image is this run's artifact "damit-desk-mac". release.yml calls this and attaches it to the release.
+# It is not signed with an Apple Developer ID or notarized (MAC-APP.txt says how to open it).
+
+on:
+  pull_request:
+    paths:
+      - "app/desktop/**"
+      - "app/package.json"
+      - "damit_catalog/handoff.py"
+      - "share/damit-desk.icns"
+      - ".github/workflows/mac-app.yml"
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Build the app and the disk image
+        run: PYTHON=python3 app/desktop/build_mac.sh
+      - name: It is universal, and stays within its declared macOS version
+        run: |
+          app="app/desktop/dist/DamIT Desk.app"
+          test -f app/desktop/dist/damit-desk-*-mac.dmg
+          want=$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$app/Contents/Info.plist")
+          find "$app/Contents" -type f \( -name '*.so' -o -name '*.dylib' -o -perm -u+x \) | while read -r f; do
+            archs=$(lipo -archs "$f" 2>/dev/null) || continue
+            case "$archs" in *x86_64*arm64*|*arm64*x86_64*) ;; *) echo "$f is only $archs"; exit 1 ;; esac
+            for v in $(otool -l "$f" | awk '/ minos | version [0-9.]+$/ {print $2}' | sort -u); do
+              [ "$(printf '%s\n%s\n' "$v" "$want" | sort -V | tail -1)" = "$want" ] || { echo "$f needs macOS $v, the app says $want"; exit 1; }
+            done
+          done
+          ls -l app/desktop/dist/*.dmg
+          (cd app/desktop/dist && shasum -a 256 *.dmg)
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: damit-desk-mac
+          path: app/desktop/dist/*.dmg
+          if-no-files-found: error
+
+  open:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: damit-desk-mac
+      - name: Copy the app out of the disk image, into a folder that needs no administrator
+        run: |
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" damit-desk-*-mac.dmg
+          ls -la "$RUNNER_TEMP/dmg"
+          mkdir -p "$HOME/Applications"
+          ditto "$RUNNER_TEMP/dmg/DamIT Desk.app" "$HOME/Applications/DamIT Desk.app"
+          hdiutil detach "$RUNNER_TEMP/dmg"
+      - name: A Mac without the Python it was built with, and with stand-ins for the suite
+        run: |
+          [ ! -d /Library/Frameworks/Python.framework ] || sudo mv /Library/Frameworks/Python.framework /Library/Frameworks/Python.away
+          bin="$HOME/envs/ndqgis/bin"
+          mkdir -p "$bin" "$HOME/dam-suite"
+          printf '#!/bin/sh\necho "QGIS stand-in, config $QGIS_CUSTOM_CONFIG_PATH"\n' > "$bin/qgis_process"
+          printf '#!/bin/sh\n' | tee "$bin/python3" > "$bin/gdalwarp"
+          for p in damit damsafety; do
+            printf '#!/bin/bash\nexport QGIS_CUSTOM_CONFIG_PATH=%q\nexec %q "$@"\n' "$HOME/dam-suite/qgis-process/$p" "$bin/qgis_process" \
+              > "$HOME/dam-suite/qgis-process-$p.sh"
+          done
+          chmod +x "$bin"/* "$HOME"/dam-suite/*.sh
+      - name: Self-test, with the environment Finder gives an app
+        run: |
+          cd /
+          env -i HOME="$HOME" USER="$USER" TMPDIR="$TMPDIR" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+            "$HOME/Applications/DamIT Desk.app/Contents/MacOS/DamIT Desk" --self-test | tee "$RUNNER_TEMP/selftest.txt"
+          test "${PIPESTATUS[0]}" = 0
+          need() { grep -F "$1" "$RUNNER_TEMP/selftest.txt" > /dev/null || { echo "missing from the self-test: $1"; exit 1; }; }
+          need "packaged"
+          need "ok    https:"
+          need "dam-suite/qgis-process/damit"
+          need "dam-suite/qgis-process/damsafety"
+          need "python $HOME/envs/ndqgis/bin/python3, gdalwarp $HOME/envs/ndqgis/bin/gdalwarp"
+          need "ok    window:"
+        shell: bash --noprofile --norc -eo pipefail {0}
+      - name: Open it as a double-click does, and quit it
+        run: |
+          open "$HOME/Applications/DamIT Desk.app"
+          for _ in $(seq 60); do
+            curl -fsS http://127.0.0.1:47241/index.html -o "$RUNNER_TEMP/index.html" 2>/dev/null && break
+            sleep 1
+          done
+          grep -q 'id="root"' "$RUNNER_TEMP/index.html"
+          sleep 5
+          pgrep -f "Applications/DamIT Desk.app/Contents/MacOS" > /dev/null
+          screencapture -x "$RUNNER_TEMP/desk.png" || true
+          pkill -f "Applications/DamIT Desk.app/Contents/MacOS"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: screenshot-${{ matrix.os }}
+          path: ${{ runner.temp }}/desk.png
+          if-no-files-found: ignore

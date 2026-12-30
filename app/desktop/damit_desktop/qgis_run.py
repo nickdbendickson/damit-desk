@@ -535,7 +535,8 @@ def _argv(cmd: list[str]) -> list[str]:
     A real qgis_process is an executable and is left as given.
     """
     if cmd and cmd[0].lower().endswith(".py"):
-        return [sys.executable, *cmd]
+        # in the packaged app sys.executable is the desk itself: it would open a second desk, not run the script
+        return [_python_for("") if getattr(sys, "frozen", False) else sys.executable, *cmd]
     return cmd
 
 
@@ -3310,6 +3311,36 @@ def _env_has_qgis(prefix: str) -> bool:
     return (root / "bin" / "qgis_process").is_file() or any((root / "Library" / "bin").glob("qgis_process*"))
 
 
+_EXEC_QGIS = re.compile(r"^\s*(?:exec\s+)?(.*qgis_process(?:\.exe|\.bat)?[\"']?)(?:\s.*)?$")
+
+
+def qgis_bin_dir(exe: str | None = None) -> Path | None:
+    """The folder of the qgis_process the desk ends up running: the one a launcher script (the suite installer's
+    qgis-process-damit.sh, the desk's own qgis-process-dwr.sh) names on its `exec` line, else that of exe itself.
+    Its python3 and gdalwarp belong to that QGIS. The packaged app needs it: opened from Finder it has no conda env
+    around it and a bare PATH. Launchers are read, never run. None when there is no such folder."""
+    exe = exe or find_qgis_process()
+    if not exe:
+        return None
+    path = Path(exe)
+    try:
+        head = path.read_bytes()[:256 * 1024] if path.is_file() else b""
+    except OSError:
+        return None
+    if head.startswith(b"#!"):
+        for line in reversed(head.decode("utf-8", "replace").splitlines()):
+            m = None if line.lstrip().startswith("#") else _EXEC_QGIS.match(line)
+            if not m:
+                continue
+            try:
+                named = Path(shlex.split(m.group(1))[-1])
+            except (ValueError, IndexError):
+                continue
+            if named.is_absolute() and named.is_file():
+                return named.parent
+    return path.parent if path.is_file() else None
+
+
 def _python_for(cli: str) -> str:
     chosen = os.environ.get("DAMIT_PYTHON")
     if chosen and Path(chosen).is_file():
@@ -3318,15 +3349,20 @@ def _python_for(cli: str) -> str:
     # its Python has the plugins' GDAL. QGIS.app's Python is a different QGIS install (install test 2026-11-30).
     if _env_has_qgis(sys.prefix):
         return sys.executable
+    # Started some other way (the packaged app, bin/damit-desk): the Python beside the qgis_process the desk uses.
+    beside = qgis_bin_dir() if os.name == "posix" else None
+    if beside is not None and beside not in (Path("/usr/bin"), Path("/usr/local/bin")):
+        if os.access(beside / "python3", os.X_OK):
+            return str(beside / "python3")
     for candidate in (
         "/Applications/QGIS.app/Contents/MacOS/bin/python3",
         "/Applications/QGIS-LTR.app/Contents/MacOS/bin/python3",
     ):
         if Path(candidate).is_file():
             return candidate
-    if os.name == "nt":
+    if os.name == "nt" and not getattr(sys, "frozen", False):
         return sys.executable
-    return "python3"
+    return "python" if os.name == "nt" else "python3"
 
 
 # ---- Download DEM (run setup, field test 2026-12-01) -----------------------------------------------------------

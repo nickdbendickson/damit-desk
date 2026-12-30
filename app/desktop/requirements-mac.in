@@ -1,0 +1,6 @@
+# What goes into "DamIT Desk.app", and PyInstaller to build it. After a change here, from this folder:
+#   uv pip compile requirements-mac.in -o requirements-mac.txt --python-version 3.12 \
+#     --python-platform aarch64-apple-darwin --generate-hashes
+pywebview>=5.0,<7
+truststore>=0.10,<1
+pyinstaller>=6.0,<7

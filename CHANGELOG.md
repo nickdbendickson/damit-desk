@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **DamIT Desk as a Mac app in a disk image.** `damit-desk-<version>-mac.dmg` holds a self-contained "DamIT Desk.app" for
+  Apple silicon and Intel: no Python to install, no script, nothing downloaded at the first start, no administrator
+  when it is kept in a folder of your own. A new workflow (`mac-app.yml`) builds it on pull requests that touch the
+  desktop, opens it on both kinds of Mac and runs the app's new `--self-test`; `release.yml` attaches it to the release
+  with its SHA-256. It is not signed with an Apple Developer ID, so the first open needs macOS's permission
+  (`MAC-APP.txt`). Screen, Run and Classify still use QGIS and the plugins from the suite installer.
+  - The app checks https against the Mac's own certificate list (truststore). The Python inside it looked for
+    certificates in a folder only the build machine has.
+  - The tools that need QGIS's Python or gdalwarp (storm and river studies, land cover, a local DEM) are now also looked
+    for beside the `qgis_process` the desk uses, since an app opened from Finder has no conda env around it. This also
+    helps `bin/damit-desk` on Mac and Linux when `DAMIT_PYTHON` is not set.
 - **License: DamIT Desk is proprietary.** `LICENSE.md` is now an all-rights-reserved notice, the same terms as Boann's, in
   place of the PolyForm Noncommercial License 1.0.0. Copies published before this keep the PolyForm terms they came with.
   `THIRD-PARTY-NOTICES.md` is new: the open-source packages in the desk's web bundle, with their license texts. A packaged
