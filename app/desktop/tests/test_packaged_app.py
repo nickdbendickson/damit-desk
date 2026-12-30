@@ -51,9 +51,11 @@ class StartTests(unittest.TestCase):
 
     def test_a_thread_waiting_on_the_closed_window_does_not_keep_the_desk_running(self):
         code = ("import sys, threading; sys.path.insert(0, sys.argv[1]); import run; "
-                "threading.Thread(target=threading.Event().wait).start(); print('done'); run.leave(3)")
+                "threading.Thread(target=threading.Event().wait).start(); "
+                "threading.Timer(0.3, print, ['written']).start(); run.leave(3, 1.5)")
         out = subprocess.run([sys.executable, "-c", code, str(DESKTOP)], capture_output=True, text=True, timeout=30)
-        self.assertEqual((out.returncode, out.stdout.strip()), (3, "done"), out.stderr)
+        # the export under way is finished; the endless wait is not waited for
+        self.assertEqual((out.returncode, out.stdout.strip()), (3, "written"), out.stderr)
 
 
 @unittest.skipIf(os.name == "nt", "the suite's shell launchers")

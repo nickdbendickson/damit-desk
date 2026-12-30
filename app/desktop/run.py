@@ -5,6 +5,8 @@
 
 import os
 import sys
+import threading
+import time
 
 if sys.version_info[:2] < (3, 10):
     sys.exit(f"DamIT Desk needs Python 3.10 or newer (this is {sys.version.split()[0]}).")
@@ -24,12 +26,21 @@ def prepare_packaged_app() -> None:
     os.chdir(os.path.expanduser("~"))
 
 
-def leave(code: int) -> None:
+#: How long a closing desk waits for work under way, such as an export being written.
+LEAVE_S = 5.0
+
+
+def leave(code: int, wait: float = LEAVE_S) -> None:
     """End the program now that its window is closed.
 
     pywebview answers each call from the page on a thread of its own, which waits for the page to take the answer. When
     the window closes first that wait never ends, and Python will not exit while such a thread is left: the desk would
-    stay on without a window, holding its port, and the next start would show none of the user's dams."""
+    stay on without a window, holding its port, and the next start would show none of the user's dams. So those threads
+    get a few seconds to finish what they write, and then the program ends."""
+    end = time.monotonic() + wait
+    for thread in threading.enumerate():
+        if thread is not threading.current_thread() and not thread.daemon:
+            thread.join(max(0.0, end - time.monotonic()))
     for stream in (sys.stdout, sys.stderr):
         if stream is not None:
             stream.flush()

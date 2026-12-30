@@ -112,7 +112,7 @@ jobs:
           pgrep -f "Applications/DamIT Desk.app/Contents/MacOS" > /dev/null
           screencapture -x "$RUNNER_TEMP/desk.png" || true
           # Quit as the menu does; it must be gone, not left running without a window
-          osascript -e 'tell application id "org.damit.desk" to quit' || pkill -f "Applications/DamIT Desk.app/Contents/MacOS"
+          osascript -e 'tell application id "org.damit.desk" to quit'
           for _ in $(seq 20); do
             pgrep -f "Applications/DamIT Desk.app/Contents/MacOS" > /dev/null || exit 0
             sleep 1
