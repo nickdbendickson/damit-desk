@@ -152,4 +152,12 @@ describe("the desk uses the pages", () => {
     assert.ok(at("{rules}") < at('data-testid="handoff-one-step"'), "the rule choice is on the Run step, above the rarely used parts");
     assert.ok(desk.includes('data-testid="run-rules"'));
   });
+  it("the part of the Report step and the views last used are kept for each dam, as the step is", () => {
+    const store = read("../../components/crest/page-store.ts");
+    assert.match(store, /byDam: Record<string, DamViews>/);
+    assert.ok(!/setState\(\{ part \}\)/.test(store), "no window-wide part");
+    const desk = read("../../components/crest/desk.tsx");
+    assert.match(desk, /const part = useReportPart\(\);/);
+    assert.match(desk, /rememberView\(page\.id, view\.key\), \[activeId, page\.id, view\.key\]/);
+  });
 });

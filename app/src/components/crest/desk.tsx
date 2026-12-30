@@ -176,7 +176,7 @@ import { SettingsPanel } from "./SettingsPanel";
 import { CommandPalette, type Command } from "./CommandPalette";
 import { ABOUT, DeskHeader, DeskStatusBar, StepLine } from "./DeskChrome";
 import { Dialog } from "./Dialog";
-import { showPage, showReportPart, showView, usePageStore } from "./page-store";
+import { rememberView, showPage, showReportPart, showView, useReportPart } from "./page-store";
 import { WorkflowMap } from "./WorkflowMap";
 import { neighbours, PAGE_DONE, pageChecklist, pageDoneRule, PAGES, partForFix, viewFor, type Page, type PageId, type PageView, type ReportPart } from "@/lib/crest/pages";
 import { parseRuling } from "@/lib/crest/classify-list";
@@ -390,11 +390,9 @@ export function Desk() {
 
   // One step line of six pages over the eight steps (pages.ts): the page and its view are read from the record's
   // step and the Report step's part, so the step line cannot disagree with what is on screen.
-  const part = usePageStore((s) => s.part);
+  const part = useReportPart();
   const { page, view } = viewFor(step, part);
-  useEffect(() => {
-    usePageStore.setState((s) => (s.last[page.id] === view.key ? s : { ...s, last: { ...s.last, [page.id]: view.key } }));
-  }, [page.id, view.key]);
+  useEffect(() => rememberView(page.id, view.key), [activeId, page.id, view.key]);
   const goStep = useCallback(
     (s: StepId) => {
       setDialog(null);
