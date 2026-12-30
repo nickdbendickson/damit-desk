@@ -1865,80 +1865,9 @@ def _crest_lonlat(dam: dict) -> tuple[float, float] | None:
     return _point(geom.get("breachPoint")) or line_midpoint(_line(geom.get("damLine"))) or _lonlat(dam)
 
 
-_PROJ_SET: list[bool] = []
-
-
-def _own_proj(osr) -> None:
-    """Point osr at this Python's own PROJ database (once). PROJ_LIB / PROJ_DATA may name another install's (on the
-    2026-12-01 test PC, another program's PROJ_NAD folder), whose proj.db this GDAL cannot use (localdem.own_data_env
-    does the same for gdalwarp)."""
-    if _PROJ_SET:
-        return
-    _PROJ_SET.append(True)
-    for base in (Path(sys.prefix) / "Library" / "share" / "proj", Path(sys.prefix) / "share" / "proj"):
-        if (base / "proj.db").is_file():
-            try:
-                osr.SetPROJSearchPaths([str(base)])
-            except Exception:  # noqa: BLE001 - an older GDAL without it keeps its own search
-                pass
-            return
-
-
-def dem_epsg(dem: str | None) -> str | None:
-    """The DEM's CRS as "EPSG:n" (GDAL/osr, which the desk's QGIS Python has), or None when GDAL is missing, the file
-    does not open, or its CRS has no EPSG code."""
-    if not dem:
-        return None
-    try:
-        from osgeo import gdal, osr
-    except ImportError:
-        return None
-    _own_proj(osr)
-    try:
-        # Quiet, and without gdal.UseExceptions(): that is process-wide and the desk's other GDAL users do not expect it.
-        import warnings
-
-        gdal.PushErrorHandler("CPLQuietErrorHandler")
-        try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", FutureWarning)
-                ds = gdal.Open(str(dem))
-        finally:
-            gdal.PopErrorHandler()
-        wkt = ds.GetProjection() if ds is not None else ""
-        if not wkt:
-            return None
-        srs = osr.SpatialReference()
-        srs.ImportFromWkt(wkt)
-        srs.AutoIdentifyEPSG()
-        code = srs.GetAuthorityCode(None)
-        name = srs.GetAuthorityName(None)
-        return f"EPSG:{code}" if code and (name or "EPSG").upper() == "EPSG" else None
-    except Exception:  # noqa: BLE001 - a DEM GDAL cannot read is not this function's error to report
-        return None
-
-
-def lonlat_to_dem(dem: str | None, lon: float, lat: float) -> tuple[list[float], str] | None:
-    """([x, y], "EPSG:n") of a longitude / latitude in the DEM's CRS (osr; NAD83/WGS84 lon/lat in, as the Runners
-    take a "x,y [EPSG:4326]" point), or None when the DEM's CRS cannot be read. Field test 2026-12-01: the runner CLI
-    takes dam.point only in the DEM's CRS."""
-    epsg = dem_epsg(dem)
-    if not epsg:
-        return None
-    try:
-        from osgeo import osr
-
-        src, dst = osr.SpatialReference(), osr.SpatialReference()
-        src.ImportFromEPSG(4326)
-        dst.SetFromUserInput(epsg)
-        for srs in (src, dst):
-            srs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
-        x, y, *_z = osr.CoordinateTransformation(src, dst).TransformPoint(float(lon), float(lat))
-    except Exception:  # noqa: BLE001
-        return None
-    if not (math.isfinite(x) and math.isfinite(y)):
-        return None
-    return [round(x, 3), round(y, 3)], epsg
+# With the desk's other GDAL reads (dem_fetch.py), which find a Python with GDAL when this one has none.
+from .dem_fetch import dem_epsg, lonlat_to_dem  # noqa: E402
+from .dem_fetch import own_proj as _own_proj  # noqa: E402,F401
 
 
 def vertcon_shift_ft(lon: float, lat: float) -> float | None:
@@ -3363,6 +3292,22 @@ def _python_for(cli: str) -> str:
     if os.name == "nt" and not getattr(sys, "frozen", False):
         return sys.executable
     return "python" if os.name == "nt" else "python3"
+
+
+def pythons_with_gdal() -> list[str]:
+    """The Pythons to try, in order, for work that needs GDAL when the desk's own has none (dem_fetch.py): the one the
+    suite's scripts run on, QGIS.app's, then the conda envs with QGIS in them."""
+    from . import engines
+
+    out = [_python_for("")]
+    out += [f"/Applications/{app}.app/Contents/MacOS/bin/python3" for app in ("QGIS", "QGIS-LTR")]
+    home = Path.home()
+    named = [home / n for n in ("miniforge3", "miniconda3", "mambaforge", "anaconda3")]
+    for base in dict.fromkeys([*engines.conda_bases(), *named]):
+        for env in sorted((base / "envs").glob("*")) if (base / "envs").is_dir() else []:
+            if _env_has_qgis(str(env)):
+                out.append(str(env / ("python.exe" if os.name == "nt" else "bin/python3")))
+    return list(dict.fromkeys(p for p in out if os.path.isfile(p) or shutil.which(p)))
 
 
 # ---- Download DEM (run setup, field test 2026-12-01) -----------------------------------------------------------

@@ -76,6 +76,28 @@ export function siteOf(dam: Pick<DamRecord, "nid" | "nidId" | "lat" | "lon"> | u
   return dam ? JSON.stringify([idOf(dam.nidId), idOf(dam.nid), dam.lat ?? null, dam.lon ?? null]) : null;
 }
 
+/** What every fill lists in `replaced`, held or not: the values it sets and the elevations it clears. */
+const ALWAYS_LISTED = new Set(["name", "nid", "county", "year", "lat", "lon", "heightFt", "lengthFt", "storageAcFt", "drainageMi2", "crestFt", "streambedFt", "demCrestFt", "statedDatum", "spillwayFt", "normalPoolFt"]);
+
+/**
+ * True when a fill would replace nothing: a record as "+ New" or the New study wizard starts it, with no value, place or
+ * drawing on it yet. Picking a dam then fills it at once. The pickers asked for "Apply to this record" first, below a
+ * long list of fields to be replaced, and until then a new record read "Missing: height, storage, length" with the dam
+ * already picked (PierreD, 2026-12-30). `listed` is the confirm dialog's own list (run-jobs.ts refillListed).
+ */
+export function fillsAtOnce(dam: DamRecord, listed: readonly string[]): boolean {
+  const numbers = [dam.year, dam.heightFt, dam.lengthFt, dam.storageAcFt, dam.drainageMi2, dam.crestFt, dam.streambedFt, dam.demCrestFt, dam.spillwayFt, dam.normalPoolFt, dam.surfaceAreaAc, dam.lat, dam.lon];
+  const words = [dam.nid, dam.nidId, dam.county, dam.statedDatum, dam.classOfRecord];
+  return (
+    ["", "New dam"].includes((dam.name ?? "").trim()) &&
+    !dam.isNew &&
+    !dam.geometry &&
+    numbers.every((v) => v == null || !Number.isFinite(v)) &&
+    words.every((v) => !String(v ?? "").trim()) &&
+    listed.every((k) => ALWAYS_LISTED.has(k))
+  );
+}
+
 /** What a lookup that is saved on the open record was asked for: the record, and its dam and place then (siteOf). */
 export type Asked = { id: string; site: string | null };
 export const askedOf = (dam: DamRecord): Asked => ({ id: dam.id, site: siteOf(dam) });

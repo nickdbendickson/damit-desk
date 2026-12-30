@@ -71,6 +71,17 @@ describe("automatic breach point", () => {
     assert.equal(r.geometry.reservoirPoint!.geometry.coordinates[1], dam.geometry.reservoirPoint.geometry.coordinates[1], "a drawn reservoir point is kept");
   });
 
+  it("reads the side along the whole line, so a bent line does not turn the dam around", async () => {
+    // A long wing dyke runs upstream from the right abutment, so 60 m off the chord's middle is high ground on the
+    // downstream side.
+    const bent: GeoJSONFeature = { type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: [at(-100, 0), at(180, 0), at(400, 260)] } };
+    const r = await autoBreachPoint({ ...base(), geometry: { damLine: bent } }, fakeDem);
+    assert.ok(r.ok, r.ok ? "" : r.reason);
+    assert.ok(nOf(r.geometry.reservoirPoint!.geometry.coordinates as number[]) > 0, "the reservoir point is up the valley");
+    assert.ok(Math.abs(eOf(r.geometry.breachPoint!.geometry.coordinates as number[]) - CH_E) < 40);
+    assert.match(r.note, /Downstream was taken as south/);
+  });
+
   it("finds downstream from the ground when there is no reservoir point, and adds one upstream", async () => {
     const dam = { ...base(), geometry: { damLine: line() } };
     const r = await autoBreachPoint(dam, fakeDem);

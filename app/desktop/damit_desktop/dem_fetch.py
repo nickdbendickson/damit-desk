@@ -11,13 +11,20 @@ VRT whose source tiles are missing (an unmounted drive), an all-nodata clip, a d
 in the work folder's 2_terrain chosen as the source DEM. Units come from the band's unit tag; when there is none the
 value at the dam is compared with the crest to guess metres or feet.
 
-GDAL is imported only inside the functions, so the module loads where GDAL is missing (the check then says so).
+GDAL is imported only inside the functions, so the module loads where GDAL is missing. The Mac app's own Python has none
+(PierreD, 2026-12-30: Download DEM stopped with "No module named 'osgeo'"): there the functions marked @needs_gdal run in
+the Python of the installed QGIS instead, which runs this file as a script. So this file imports nothing else of the
+desk at the top, and the app carries it as a file beside storm_case.py.
 """
 
 from __future__ import annotations
 
+import functools
+import json
 import math
 import os
+import subprocess
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -46,10 +53,86 @@ class Cancelled(DemFetchError):
 def _osr():
     from osgeo import osr  # noqa: WPS433 (GDAL ships with QGIS; imported only when needed)
 
-    from damit_desktop.qgis_run import _own_proj
-
-    _own_proj(osr)
+    own_proj(osr)
     return osr
+
+
+def has_gdal() -> bool:
+    try:
+        from osgeo import gdal, osr  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+NO_GDAL = ("The desk needs the GDAL that comes with QGIS for this, and found no QGIS Python that has it. Install QGIS "
+           "with the suite installer, or set DAMIT_PYTHON to the python3 of the QGIS you use.")
+_ANSWER = "DAMIT-DEM-ANSWER "
+_FOUND: list[tuple[str, dict]] = []
+
+
+def _script() -> Path:
+    base = Path(getattr(sys, "_MEIPASS", "")) / "damit_desktop" if getattr(sys, "frozen", False) else Path(__file__).parent
+    return base / "dem_fetch.py"
+
+
+def _ask(python: str, env: dict, name: str, args, timeout: float | None):
+    """Run one @needs_gdal function in another Python: its answer, or DemFetchError with what it said."""
+    kwargs = {"creationflags": 0x08000000} if os.name == "nt" else {}   # no console window
+    try:
+        proc = subprocess.run([python, str(_script()), name], input=json.dumps(list(args)), capture_output=True,  # noqa: S603
+                              text=True, encoding="utf-8", errors="replace", timeout=timeout, env=env, **kwargs)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise DemFetchError(f"{python}: {exc}") from exc
+    for line in reversed(proc.stdout.splitlines()):
+        if line.startswith(_ANSWER):
+            got = json.loads(line[len(_ANSWER):])
+            if "error" in got:
+                raise DemFetchError(got["error"])
+            return got["value"]
+    last = next((ln.strip() for ln in reversed(proc.stderr.splitlines()) if ln.strip()), f"exit {proc.returncode}")
+    raise DemFetchError(f"{python}: {last}")
+
+
+def gdal_python() -> tuple[str, dict]:
+    """(python, environment) of the first QGIS Python whose GDAL places a known point right. Kept once found."""
+    if _FOUND:
+        return _FOUND[0]
+    from damit_desktop.qgis_run import pythons_with_gdal
+
+    from damit_desktop.localdem import own_data_env
+
+    for python in pythons_with_gdal():
+        clean = {**own_data_env(), "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1"}
+        tries = [clean]
+        # QGIS.app keeps the Python packages and the PROJ database in Contents/Resources.
+        root = next((p for p in Path(python).parents if p.suffix == ".app"), None)
+        if root is not None:
+            res = root / "Contents" / "Resources"
+            proj = next((p for p in (res / "proj", res / "qgis" / "proj") if (p / "proj.db").is_file()), None)
+            tries.append({**clean, "PYTHONPATH": str(res / "python"),
+                          **({"PROJ_DATA": str(proj), "PROJ_LIB": str(proj)} if proj else {})})
+        for env in tries:
+            try:
+                x, y = _ask(python, env, "to_5070", (-96.0, 23.0), 120)
+            except (DemFetchError, TypeError, ValueError):
+                continue
+            if abs(x) < 1 and abs(y) < 1:              # the projection's own origin
+                _FOUND.append((python, env))
+                return _FOUND[0]
+    raise DemFetchError(NO_GDAL)
+
+
+def needs_gdal(fn):
+    """Run fn here when this Python has GDAL, else in the installed QGIS's (gdal_python)."""
+    @functools.wraps(fn)
+    def run(*args):
+        if has_gdal():
+            return fn(*args)
+        python, env = gdal_python()
+        # A large mosaic takes minutes; the rest is one read.
+        return _ask(python, env, fn.__name__, args, None if fn.__name__ == "write_mosaic" else 180)
+    return run
 
 
 class _Exceptions:
@@ -82,11 +165,16 @@ def _srs(epsg: int):
 
 
 def to_5070(lon: float, lat: float) -> tuple[float, float]:
+    if not has_gdal() and __name__ != "__main__":
+        from damit_desktop import landcover            # the same projection written out (within a millimetre)
+
+        return landcover.to_5070(float(lon), float(lat))
     osr = _osr()
     x, y, _ = osr.CoordinateTransformation(_srs(4326), _srs(5070)).TransformPoint(float(lon), float(lat))
     return x, y
 
 
+@needs_gdal
 def lonlat_of_5070(extent) -> list[float]:
     """(west, south, east, north) in degrees of an EPSG:5070 box (its four corners, so the box is covered)."""
     osr = _osr()
@@ -206,11 +294,16 @@ def fetch_tiles(extent, cell: float, tile_dir: Path, log, cancel=None, fetch_byt
 
 def mosaic(paths: list[Path], out_tif: Path, cell: float, source: str = "USGS 3DEP ImageServer exportImage") -> Path:
     """One tiled, compressed GeoTIFF of the tiles, band unit "metre", with a _dem.txt beside it."""
+    return Path(write_mosaic([str(p) for p in paths], str(out_tif), cell, source))
+
+
+@needs_gdal
+def write_mosaic(paths: list[str], out_tif: str, cell: float, source: str) -> str:
     from osgeo import gdal
 
     _osr()
     with _Exceptions(gdal):
-        return _mosaic(gdal, paths, out_tif, cell, source)
+        return str(_mosaic(gdal, [Path(p) for p in paths], Path(out_tif), cell, source))
 
 
 def _mosaic(gdal, paths: list[Path], out_tif: Path, cell: float, source: str) -> Path:
@@ -246,6 +339,8 @@ def download_3dep(extent_5070, cell: float, out_tif: Path, log, cancel=None, fet
     if n > MAX_CELLS:
         raise DemFetchError(f"{n / 1e6:,.0f} M cells is too large for one download (most {MAX_CELLS / 1e6:,.0f} M): "
                             "choose a smaller area or a coarser grid")
+    if not has_gdal():
+        gdal_python()                                  # say so now, not after the last tile
     tile_dir = out_tif.with_name(out_tif.stem + "_tiles")
     paths = fetch_tiles(extent, cell, tile_dir, log, cancel=cancel, fetch_bytes=fetch_bytes, sleep=sleep, tries=tries)
     log("Writing one GeoTIFF from the tiles (GDAL)…")
@@ -335,10 +430,16 @@ def dem_check(path: str, lat: float | None = None, lon: float | None = None, cre
         out["problem"] = f"no such file: {p}"
         return out
     try:
-        from osgeo import gdal, osr
-    except ImportError:
-        out["problem"] = "GDAL is not available to the desk server, so the DEM could not be read"
+        return read_dem_check(out, p, lat, lon, crest_ft)
+    except DemFetchError as exc:
+        out["problem"] = f"the DEM could not be read: {exc}"
         return out
+
+
+@needs_gdal
+def read_dem_check(out: dict, p: str, lat, lon, crest_ft) -> dict:
+    from osgeo import gdal, osr
+
     _osr()
     with _Exceptions(gdal):
         return _dem_check(gdal, osr, out, p, lat, lon, crest_ft)
@@ -437,3 +538,120 @@ def _dem_check(gdal, osr, out: dict, p: str, lat, lon, crest_ft) -> dict:
             out["value_m"] = round(value * FT_PER[out["guess"]] * 0.3048, 3)
     out["ok"] = True
     return out
+
+
+_PROJ_SET: list[bool] = []
+
+
+def own_proj(osr) -> None:
+    """Point osr at this Python's own PROJ database (once). PROJ_LIB / PROJ_DATA may name another install's (on the
+    2026-12-01 test PC, another program's PROJ_NAD folder), whose proj.db this GDAL cannot use (localdem.own_data_env
+    does the same for gdalwarp)."""
+    if _PROJ_SET:
+        return
+    _PROJ_SET.append(True)
+    for base in (Path(sys.prefix) / "Library" / "share" / "proj", Path(sys.prefix) / "share" / "proj"):
+        if (base / "proj.db").is_file():
+            try:
+                osr.SetPROJSearchPaths([str(base)])
+            except Exception:  # noqa: BLE001 - an older GDAL without it keeps its own search
+                pass
+            return
+
+
+def dem_epsg(dem: str | None) -> str | None:
+    """read_epsg, or None when no GDAL is to be had."""
+    try:
+        return read_epsg(dem) if dem else None
+    except DemFetchError:
+        return None
+
+
+@needs_gdal
+def read_epsg(dem: str | None) -> str | None:
+    """The DEM's CRS as "EPSG:n" (GDAL/osr, which the desk's QGIS Python has), or None when GDAL is missing, the file
+    does not open, or its CRS has no EPSG code."""
+    if not dem:
+        return None
+    try:
+        from osgeo import gdal, osr
+    except ImportError:
+        return None
+    own_proj(osr)
+    try:
+        # Quiet, and without gdal.UseExceptions(): that is process-wide and the desk's other GDAL users do not expect it.
+        import warnings
+
+        gdal.PushErrorHandler("CPLQuietErrorHandler")
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", FutureWarning)
+                ds = gdal.Open(str(dem))
+        finally:
+            gdal.PopErrorHandler()
+        wkt = ds.GetProjection() if ds is not None else ""
+        if not wkt:
+            return None
+        srs = osr.SpatialReference()
+        srs.ImportFromWkt(wkt)
+        srs.AutoIdentifyEPSG()
+        code = srs.GetAuthorityCode(None)
+        name = srs.GetAuthorityName(None)
+        return f"EPSG:{code}" if code and (name or "EPSG").upper() == "EPSG" else None
+    except Exception:  # noqa: BLE001 - a DEM GDAL cannot read is not this function's error to report
+        return None
+
+
+def lonlat_to_dem(dem: str | None, lon: float, lat: float) -> tuple[list[float], str] | None:
+    """read_xy, or None when no GDAL is to be had."""
+    try:
+        got = read_xy(dem, lon, lat) if dem else None
+    except DemFetchError:
+        return None
+    return (got[0], got[1]) if got else None
+
+
+@needs_gdal
+def read_xy(dem: str, lon: float, lat: float) -> tuple[list[float], str] | None:
+    """([x, y], "EPSG:n") of a longitude / latitude in the DEM's CRS (osr; NAD83/WGS84 lon/lat in, as the Runners
+    take a "x,y [EPSG:4326]" point), or None when the DEM's CRS cannot be read. Field test 2026-12-01: the runner CLI
+    takes dam.point only in the DEM's CRS."""
+    epsg = read_epsg(dem)
+    if not epsg:
+        return None
+    try:
+        from osgeo import osr
+
+        src, dst = osr.SpatialReference(), osr.SpatialReference()
+        src.ImportFromEPSG(4326)
+        dst.SetFromUserInput(epsg)
+        for srs in (src, dst):
+            srs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+        x, y, *_z = osr.CoordinateTransformation(src, dst).TransformPoint(float(lon), float(lat))
+    except Exception:  # noqa: BLE001
+        return None
+    if not (math.isfinite(x) and math.isfinite(y)):
+        return None
+    return [round(x, 3), round(y, 3)], epsg
+
+
+#: What another Python may be asked for (_ask).
+ASKED = {f.__name__: f for f in (to_5070, lonlat_of_5070, write_mosaic, read_dem_check, read_epsg, read_xy)}
+
+
+def _answer(argv: list[str]) -> int:
+    # The script's own folder is first on the path and has modules named like Python's own (profile.py).
+    here = os.path.dirname(os.path.abspath(__file__))
+    sys.path[:] = [p for p in sys.path if os.path.abspath(p or ".") != here]
+    try:
+        fn = ASKED[argv[0]]
+        fn = getattr(fn, "__wrapped__", fn)            # GDAL is here or it is an error: never on to a third Python
+        got = {"value": fn(*json.loads(sys.stdin.read()))}
+    except Exception as exc:  # noqa: BLE001 - told to the desk in words
+        got = {"error": f"{type(exc).__name__}: {exc}" if not isinstance(exc, DemFetchError) else str(exc)}
+    print(_ANSWER + json.dumps(got), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(_answer(sys.argv[1:]))

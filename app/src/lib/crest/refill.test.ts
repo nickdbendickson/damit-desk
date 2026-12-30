@@ -498,7 +498,10 @@ describe("filling a record with another dam: the shared rule", () => {
     for (const f of ["NdDamPicker.tsx", "NidDamPicker.tsx"]) {
       const s = src(f);
       assert.match(s, /prefillPatch\(picked, data, dam, refillDefaults\(applyDefaults\(blankDam\(\), sharedNow\(\)\.values\), dam\)\)/, f);
-      assert.match(s, /if \(confirm\.otherDam\) \{\s+dropRunsOf\(dam\);\s+clearRefillRasters\(dam\.id, confirm\.patch\.nidId\);\s+dropReviewOf\(dam\.id\);\s+\}\s+updateDam\(dam\.id, confirm\.patch\);\s+onApplied\?\.\(picked, confirm\.otherDam\);/, f);
+      assert.match(s, /if \(fill\.otherDam\) \{\s+dropRunsOf\(dam\);\s+clearRefillRasters\(dam\.id, fill\.patch\.nidId\);\s+dropReviewOf\(dam\.id\);\s+\}\s+updateDam\(dam\.id, fill\.patch\);\s+onApplied\?\.\(p, fill\.otherDam\);/, f);
+      // One way to fill, for the card's button and for a blank record filled at once.
+      assert.match(s, /applyFill\(picked, confirm\);/, f);
+      assert.equal(s.match(/updateDam\(/g)?.length, 1, f);
       assert.match(s, /<p>\{confirmText\(refillListed\(confirm\.replaced, confirm\.otherDam, typed, confirm\.patch\.nidId\)\)\}<\/p>/, f);
       // In the wizard the record passed in is its draft, which need not be the open one ("Open the existing record" and
       // "New record from NID" open another): a patch of the open record filled the wrong dam.

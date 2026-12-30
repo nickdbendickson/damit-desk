@@ -185,11 +185,12 @@ describe("the page's late answers", () => {
   });
 
   it("an automatic breach point is dropped when the dam or its location changed meanwhile", () => {
-    const body = desk.slice(desk.indexOf("const pickAuto = async"), desk.indexOf("const pointBtn ="));
-    assert.match(body, /const site = siteOf\(dam\);\s+const r = await autoBreachPoint\(dam\);/);
-    assert.match(body, /if \(siteOf\(useDesk\.getState\(\)\.dams\.find\(\(d\) => d\.id === id\)\) !== site\)\s+return setAuto\(/);
-    assert.match(body, /updateDam\(id, \{ geometry: r\.geometry \}\);/);
-    assert.ok(body.indexOf("!== site") < body.indexOf("updateDam(id, { geometry"));
+    const body = src("use-dam-line.ts");
+    assert.match(body, /const site = siteOf\(dam\);/);
+    assert.match(body, /const r = await autoBreachPoint\(from\);\s+const now = useDesk\.getState\(\)\.dams\.find\(\(d\) => d\.id === id\);/);
+    assert.match(body, /if \(siteOf\(now\) !== site \|\| JSON\.stringify\(now\?\.geometry \?\? null\) !== line\)\s+return setState\(/);
+    assert.ok(body.indexOf("!== site") < body.indexOf("updateDam(id, { geometry: r.geometry })"));
+    assert.match(desk, /usePlaceLine\(dam/);
   });
 
   it("a land cover download is saved on the dam it was started for", () => {

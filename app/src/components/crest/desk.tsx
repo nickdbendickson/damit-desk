@@ -27,6 +27,7 @@ import {
   aoiBox,
   aoiPastDem,
   chainAfter,
+  damLineRow,
   damRow,
   enginesRow,
   failureFixes,
@@ -164,7 +165,8 @@ import { canPickPath, getServer, hasDeskServer, pickOnServer, pickPath, type Pic
 import { isDesktop } from "@/lib/crest/save";
 import { currentDemSource, ensureDemSource } from "@/lib/crest/dem-source";
 import type { DrawShape, PointRole } from "./MapDraw";
-import { autoBreachPoint } from "@/lib/crest/breach-point";
+import { GuidedDamLine, UseDwrLineButton } from "./DamLineTools";
+import { useDwrLine, usePlaceLine } from "./use-dam-line";
 import { CREST_SNAP_M, deriveFromDem, nearRequest } from "@/lib/crest/batch";
 import { assumptions } from "@/lib/crest/settings";
 import { loadSettings, sharedNow } from "@/lib/crest/settings-store";
@@ -1251,7 +1253,6 @@ class MapPanelBoundary extends Component<{ children: ReactNode }, { error: strin
 
 function FloodStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof analyze> }) {
   const update = useDesk((s) => s.update);
-  const updateDam = useDesk((s) => s.updateDam);
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
   const onGeometry = useCallback((geometry: DamGeometry) => update({ geometry }), [update]);
@@ -1270,23 +1271,8 @@ function FloodStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof 
   const [drawNote, setDrawNote] = useState<string | null>(null);
   // Bumped when geometry is set from outside the map (pick automatically), so the map reloads it.
   const [mapRev, setMapRev] = useState(0);
-  const [auto, setAuto] = useState<{ busy: boolean; note: string | null; error: string | null }>({ busy: false, note: null, error: null });
-  const pickAuto = async () => {
-    setAuto({ busy: true, note: null, error: null });
-    const id = dam.id;
-    // The terrain is read at this dam. A record filled with another dam meanwhile keeps its id, and the first dam's
-    // breach point would put the second one's flood and structures at the first (refill.ts siteOf).
-    const site = siteOf(dam);
-    const r = await autoBreachPoint(dam);
-    if (useDesk.getState().activeId !== id) return setAuto({ busy: false, note: null, error: null });
-    if (siteOf(useDesk.getState().dams.find((d) => d.id === id)) !== site)
-      return setAuto({ busy: false, note: null, error: "The dam or its location changed while the terrain was read, so no breach point was set. Pick it again." });
-    if (r.ok) {
-      updateDam(id, { geometry: r.geometry });
-      setMapRev((v) => v + 1);
-      setAuto({ busy: false, note: r.note, error: null });
-    } else setAuto({ busy: false, note: null, error: r.reason });
-  };
+  const auto = usePlaceLine(dam, () => setMapRev((v) => v + 1));
+  const dwrLine = useDwrLine(dam);
   const pointBtn = "inline-flex h-11 items-center rounded-sm border px-3 text-sm disabled:opacity-50";
   // The terrain choice's DEM read at the dam (GET /api/dem/check): its extent goes on the map as an outline, with a
   // warning when the drawn downstream area reaches past it (run setup 2026-12-01).
@@ -1389,10 +1375,11 @@ function FloodStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof 
           that valley. With no dam line or reservoir point, a downstream area around the breach is cut at its nearest edge,
           and one that does not contain the breach is not applied.
         </Help>
-        <div className="mt-3 flex flex-wrap items-center gap-2" data-testid="breach-point-tools">
-          <button type="button" className={`${pointBtn} border-water bg-water text-card`} disabled={auto.busy} onClick={() => void pickAuto()}>
+        <div className="mt-3 flex scroll-mt-4 flex-wrap items-center gap-2" data-testid="breach-point-tools" data-fix="damLine">
+          <button type="button" className={`${pointBtn} border-water bg-water text-card`} disabled={auto.busy} onClick={() => void auto.place(null)}>
             {auto.busy ? "Reading the terrain…" : "Pick breach point automatically"}
           </button>
+          <UseDwrLineButton dam={dam} line={dwrLine} busy={auto.busy} onUse={(l) => void auto.place(l)} />
           {(["damLine", "aoi"] as const).map((k) => (
             <button
               key={k}
@@ -1510,13 +1497,31 @@ function TerrainStep({
 }) {
   const online = useOnline();
   const outline = useMemo(() => outlineState(dam, result, online), [dam, result, online]);
+  const setStep = useDesk((s) => s.setStep);
+  // The page asks for the dam line, so the ways to give it are on it (PierreD, 2026-12-30: it had none).
+  const line = (
+    <GuidedDamLine
+      key={dam.id}
+      dam={dam}
+      onDraw={() => {
+        setStep("flood");
+        focusFix('[data-fix="damLine"]');
+      }}
+    />
+  );
   return outline.state === "none" ? (
-    <div className="rounded-md border border-line bg-card p-4">
-      <h3 className="text-lg">Terrain inundation (approximate)</h3>
-      <p className="mt-1 text-sm text-muted">{outline.message}</p>
-    </div>
+    <>
+      {line}
+      <div className="rounded-md border border-line bg-card p-4">
+        <h3 className="text-lg">Terrain inundation (approximate)</h3>
+        <p className="mt-1 text-sm text-muted">{outline.message}</p>
+      </div>
+    </>
   ) : (
-    <OutlinePanel dam={dam} result={result} outline={outline} onStatus={onStatus} />
+    <>
+      {line}
+      <OutlinePanel dam={dam} result={result} outline={outline} onStatus={onStatus} />
+    </>
   );
 }
 
@@ -3020,6 +3025,8 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
   const aoi = useMemo(() => aoiBox(dam), [dam]);
   // A design-storm or river study needs no breach inputs (crest, streambed, datum) and runs Boann itself: QGIS's Python, the
   // work folder and the study's own checks (DEM, Atlas 14 rainfall, location) decide whether it can run.
+  const dwrLine = useDwrLine(dam);
+  const linePlace = usePlaceLine(dam);
   const stormRows = dam.study?.type === "storm" || dam.study?.type === "river";
   const rows: ReadyRow[] = stormRows
     ? [
@@ -3031,6 +3038,7 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
         qgisRow({ server, check, profile }),
         enginesRow({ engines, model: f.model, profile, server }),
         damRow(dam),
+        damLineRow({ dam, dwr: dwrLine, profile, busy: linePlace.busy, note: linePlace.error ?? linePlace.note }),
         terrainRow({ terrain, check: demCheck, units: demUnits, crestFt, aoi }),
         modelRow({ state: modelState, dam, engines, demCheck, terrain, crestFt }),
         outputRow({ work: workCheck, typed: work, windows, server }),
@@ -3081,6 +3089,8 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
       case "focus":
         setStep(a.step);
         return focusFix(a.target);
+      case "dam-line":
+        return void linePlace.place(a.how === "dwr" && dwrLine?.ok ? dwrLine : null);
       case "units":
         return setDemUnits(a.units);
       case "download-dem":

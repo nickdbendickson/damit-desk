@@ -2,7 +2,7 @@ name: Mac app
 
 # Builds "DamIT Desk.app" and its disk image (app/desktop/build_mac.sh), then opens the disk image on an Apple silicon
 # and on an Intel Mac runner and runs the app's own --self-test there: https with the system's certificates, the
-# suite's qgis_process in both profiles (stand-ins; no QGIS runs), and the window with its page and local API.
+# suite's qgis_process in both profiles (stand-ins; no QGIS runs), GDAL in another Python (Homebrew's), and the window with its page and local API.
 # The disk image is this run's artifact "damit-desk-mac". release.yml calls this and attaches it to the release.
 # It is not signed with an Apple Developer ID or notarized (MAC-APP.txt says how to open it).
 
@@ -79,7 +79,16 @@ jobs:
           bin="$HOME/envs/ndqgis/bin"
           mkdir -p "$bin" "$HOME/dam-suite"
           printf '#!/bin/sh\necho "QGIS stand-in, config $QGIS_CUSTOM_CONFIG_PATH"\n' > "$bin/qgis_process"
-          printf '#!/bin/sh\n' | tee "$bin/python3" > "$bin/gdalwarp"
+          printf '#!/bin/sh\n' > "$bin/gdalwarp"
+          # A Python with a real GDAL, as QGIS's has: the app has none of its own and hands it the DEM work.
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 brew install --quiet gdal
+          py=""
+          for p in "$(brew --prefix)"/bin/python3.[0-9]*; do
+            case "$p" in *-config) continue ;; esac
+            if "$p" -c "from osgeo import gdal, osr" 2>/dev/null; then py="$p"; fi
+          done
+          [ -n "$py" ] || { echo "no Homebrew Python has GDAL"; exit 1; }
+          printf '#!/bin/sh\nexec %q "$@"\n' "$py" > "$bin/python3"
           for p in damit damsafety; do
             printf '#!/bin/bash\nexport QGIS_CUSTOM_CONFIG_PATH=%q\nexec %q "$@"\n' "$HOME/dam-suite/qgis-process/$p" "$bin/qgis_process" \
               > "$HOME/dam-suite/qgis-process-$p.sh"
@@ -97,6 +106,7 @@ jobs:
           need "dam-suite/qgis-process/damit"
           need "dam-suite/qgis-process/damsafety"
           need "python $HOME/envs/ndqgis/bin/python3, gdalwarp $HOME/envs/ndqgis/bin/gdalwarp"
+          need "ok    GDAL: $HOME/envs/ndqgis/bin/python3"
           need "ok    window:"
         shell: bash --noprofile --norc -eo pipefail {0}
       - name: Open it as a double-click does, and quit it

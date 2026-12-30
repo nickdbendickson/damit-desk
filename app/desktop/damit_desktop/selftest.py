@@ -19,7 +19,7 @@ import urllib.request
 from pathlib import Path
 
 from damit_desktop import __main__ as desk
-from damit_desktop import localdem, nid_rule, qgis_run, storm, vertcon_conus
+from damit_desktop import dem_fetch, localdem, nid_rule, qgis_run, storm, vertcon_conus
 from damit_desktop import profile as desk_profile
 
 #: Services the desk downloads from. One answer, even an HTTP error, shows that https works from this copy.
@@ -96,6 +96,15 @@ def check_qgis(report: Report) -> None:
                         f"python {qgis_run._python_for('')}, gdalwarp {localdem.find_gdalwarp() or 'not found'}")
 
 
+def check_gdal(report: Report) -> None:
+    """The GDAL Download DEM and the DEM check use: this Python's, or the installed QGIS's (dem_fetch.py)."""
+    try:
+        where = "in the desk's own Python" if dem_fetch.has_gdal() else dem_fetch.gdal_python()[0]
+        report.line("ok", "GDAL", f"{where} {dem_fetch.lonlat_of_5070([0, 0, 1000, 1000])}")
+    except dem_fetch.DemFetchError as exc:
+        report.line("note", "GDAL", exc)
+
+
 def check_window(report: Report, store: Path) -> None:
     """Open the desk in its native window, as main() does, and ask the page how it is doing."""
     try:
@@ -147,6 +156,7 @@ def main() -> int:
         check_files(report)
         check_https(report)
         check_qgis(report)
+        check_gdal(report)
         check_window(report, Path(tmp))
     print("DamIT Desk self-test: " + (f"{report.failed} FAILED" if report.failed else "passed"), flush=True)
     return 1 if report.failed else 0

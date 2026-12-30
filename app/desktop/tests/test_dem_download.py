@@ -357,5 +357,69 @@ class DemCheckTests(unittest.TestCase):
             os.environ.pop("DAMIT_WORK_ROOTS", None)
 
 
+class NoGdalHereTest(unittest.TestCase):
+    """The Mac app's own Python has no GDAL: the installed QGIS's does the work (PierreD, 2026-12-30: Download DEM
+    stopped with "No module named 'osgeo'")."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.work = Path(self.tmp.name)
+        self.lines: list[str] = []
+        for p in (mock.patch.object(dem_fetch, "has_gdal", return_value=False), mock.patch.object(dem_fetch, "_FOUND", [])):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def job(self, fetch):
+        return qr.run_download_dem(DAM, {"area": "buffer", "bufferMi": 2, "cell": 10, "deskOnly": True}, str(self.work),
+                                   self.lines.append, fetch_bytes=fetch, sleep=lambda s: None)
+
+    @unittest.skipIf(gdal is None, "needs GDAL in this Python to play the QGIS one")
+    def test_download_and_check_run_in_the_qgis_python(self):
+        with mock.patch.object(qr, "pythons_with_gdal", return_value=["/no/such/python3", sys.executable]):
+            result = self.job(tile_tiff)
+            self.assertTrue(result["ok"], self.lines)
+            self.assertEqual(dem_fetch.gdal_python()[0], sys.executable)
+            w, s, e, n = result["extent"]
+            self.assertTrue(w < DAM["lon"] < e and s < DAM["lat"] < n)
+            check = dem_fetch.dem_check(result["dem"], DAM["lat"], DAM["lon"])
+            self.assertTrue(check["ok"], check)
+            self.assertEqual((check["value_m"], check["units"], check["crs"]), (300.0, "meters", "EPSG:5070"))
+            self.assertEqual(qr.dem_epsg(result["dem"]), "EPSG:5070")
+            (x, y), epsg = qr.lonlat_to_dem(result["dem"], DAM["lon"], DAM["lat"])
+            self.assertEqual(epsg, "EPSG:5070")
+            px, py = dem_fetch.to_5070(DAM["lon"], DAM["lat"])
+            self.assertAlmostEqual(x, px, delta=0.01)
+            self.assertAlmostEqual(y, py, delta=0.01)
+            broken = self.work / "broken.tif"
+            broken.write_text("not a raster")
+            self.assertIn("could not", dem_fetch.dem_check(str(broken), 46.85, -97.4)["problem"])
+
+    def test_without_any_gdal_it_says_so_before_the_first_tile(self):
+        asked = []
+        with mock.patch.object(qr, "pythons_with_gdal", return_value=[]):
+            result = self.job(lambda url: asked.append(url))
+            self.assertFalse(result["ok"])
+            self.assertEqual(asked, [])
+            self.assertIn("GDAL that comes with QGIS", self.lines[-1])
+            tif = self.work / "x.tif"
+            tif.write_bytes(b"II*")
+            self.assertIn("GDAL that comes with QGIS", dem_fetch.dem_check(str(tif))["problem"])
+            self.assertIsNone(qr.dem_epsg(str(tif)))
+
+    def test_the_app_carries_the_file_the_other_python_runs(self):
+        self.assertIn('("damit_desktop/dem_fetch.py", "damit_desktop")', (DESKTOP / "damit_desk.spec").read_text(encoding="utf-8"))
+
+    def test_it_looks_in_the_conda_envs_with_qgis_in_them(self):
+        bin_dir = self.work / "miniconda3" / "envs" / "ndqgis" / "bin"
+        bin_dir.mkdir(parents=True)
+        for name in ("qgis_process", "python3"):
+            (bin_dir / name).write_text("")
+        if sys.platform == "win32":
+            self.skipTest("bin/python3 is not a Windows env's")
+        with mock.patch.object(Path, "home", return_value=self.work):
+            self.assertIn(str(bin_dir / "python3"), qr.pythons_with_gdal())
+
+
 if __name__ == "__main__":
     unittest.main()

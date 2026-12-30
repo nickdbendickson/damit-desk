@@ -8,6 +8,7 @@
  * Server answers it reads: GET /api/engines, Check QGIS hand-off (job-status.ts check), GET /api/dem/check
  * (desktop/damit_desktop/dem_fetch.py dem_check) and GET /api/work/check (qgis_run.work_check).
  */
+import { type DwrLine, isDwrLine } from "./nd-dam-lines.ts";
 import { nidIdProblem, runBlockers } from "./checklist.ts";
 import { DEFAULT_BOANN_SOLVER, DEFAULT_FLOOD_MODEL, DEFAULT_SCREEN_ENGINE, FLOOD_MODELS, finalModelOk, floodRunSummary } from "./flood-engines.ts";
 import type { FailureFixId } from "./job-errors.ts";
@@ -32,6 +33,8 @@ export type FixAction =
   | { kind: "engine"; job: EngineJob }
   | { kind: "focus"; step: StepId; target: string | null }
   | { kind: "units"; units: DemUnits }
+  /** The dam line: DWR's own, or laid across the slope from the terrain (DamLineTools.tsx usePlaceLine). */
+  | { kind: "dam-line"; how: "dwr" | "auto" }
   | { kind: "download-dem" }
   | { kind: "change-terrain" }
   | { kind: "model"; model: string }
@@ -48,7 +51,7 @@ export type FixAction =
 export type Fix = { label: string; action: FixAction };
 export type RowLine = { tone: Tone | "muted"; text: string };
 export type ReadyRow = {
-  key: "qgis" | "engines" | "dam" | "terrain" | "model" | "output" | "rasters" | "study";
+  key: "qgis" | "engines" | "dam" | "dam-line" | "terrain" | "model" | "output" | "rasters" | "study";
   label: string;
   tone: Tone;
   /** One line, beside the label. */
@@ -220,6 +223,44 @@ const fmt = (n: number, d: number) => n.toLocaleString("en-US", { minimumFractio
 export function aoiPastDem(aoi: readonly number[] | null | undefined, dem: readonly number[] | null | undefined): boolean {
   if (!aoi || !dem || aoi.length < 4 || dem.length < 4) return false;
   return aoi[0] < dem[0] || aoi[1] < dem[1] || aoi[2] > dem[2] || aoi[3] > dem[3];
+}
+
+/**
+ * The dam line (PierreD, 2026-12-30: "don't see where to draw dam line or select option to use dam line in database").
+ * Never red: both Runners can run without one, from the dam point.
+ */
+export function damLineRow(o: { dam: DamRecord; dwr: DwrLine | null; profile: string; busy?: boolean; note?: string | null }): ReadyRow {
+  const g = o.dam.geometry;
+  const has = Boolean(g?.damLine);
+  const isDwr = isDwrLine(g, o.dwr);
+  const fixes: Fix[] = [];
+  if (!o.busy) {
+    if (o.dwr?.ok && !isDwr) fixes.push({ label: "Use DWR line", action: { kind: "dam-line", how: "dwr" } });
+    if (!has) fixes.push({ label: "Place from terrain", action: { kind: "dam-line", how: "auto" } });
+  }
+  fixes.push({ label: has ? "Redraw…" : "Draw…", action: { kind: "focus", step: "flood", target: '[data-fix="damLine"]' } });
+  const lines: RowLine[] = [];
+  if (!has)
+    lines.push({
+      tone: "muted",
+      text:
+        o.profile === "nd"
+          ? "Without one the DWR Runner looks for DWR's line in the ND offline pack, else works from the dam point."
+          : "Without one the Runner works from the dam point.",
+    });
+  if (has && !g?.reservoirPoint) lines.push({ tone: "amber", text: "No reservoir point, so the desk does not know which side is downstream. Place it on the Flood step." });
+  if (o.dwr && !o.dwr.ok) lines.push({ tone: "muted", text: o.dwr.reason });
+  if (o.note) lines.push({ tone: "muted", text: o.note });
+  const text = o.busy
+    ? "Reading the terrain…"
+    : isDwr && o.dwr?.ok
+      ? `DWR's dam line (DWR-${o.dwr.id})`
+      : has
+        ? "On the record (drawn, or placed from the terrain)"
+        : o.dwr?.ok
+          ? `None yet. DWR has one for this dam (DWR-${o.dwr.id})`
+          : "None yet";
+  return { key: "dam-line", label: "Dam line", tone: has ? "green" : "amber", text, lines, fixes };
 }
 
 export function terrainRow(o: {

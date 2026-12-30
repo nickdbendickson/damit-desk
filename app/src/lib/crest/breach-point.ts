@@ -42,43 +42,9 @@ const pointFeature = (c: number[], role: "breach" | "reservoir", source: string)
   geometry: { type: "Point", coordinates: c },
 });
 
-/** The breach point (and any missing dam line / reservoir point) for a record, on terrain `g` around the dam. */
-export function autoBreachOn(dam: DamRecord, g: DemGrid): AutoBreach {
-  const loc = damLocation(dam);
-  if (!loc) return { ok: false, reason: "No location: fill the record's latitude and longitude or draw the dam line first." };
-  let geometry: DamGeometry = { ...(dam.geometry ?? {}) };
-  const notes: string[] = [];
-  const lineOk = geometry.damLine?.geometry.type === "LineString" && (geometry.damLine.geometry.coordinates as number[][]).length >= 2;
-  if (!lineOk) {
-    const d = deriveFromDem(g, loc.lon, loc.lat);
-    if (!d) return { ok: false, reason: "No terrain at the dam's point." };
-    const len = Number.isFinite(dam.lengthFt) && dam.lengthFt > 0 ? dam.lengthFt : 600;
-    const s = synthGeometry(loc.lon, loc.lat, d.u, len);
-    geometry = { ...geometry, damLine: s.damLine, ...(geometry.reservoirPoint ? {} : { reservoirPoint: { ...s.reservoirPoint, properties: { role: "reservoir", source: "auto: 150 m up the terrain slope" } } }) };
-    notes.push("No dam line was drawn, so one was laid across the downhill slope at the record's point, as long as the record's dam length.");
-  }
-  const line = geometry.damLine!.geometry.coordinates as number[][];
-  const lat0 = line[0][1];
-  const kx = kxOf(lat0);
-  // Which side is downstream: from the reservoir point when there is one, else the side the ground falls to.
-  let u: [number, number] | null = null;
-  if (geometry.reservoirPoint) {
-    const mid = line[Math.floor(line.length / 2)];
-    const dir = downstreamDirection(geometry, { lon: mid[0], lat: mid[1] });
-    u = dir.u ? [dir.u[0], dir.u[1]] : null;
-  }
-  if (!u) {
-    const a = line[0];
-    const b = line[line.length - 1];
-    const ex = (b[0] - a[0]) * kx;
-    const ny = (b[1] - a[1]) * M_PER_DEG_LAT;
-    const L = Math.hypot(ex, ny) || 1;
-    const n: [number, number] = [-ny / L, ex / L];
-    const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-    const side = (s: number) => groundAt(g, mid[0] + (s * n[0] * 60) / kx, mid[1] + (s * n[1] * 60) / M_PER_DEG_LAT) ?? Infinity;
-    u = side(1) <= side(-1) ? n : [-n[0], -n[1]];
-  }
-
+/** The spot on the line with the lowest toe ground on side `u` (a unit vector, east and north). */
+function lowestToe(g: DemGrid, line: number[][], u: [number, number]): { lon: number; lat: number; toe: number } | null {
+  const kx = kxOf(line[0][1]);
   let best: { lon: number; lat: number; toe: number } | null = null;
   for (let k = 0; k + 1 < line.length; k++) {
     const [ax, ay] = line[k];
@@ -97,6 +63,52 @@ export function autoBreachOn(dam: DamRecord, g: DemGrid): AutoBreach {
       if (Number.isFinite(toe) && (!best || toe < best.toe - 1e-6)) best = { lon, lat, toe };
     }
   }
+  return best;
+}
+
+const COMPASS = ["north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"];
+const compass = (u: [number, number]) => COMPASS[Math.round(((Math.atan2(u[0], u[1]) * 180) / Math.PI + 360) / 45) % 8];
+
+/** The breach point (and any missing dam line / reservoir point) for a record, on terrain `g` around the dam. */
+export function autoBreachOn(dam: DamRecord, g: DemGrid): AutoBreach {
+  const loc = damLocation(dam);
+  if (!loc) return { ok: false, reason: "No location: fill the record's latitude and longitude or draw the dam line first." };
+  let geometry: DamGeometry = { ...(dam.geometry ?? {}) };
+  const notes: string[] = [];
+  const lineOk = geometry.damLine?.geometry.type === "LineString" && (geometry.damLine.geometry.coordinates as number[][]).length >= 2;
+  if (!lineOk) {
+    const d = deriveFromDem(g, loc.lon, loc.lat);
+    if (!d) return { ok: false, reason: "No terrain at the dam's point." };
+    const len = Number.isFinite(dam.lengthFt) && dam.lengthFt > 0 ? dam.lengthFt : 600;
+    const s = synthGeometry(loc.lon, loc.lat, d.u, len);
+    geometry = { ...geometry, damLine: s.damLine, ...(geometry.reservoirPoint ? {} : { reservoirPoint: { ...s.reservoirPoint, properties: { role: "reservoir", source: "auto: 150 m up the terrain slope" } } }) };
+    notes.push("No dam line was drawn, so one was laid across the downhill slope at the record's point, as long as the record's dam length.");
+  }
+  const line = geometry.damLine!.geometry.coordinates as number[][];
+  const lat0 = line[0][1];
+  const kx = kxOf(lat0);
+  // Which side is downstream: from the reservoir point when there is one, else the side with the lower toe.
+  let u: [number, number] | null = null;
+  if (geometry.reservoirPoint) {
+    const mid = line[Math.floor(line.length / 2)];
+    const dir = downstreamDirection(geometry, { lon: mid[0], lat: mid[1] });
+    u = dir.u ? [dir.u[0], dir.u[1]] : null;
+  }
+  if (!u) {
+    const a = line[0];
+    const b = line[line.length - 1];
+    const ex = (b[0] - a[0]) * kx;
+    const ny = (b[1] - a[1]) * M_PER_DEG_LAT;
+    const L = Math.hypot(ex, ny) || 1;
+    const n: [number, number] = [-ny / L, ex / L];
+    // The side with the lower toe anywhere along the line. One reading off the middle is not enough: a bent line's middle
+    // can be off the dam, and the pool can lie level with the bank there.
+    const flip: [number, number] = [-n[0], -n[1]];
+    u = (lowestToe(g, line, n)?.toe ?? Infinity) <= (lowestToe(g, line, flip)?.toe ?? Infinity) ? n : flip;
+    notes.push(`Downstream was taken as ${compass(u)}, the side with the lower ground. If the water runs the other way, put the reservoir point on the other side and pick again.`);
+  }
+
+  const best = lowestToe(g, line, u);
   if (!best) return { ok: false, reason: "No terrain along the dam line: is the line inside the DEM?" };
   const toeFt = Math.round((best.toe / 0.3048) * 10) / 10;
   const src = `auto: lowest downstream toe along the dam line (${toeFt.toFixed(1)} ft NAVD 88)`;
