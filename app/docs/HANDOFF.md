@@ -376,19 +376,20 @@ Details:
   `DURATION_MAX_HR` 96 (the dam's `lisflood.cellSizeM` / `maxRuns` / `durationHr` / `durationMaxHr`, else
   `DAMIT_RUN_CELL` / `DAMIT_RUN_MAX_RUNS` / `DAMIT_RUN_DURATION_HR` / `DAMIT_RUN_DURATION_MAX_HR`, override them),
   plus the hand-off package. A missing DEM stops before the runner; HEC-RAS 2D is not asked for. **Boann** (the flood
-  model default since 2026-12-01) is asked for when chosen or when the request names no model: `FLOOD_ENGINE` = the index of "Boann,
-  fast (LISFLOOD-FP's ACC scheme; Mac GPU or any CPU)" read from `qgis_process help` (DamSafety Runner 3.44.0+), else,
+  model default since 2026-12-01) is asked for when chosen or when the request names no model: `FLOOD_ENGINE` = the index of the option
+  that starts "Boann, fast (" read from `qgis_process help` (DamSafety Runner 3.44.0+; the text in the bracket has
+  changed since, so only the start is matched), else,
   for DamIT Runner's rundam, which has no `FLOOD_ENGINE`, `LISFLOOD_EXE=gpu` (DamIT Runner 0.7.15+). A rundam that
   cannot be asked for Boann that way (no `FLOOD_ENGINE` with that option, or for DamIT no `LISFLOOD_EXE` either) is
   not started, and the log names the version that adds Boann. The DWR runner CLI gets
   `model.lisflood_exe: "gpu"`; no DamIT runner CLI is published, so Boann in the US profile always goes through
   rundam. Nothing falls back to another engine when Boann cannot run. **Boann solver** (`boannSolver`, shown when
-  the flood model is Boann; `fast` the default): `fast` (the option above, word `gpu`), `shock` ("Boann,
-  shock-capturing (HLLC; sharp dam-break fronts and jumps)", `gpu-fv`), `subgrid` ("Boann, sub-grid channels (narrow
-  rivers the grid cannot resolve)", `gpu-sgc`) or `auto` ("Recommended (auto): picks for this computer", `auto`: Boann
-  on a Mac GPU, else LISFLOOD-FP when installed). The option text goes to `FLOOD_ENGINE`, the word to DamIT's
+  the flood model is Boann; `fast` the default): `fast` (the option above, word `gpu`), `shock` (the option that starts
+  "Boann, shock-capturing (HLLC", `gpu-fv`) or `auto` (the option that starts "Recommended (auto)", `auto`: Boann
+  on a Mac GPU, else LISFLOOD-FP when installed). A saved `subgrid` reads as `fast`: Boann retired the sub-grid
+  channel solver. The option's index goes to `FLOOD_ENGINE`, the word to DamIT's
   `LISFLOOD_EXE` or the CLI's `model.lisflood_exe`; a Runner that does not list the option is not started. The
-  research solvers (MUSCL, DG2, sub-grid FV) stay in QGIS. **Run settings** (`run.maxRuns`, `run.durationMaxHr`
+  research solvers (MUSCL, DG2, sub-grid FV, sub-grid local inertial, the quadtree ones) stay in QGIS. **Run settings** (`run.maxRuns`, `run.durationMaxHr`
   from the run panel's Model section) fill the dam's `lisflood` box when positive; a line under the selects summarises
   engine, solver, cell size, runs and hours before Run. On the runner CLI route (Point X and Point Y) the DWR CLI
   gets `model.cell_size_m`, `model.max_iterations` and `model.sim_time_hr` when they differ from its defaults (10 m,

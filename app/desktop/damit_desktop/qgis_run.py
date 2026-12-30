@@ -100,28 +100,34 @@ MODELS = {
 #: unknown name as LISFLOOD-FP only, the Runners' own default.
 DEFAULT_MODEL = "boann"
 
-# The Runners' Flood engine option for plain Boann ACC. DamSafety Runner: FLOOD_ENGINE since 3.29.0, this text since
-# 3.44.0 (before it the labels said "Apple GPU"). Matched as text, like TIER, so a reordered list is never misread.
-BOANN_FLOOD_ENGINE = "Boann, fast (LISFLOOD-FP's ACC scheme; Mac GPU or any CPU)"
+# The Runners' Flood engine option for plain Boann ACC. DamSafety Runner: FLOOD_ENGINE since 3.29.0, named "Boann, fast
+# (...)" since 3.44.0 (before it the labels said "Apple GPU"). Matched as text, like TIER, so a reordered list is never
+# misread, and on the START of the text only, because the bracket is reworded now and then: 3.44.0 said "Boann, fast
+# (LISFLOOD-FP's ACC scheme; Mac GPU or any CPU)", the Runners since the OpenCL backend say "Boann, fast (ACC local
+# inertial; Mac GPU, OpenCL GPU or any CPU)". Test on the current plugins 2026-12-30 (DamSafety Runner 3.199.0): the
+# whole text no longer matched, so the default flood model was not started in the North Dakota profile. The start
+# ends at the bracket, so "Advanced: Boann, fast on a quadtree (...)" is never taken for it.
+BOANN_FLOOD_ENGINE = "Boann, fast ("
 ND_RUNNER_BOANN = "DamSafety Runner 3.44.0"
-# DamIT Runner 0.19.0's damit_run:rundam has no FLOOD_ENGINE; LISFLOOD_EXE = gpu runs Boann since DamIT Runner 0.7.15.
+# DamIT Runner's damit_run:rundam has no FLOOD_ENGINE (0.41.0 still has none on rundam); LISFLOOD_EXE = gpu runs Boann
+# since DamIT Runner 0.7.15.
 # Since 0.3.0 a LISFLOOD_EXE that names no file is an error, so an older Runner refuses "gpu" and runs nothing.
 US_RUNNER_BOANN = "DamIT Runner 0.7.15"
 
 #: Boann's solvers the desk offers (PierreD, 2026-11-30: "should there also be a solver options?"), "fast" the default.
-#: key -> (the DamSafety Runner's FLOOD_ENGINE option text, 3.44.0 or later; the engine word both Runners read in
-#: LISFLOOD_EXE / model.lisflood_exe (core/lisflood.py GPU_WORDS, GPU_FV_WORDS, GPU_SGC_WORDS, AUTO_WORDS); a plain
-#: name for the log). The research solvers (MUSCL, DG2, sub-grid FV, sub-grid local inertial) stay in QGIS.
+#: key -> (the start of the DamSafety Runner's FLOOD_ENGINE option text, 3.44.0 or later (boann_option); the engine
+#: word both Runners read in LISFLOOD_EXE / model.lisflood_exe (core/lisflood.py GPU_WORDS, GPU_FV_WORDS,
+#: GPU_SGC_WORDS, AUTO_WORDS); a plain name for the log). The research solvers (MUSCL, DG2, sub-grid FV, sub-grid
+#: local inertial, the quadtree ones) stay in QGIS.
 BOANN_SOLVERS = {
     "fast": (BOANN_FLOOD_ENGINE, "gpu", "fast (LISFLOOD-FP's ACC scheme)"),
-    "shock": ("Boann, shock-capturing (HLLC; sharp dam-break fronts and jumps)", "gpu-fv",
-              "shock-capturing (FV1, HLLC)"),
+    "shock": ("Boann, shock-capturing (HLLC", "gpu-fv", "shock-capturing (FV1, HLLC)"),
     # PierreD, 2026-12-07 (Boann settings review): "subgrid" (gpu-sgc) is gone. Boann 8.8.0 retired the sub-grid
     # channel solver; the DWR Runner 3.131.0 relabelled its option "Retired: ...", so the option text no longer matched
     # and the run stopped. A saved "subgrid" reads as fast (boann_solver).
     # The Runner's own pick: Boann on a Mac's GPU (sub-grid local inertial at 3 m cells or finer), else LISFLOOD-FP
     # when one is installed, else Boann on the CPU. The run report names the engine that ran.
-    "auto": ("Recommended (auto): picks for this computer", "auto",
+    "auto": ("Recommended (auto)", "auto",
              "recommended for this computer (Boann on a Mac GPU, else LISFLOOD-FP when installed)"),
 }
 DEFAULT_BOANN_SOLVER = "fast"
@@ -2310,7 +2316,9 @@ def run_model(
     if builtin:
         log("LISFLOOD_EXE=builtin: the built-in numpy engine (a screening approximation, not LISFLOOD-FP).")
     elif boann_arg and boann_arg[0] == "FLOOD_ENGINE":
-        log(f"FLOOD_ENGINE={values['FLOOD_ENGINE']} ({solver_text}): the Runner runs "
+        # the option as the installed Runner words it, so the log names what was asked for
+        option = dict(enum_options(exe, rundam, "FLOOD_ENGINE")).get(values["FLOOD_ENGINE"], solver_text)
+        log(f"FLOOD_ENGINE={values['FLOOD_ENGINE']} ({option}): the Runner runs "
             + ("its own pick for this computer, named in its run report." if solver == "auto" else
                "Boann, not LISFLOOD-FP.") + " No LISFLOOD-FP executable is sent.")
     elif boann_arg:
@@ -2438,12 +2446,12 @@ def _boann_arg(exe: str, rundam: str, accepted: set[str], profile: str, log,
     solver's engine word, "gpu" for fast) for DamIT Runner's rundam, which has none. None after logging why the
     installed Runner cannot be asked for it: the flood model is then not started, never run on another engine or
     solver in its place."""
-    text, word, _name = BOANN_SOLVERS.get(solver, BOANN_SOLVERS[DEFAULT_BOANN_SOLVER])
+    start, word, _name = BOANN_SOLVERS.get(solver, BOANN_SOLVERS[DEFAULT_BOANN_SOLVER])
     if "FLOOD_ENGINE" in accepted:
-        index = enum_match(exe, rundam, "FLOOD_ENGINE", lambda option: option == text)
+        index = enum_match(exe, rundam, "FLOOD_ENGINE", lambda option: option.startswith(start))
         if index is not None:
             return ("FLOOD_ENGINE", index)
-        log(f"The installed {rundam} has a Flood engine choice but no \"{text}\" option (the "
+        log(f"The installed {rundam} has a Flood engine choice but no option that starts \"{start}\" (the "
             f"DamSafety Runner names it so since 3.44.0), so the desk cannot ask it for Boann. Update the plugins, or "
             "choose another flood model. The flood model was not started.")
         return None
