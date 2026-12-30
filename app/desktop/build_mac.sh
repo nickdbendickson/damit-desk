@@ -1,6 +1,7 @@
 #!/bin/sh
 # Build "DamIT Desk.app" and its disk image on a Mac: dist/damit-desk-<version>-mac.dmg.
-# Run it from anywhere, with Python 3.10–3.12 (3.12 preferred; PyInstaller fails on 3.13). GitHub runs it for every
+# Run it from anywhere, with Python 3.11 or 3.12 (3.12 preferred; the locked PyObjC needs 3.11, PyInstaller fails on
+# 3.13). GitHub runs it for every
 # release (.github/workflows/mac-app.yml).
 # With the python.org Python the app is universal: one file for Apple silicon and Intel. With a one-chip Python
 # (Homebrew, conda) it runs only on that kind of Mac, and the file name says which.
@@ -8,7 +9,7 @@
 set -eu
 cd "$(dirname "$0")"
 PY="${PYTHON:-$(command -v python3.12 || command -v python3)}"
-"$PY" -c 'import sys; v=sys.version_info[:2]; sys.exit(0 if (3,10) <= v <= (3,12) else "Need Python 3.10-3.12, found %d.%d" % v)'
+"$PY" -c 'import sys; v=sys.version_info[:2]; sys.exit(0 if (3,11) <= v <= (3,12) else "Need Python 3.11 or 3.12, found %d.%d" % v)'
 VERSION=$("$PY" -c 'import json; print(json.load(open("../package.json"))["version"])')
 
 rm -rf build dist

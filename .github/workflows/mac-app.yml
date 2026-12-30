@@ -42,7 +42,7 @@ jobs:
           find "$app/Contents" -type f \( -name '*.so' -o -name '*.dylib' -o -perm -u+x \) | while read -r f; do
             archs=$(lipo -archs "$f" 2>/dev/null) || continue
             case "$archs" in *x86_64*arm64*|*arm64*x86_64*) ;; *) echo "$f is only $archs"; exit 1 ;; esac
-            for v in $(otool -l "$f" | awk '/ minos | version [0-9.]+$/ {print $2}' | sort -u); do
+            for v in $(otool -l "$f" | awk '$1 == "cmd" {cmd = $2} $1 == "minos" || ($1 == "version" && cmd == "LC_VERSION_MIN_MACOSX") {print $2}' | sort -u); do
               [ "$(printf '%s\n%s\n' "$v" "$want" | sort -V | tail -1)" = "$want" ] || { echo "$f needs macOS $v, the app says $want"; exit 1; }
             done
           done
