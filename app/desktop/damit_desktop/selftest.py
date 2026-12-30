@@ -131,6 +131,10 @@ def check_window(report: Report, store: Path) -> None:
         webview.start(ask, private_mode=False, storage_path=str(store))
         done.wait(1)
         report.line("ok" if seen.get("ok") else "FAIL", "window", seen["page"])
+        time.sleep(1)
+        left = [t.name for t in threading.enumerate() if not t.daemon and t is not threading.main_thread()]
+        if left:
+            report.line("note", "window closed", f"still waiting on it: {', '.join(left)} (run.py's leave() ends them)")
     except Exception as exc:  # noqa: BLE001 - a report, whatever went wrong
         report.line("FAIL", "window", repr(exc))
 

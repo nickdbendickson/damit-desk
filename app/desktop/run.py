@@ -24,10 +24,22 @@ def prepare_packaged_app() -> None:
     os.chdir(os.path.expanduser("~"))
 
 
+def leave(code: int) -> None:
+    """End the program now that its window is closed.
+
+    pywebview answers each call from the page on a thread of its own, which waits for the page to take the answer. When
+    the window closes first that wait never ends, and Python will not exit while such a thread is left: the desk would
+    stay on without a window, holding its port, and the next start would show none of the user's dams."""
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:
+            stream.flush()
+    os._exit(code)
+
+
 if __name__ == "__main__":
     prepare_packaged_app()
     if "--self-test" in sys.argv[1:]:
         from damit_desktop.selftest import main
     else:
         from damit_desktop.__main__ import main
-    sys.exit(main())
+    leave(main() or 0)

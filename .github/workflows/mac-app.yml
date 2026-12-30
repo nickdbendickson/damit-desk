@@ -86,11 +86,11 @@ jobs:
           done
           chmod +x "$bin"/* "$HOME"/dam-suite/*.sh
       - name: Self-test, with the environment Finder gives an app
+        timeout-minutes: 5
         run: |
           cd /
           env -i HOME="$HOME" USER="$USER" TMPDIR="$TMPDIR" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
             "$HOME/Applications/DamIT Desk.app/Contents/MacOS/DamIT Desk" --self-test | tee "$RUNNER_TEMP/selftest.txt"
-          test "${PIPESTATUS[0]}" = 0
           need() { grep -F "$1" "$RUNNER_TEMP/selftest.txt" > /dev/null || { echo "missing from the self-test: $1"; exit 1; }; }
           need "packaged"
           need "ok    https:"
@@ -100,6 +100,7 @@ jobs:
           need "ok    window:"
         shell: bash --noprofile --norc -eo pipefail {0}
       - name: Open it as a double-click does, and quit it
+        timeout-minutes: 5
         run: |
           open "$HOME/Applications/DamIT Desk.app"
           for _ in $(seq 60); do
@@ -110,7 +111,13 @@ jobs:
           sleep 5
           pgrep -f "Applications/DamIT Desk.app/Contents/MacOS" > /dev/null
           screencapture -x "$RUNNER_TEMP/desk.png" || true
-          pkill -f "Applications/DamIT Desk.app/Contents/MacOS"
+          # Quit as the menu does; it must be gone, not left running without a window
+          osascript -e 'tell application id "org.damit.desk" to quit' || pkill -f "Applications/DamIT Desk.app/Contents/MacOS"
+          for _ in $(seq 20); do
+            pgrep -f "Applications/DamIT Desk.app/Contents/MacOS" > /dev/null || exit 0
+            sleep 1
+          done
+          echo "still running 20 s after Quit"; exit 1
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:

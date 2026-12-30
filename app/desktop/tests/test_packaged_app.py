@@ -49,6 +49,13 @@ class StartTests(unittest.TestCase):
         chdir.assert_called_once_with(os.path.expanduser("~"))
 
 
+    def test_a_thread_waiting_on_the_closed_window_does_not_keep_the_desk_running(self):
+        code = ("import sys, threading; sys.path.insert(0, sys.argv[1]); import run; "
+                "threading.Thread(target=threading.Event().wait).start(); print('done'); run.leave(3)")
+        out = subprocess.run([sys.executable, "-c", code, str(DESKTOP)], capture_output=True, text=True, timeout=30)
+        self.assertEqual((out.returncode, out.stdout.strip()), (3, "done"), out.stderr)
+
+
 @unittest.skipIf(os.name == "nt", "the suite's shell launchers")
 class SuiteToolsTests(unittest.TestCase):
     def setUp(self):

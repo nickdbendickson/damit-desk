@@ -13,6 +13,8 @@
   - The tools that need QGIS's Python or gdalwarp (storm and river studies, land cover, a local DEM) are now also looked
     for beside the `qgis_process` the desk uses, since an app opened from Finder has no conda env around it. This also
     helps `bin/damit-desk` on Mac and Linux when `DAMIT_PYTHON` is not set.
+  - Closing the window always ends the desk. A call from the page that was still being answered could keep it running
+    without a window, holding port 47241, so the next start showed none of your dams.
 - **License: DamIT Desk is proprietary.** `LICENSE.md` is now an all-rights-reserved notice, the same terms as Boann's, in
   place of the PolyForm Noncommercial License 1.0.0. Copies published before this keep the PolyForm terms they came with.
   `THIRD-PARTY-NOTICES.md` is new: the open-source packages in the desk's web bundle, with their license texts. A packaged
