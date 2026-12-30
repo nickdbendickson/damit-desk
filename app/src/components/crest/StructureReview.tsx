@@ -10,7 +10,7 @@
  *   marked, with the time); rail and bridges into Facility_Review_Decisions.csv; dams in series into the desk's
  *   reviews/judgment_reviews.json.
  * - DamIT profile (US): habitable yes / no, occupancy, note into habitable_review.json (damit:reviewhabitable's file).
- * Opening the review hides the desk's side panels so it has the whole width (useReviewFocus); closing shows them again.
+ * Opening the review used to hide the desk's side panels (useReviewFocus); the page has none now, so it always has the width. Closing shows them again.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DashPoint, DashShape } from "./DashboardMap";
@@ -349,8 +349,8 @@ function Review({ dam, list, judgment }: { dam: DamRecord; list: ReviewList; jud
       judgment: toSend.judgment,
       habitableRule: us ? undefined : rule ? "reviewed" : "legacy",
     });
+    // The review stays on screen while the job runs: the status bar says it is running, and its outcome lands here.
     requestJob("/api/review");
-    document.getElementById("handoff-panel")?.scrollIntoView({ block: "start", behavior: "smooth" });
   }, [canSave, toSend, reviewer, dam.id, list.gpkg, rule, us]);
 
   const download = () => {

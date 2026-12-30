@@ -1,14 +1,14 @@
 /**
- * The persistent class banner, above every desk tab (2026-11-27): the class for the chosen jurisdiction with its
+ * The persistent class banner, above every desk step (2026-11-27): the class for the chosen jurisdiction with its
  * caveats (INCOMPLETE lower bound, out of date, needs a ruling) and what it rests on, so no view shows a class without
  * them. The words are the Report lead's (reportLead) and the badge's ruling flag (rulingFlag): class-banner.ts reuses
  * that state and decides nothing itself.
  */
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { classBanner } from "@/lib/crest/class-banner";
 import { useProfile } from "@/lib/crest/profile";
-import { useDesk } from "@/lib/crest/store";
 import type { Analysis, DamRecord } from "@/lib/crest/types";
+import { showReportPart } from "./page-store";
 import { useClassifyReceptors } from "./use-classify-receptors";
 import { useRationaleExport } from "./use-rationale-export";
 
@@ -24,10 +24,15 @@ export function ClassBanner({ dam, result }: { dam: DamRecord; result: Analysis 
   const load = useClassifyReceptors(dam);
   const b = useMemo(() => classBanner(dam, result, profile, load.list ?? null), [dam, result, profile, load.list]);
   const exp = useRationaleExport(dam, result);
-  const setStep = useDesk((s) => s.setStep);
+  // One line (layout 2026-12-30: with Getting started it took the top third of the window). What the class rests on
+  // is under "Why"; an alert (an INCOMPLETE lower bound) shows it at once, so no class is on screen without its caveat.
+  const [why, setWhy] = useState(false);
+  const more = Boolean(b.detail || b.drivers);
+  const open = why || b.tone === "alert";
+  const small = "h-7 shrink-0 rounded-sm border border-line bg-paper px-2 text-xs text-ink";
   return (
     <div
-      className={`mb-3 flex flex-wrap items-start gap-x-4 gap-y-1 rounded-md px-3 py-2 text-sm ${TONE[b.tone]}`}
+      className={`mb-2 rounded-md px-3 py-1.5 text-sm ${TONE[b.tone]}`}
       data-testid="class-banner"
       data-tone={b.tone}
       data-kind={b.kind}
@@ -35,8 +40,8 @@ export function ClassBanner({ dam, result }: { dam: DamRecord; result: Analysis 
       data-ruling={b.ruling ?? undefined}
       role={b.tone === "alert" ? "alert" : "status"}
     >
-      <div className="min-w-0 flex-1">
-        <p className="font-semibold break-words" data-testid="class-banner-title">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <p className="min-w-0 flex-1 font-semibold break-words" data-testid="class-banner-title">
           {b.title}
           {b.ruling ? (
             <span className="ml-2 rounded-sm border border-amber px-1 text-[11px] font-normal text-amber" title={b.rulingText ?? undefined} data-testid="class-banner-ruling">
@@ -44,25 +49,17 @@ export function ClassBanner({ dam, result }: { dam: DamRecord; result: Analysis 
             </span>
           ) : null}
         </p>
-        {b.detail ? <p className="text-xs break-words text-muted">{b.detail}</p> : null}
-        {b.drivers ? (
-          <p className="text-xs text-muted" data-testid="class-banner-drivers">
-            {b.drivers}
-          </p>
+        {more && b.tone !== "alert" ? (
+          <button type="button" className="shrink-0 text-xs text-water underline" aria-expanded={open} onClick={() => setWhy((w) => !w)} data-testid="class-banner-why">
+            {open ? "Hide why" : "Why"}
+          </button>
         ) : null}
-        {exp.note ? (
-          <p className="text-xs text-muted" role="status">
-            {exp.note}
-          </p>
-        ) : null}
-      </div>
-      <div className="flex shrink-0 gap-2">
-        <button type="button" className="h-8 rounded-sm border border-line bg-paper px-2 text-xs text-ink" onClick={() => setStep("report")}>
-          Open Report
+        <button type="button" className={small} onClick={() => showReportPart("class")} data-testid="class-banner-results">
+          Open Results
         </button>
         <button
           type="button"
-          className="h-8 rounded-sm border border-line bg-paper px-2 text-xs text-ink disabled:opacity-50"
+          className={small + " disabled:opacity-50"}
           onClick={() => void exp.run()}
           disabled={exp.busy}
           data-testid="export-rationale-banner"
@@ -71,6 +68,17 @@ export function ClassBanner({ dam, result }: { dam: DamRecord; result: Analysis 
           {exp.busy ? "Exporting…" : "Export rationale…"}
         </button>
       </div>
+      {open && b.detail ? <p className="mt-1 text-xs break-words text-muted">{b.detail}</p> : null}
+      {open && b.drivers ? (
+        <p className="text-xs text-muted" data-testid="class-banner-drivers">
+          {b.drivers}
+        </p>
+      ) : null}
+      {exp.note ? (
+        <p className="text-xs text-muted" role="status">
+          {exp.note}
+        </p>
+      ) : null}
     </div>
   );
 }

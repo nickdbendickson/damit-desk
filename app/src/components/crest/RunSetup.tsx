@@ -36,45 +36,96 @@ const TONE: Record<Tone | "muted", { dot: string; word: string; text: string }> 
 
 // ---- the checklist -------------------------------------------------------------------------------------------
 
-export function ReadinessList({ rows, onFix, busy }: { rows: readonly ReadyRow[]; onFix: (f: Fix, row: ReadyRow) => void; busy: boolean }) {
-  return (
-    <ul className="mt-3 divide-y divide-line rounded-sm border border-line" data-testid="run-readiness">
-      {rows.map((r) => (
-        <li key={r.key} className="flex flex-wrap items-start gap-x-3 gap-y-1 p-2 text-sm" data-row={r.key} data-tone={r.tone}>
-          <span className={`mt-1.5 inline-block size-2.5 shrink-0 rounded-full ${TONE[r.tone].dot}`} aria-hidden="true" />
-          <span className="w-28 shrink-0 font-medium">{r.label}</span>
-          <span className="sr-only">{TONE[r.tone].word}:</span>
-          <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-            <p>{r.text}</p>
-            {r.lines.length ? (
-              <ul className="mt-0.5 space-y-0.5 text-xs">
-                {r.lines.map((l, i) => (
-                  <li key={i} className="flex items-start gap-1.5">
-                    <span className={`mt-1 inline-block size-1.5 shrink-0 rounded-full ${TONE[l.tone].dot}`} aria-hidden="true" />
-                    <span className={l.tone === "muted" ? "text-muted" : ""}>{l.text}</span>
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-          </div>
-          {r.fixes.length ? (
-            <div className="flex flex-wrap gap-1">
-              {r.fixes.map((f) => (
-                <button
-                  key={f.label}
-                  type="button"
-                  disabled={busy && (f.action.kind === "check" || f.action.kind === "engine")}
-                  className="rounded-sm border border-line bg-paper px-2 py-0.5 text-xs text-ink disabled:opacity-50"
-                  onClick={() => onFix(f, r)}
-                >
-                  {f.label}
-                </button>
-              ))}
-            </div>
-          ) : null}
+function ReadyRowView({ r, onFix, busy }: { r: ReadyRow; onFix: (f: Fix, row: ReadyRow) => void; busy: boolean }) {
+  const lines = r.lines.filter((l) => !l.other);
+  const otherLines = r.lines.filter((l) => l.other);
+  const fixes = r.fixes.filter((f) => !f.other);
+  const otherFixes = r.fixes.filter((f) => f.other);
+  const fixButton = (f: Fix) => (
+    <button
+      key={f.label}
+      type="button"
+      disabled={busy && (f.action.kind === "check" || f.action.kind === "engine")}
+      className="rounded-sm border border-line bg-paper px-2 py-0.5 text-xs text-ink disabled:opacity-50"
+      onClick={() => onFix(f, r)}
+    >
+      {f.label}
+    </button>
+  );
+  const lineList = (ls: typeof r.lines) => (
+    <ul className="mt-0.5 space-y-0.5 text-xs">
+      {ls.map((l, i) => (
+        <li key={i} className="flex items-start gap-1.5">
+          <span className={`mt-1 inline-block size-1.5 shrink-0 rounded-full ${TONE[l.tone].dot}`} aria-hidden="true" />
+          <span className={l.tone === "muted" ? "text-muted" : ""}>{l.text}</span>
         </li>
       ))}
     </ul>
+  );
+  return (
+    <li className="flex items-start gap-x-2.5 p-2 text-sm" data-row={r.key} data-tone={r.tone}>
+      <span className={`mt-1.5 inline-block size-2.5 shrink-0 rounded-full ${TONE[r.tone].dot}`} aria-hidden="true" />
+      {/* The text takes the row's width and the buttons go under it (layout 2026-12-30: a column of buttons beside
+          it left the text 140 px, so a row ran to fifteen lines). */}
+      <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+        <p>
+          <span className="font-medium">{r.label}</span>
+          <span className="sr-only"> ({TONE[r.tone].word})</span>
+          <span className="text-muted"> · </span>
+          {r.text}
+        </p>
+        {lines.length ? lineList(lines) : null}
+        {fixes.length ? <div className="mt-1.5 flex flex-wrap gap-1">{fixes.map(fixButton)}</div> : null}
+        {otherLines.length || otherFixes.length ? (
+          <details className="mt-1 text-xs" data-testid={`ready-other-${r.key}`}>
+            <summary className="cursor-pointer text-water">Other engines</summary>
+            {otherLines.length ? lineList(otherLines) : null}
+            {otherFixes.length ? <div className="mt-1.5 flex flex-wrap gap-1">{otherFixes.map(fixButton)}</div> : null}
+          </details>
+        ) : null}
+      </div>
+    </li>
+  );
+}
+
+/**
+ * What must be in place before Run. Rows that need something lead; the rows that are ready fold into one line ("5
+ * ready: QGIS, Dam, …"), so the list is as long as the work left (layout 2026-12-30).
+ */
+export function ReadinessList({ rows, onFix, busy }: { rows: readonly ReadyRow[]; onFix: (f: Fix, row: ReadyRow) => void; busy: boolean }) {
+  const open = rows.filter((r) => r.tone !== "green");
+  const ready = rows.filter((r) => r.tone === "green");
+  return (
+    <div className="mt-2 rounded-sm border border-line" data-testid="run-readiness">
+      {open.length ? (
+        <ul className="divide-y divide-line" data-testid="run-readiness-open">
+          {open.map((r) => (
+            <ReadyRowView key={r.key} r={r} onFix={onFix} busy={busy} />
+          ))}
+        </ul>
+      ) : (
+        <p className="flex items-center gap-2.5 p-2 text-sm" data-testid="run-readiness-clear">
+          <span className={`inline-block size-2.5 shrink-0 rounded-full ${TONE.green.dot}`} aria-hidden="true" />
+          Everything is ready.
+        </p>
+      )}
+      {ready.length ? (
+        <details className={open.length ? "border-t border-line" : "border-t border-line"} data-testid="run-readiness-ready">
+          <summary className="flex cursor-pointer items-center gap-2.5 p-2 text-sm">
+            <span className={`inline-block size-2.5 shrink-0 rounded-full ${TONE.green.dot}`} aria-hidden="true" />
+            <span>
+              <span className="font-medium">{ready.length} ready</span>
+              <span className="text-muted">: {ready.map((r) => r.label).join(", ")}</span>
+            </span>
+          </summary>
+          <ul className="divide-y divide-line border-t border-line">
+            {ready.map((r) => (
+              <ReadyRowView key={r.key} r={r} onFix={onFix} busy={busy} />
+            ))}
+          </ul>
+        </details>
+      ) : null}
+    </div>
   );
 }
 

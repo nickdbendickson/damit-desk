@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo } from "react";
+import { lazy, Suspense, useEffect, useMemo } from "react";
 
 import { boundsOf, crest } from "@/lib/crest/dashboard";
 import { DEPTH_BANDS, floodStrip, type FloodStrip } from "@/lib/crest/floodstrip";
@@ -37,12 +37,27 @@ function useWorkflowMapLayer(dam: DamRecord, deskResult: Analysis) {
 }
 
 /**
- * The map in the centre of the Workflow tab (Lumo's concept, DamIT Desk UI 2026-11-21): the flood layer of record with
+ * The map beside the Dam and Breach forms (Lumo's concept, DamIT Desk UI 2026-11-21; beside the form since 2026-12-30): the flood layer of record with
  * the structures coloured by class, the arrival time at each wet structure, a depth legend, and the figures of record
  * over it. Every number is read from the analysis of record; the map is the Dashboard's map, not a new one.
  */
-export function WorkflowMap({ dam, deskResult, open, onToggle }: { dam: DamRecord; deskResult: Analysis; open: boolean; onToggle: () => void }) {
+export function WorkflowMap({
+  dam,
+  deskResult,
+  open,
+  onToggle,
+  onHas,
+}: {
+  dam: DamRecord;
+  deskResult: Analysis;
+  open: boolean;
+  onToggle: () => void;
+  /** Told whether there is a flood layer to draw: the desk lays the form and the map side by side only then. */
+  onHas?: (has: boolean) => void;
+}) {
   const { depth, result, label, basis, layer } = useWorkflowMapLayer(dam, deskResult);
+  const has = depth != null;
+  useEffect(() => onHas?.(has), [has, onHas]);
   const fit = useMemo(() => boundsOf(depth), [depth]);
   const placed = useMemo(() => {
     const byId = new Map(result.flood.receptors.map((r) => [r.id, r]));

@@ -8,6 +8,7 @@ import { rulingFlag } from "@/lib/crest/classify-list";
 import { hazardStatus } from "@/lib/crest/classify-receptors";
 import { hasDesktopServer } from "@/lib/crest/desktop-server";
 import { requestJob, useJobStatus } from "@/lib/crest/job-status";
+import { showReportPart } from "./page-store";
 import {
   classBadge,
   hitRows,
@@ -56,8 +57,9 @@ export function ReviewSummary({ dam, result, where }: { dam: DamRecord; result: 
   useEffect(() => setServer(hasDesktopServer()), []);
   const jobBusy = useJobStatus((s) => s.busy);
   const classifyNow = () => {
+    // The Run step shows the job's progress and log (layout 2026-12-30: the run panel is its own step).
+    showReportPart("run");
     requestJob("/api/classify");
-    document.getElementById("handoff-panel")?.scrollIntoView({ block: "start", behavior: "smooth" });
   };
   const rows = useMemo(() => sortHits(hits.rows, sort.key, sort.desc), [hits.rows, sort]);
   const shown = all ? rows : rows.slice(0, PAGE);
@@ -95,7 +97,7 @@ export function ReviewSummary({ dam, result, where }: { dam: DamRecord; result: 
             {badge.state === "none"
               ? where === "report"
                 ? "Not classified yet."
-                : "Not classified yet — open the Report step to run Classify."
+                : "Not classified yet — open the Run step to run Classify."
               : badge.note}
           </p>
           {where === "report" && badge.state === "none" ? (
@@ -141,7 +143,7 @@ export function ReviewSummary({ dam, result, where }: { dam: DamRecord; result: 
             {st.state === "none"
               ? where === "report"
                 ? `No ${alg} result yet. Use the Classify button above to list the hits.`
-                : `No ${alg} result yet. Open the Report step and run Classify to list the hits.`
+                : `No ${alg} result yet. Open the Run step and run Classify to list the hits.`
               : "This result lists no criteria hits."}
           </p>
         ) : (

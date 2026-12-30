@@ -10,6 +10,7 @@ import {
 } from "@/lib/crest/desk-file";
 import { saveDeskFile } from "@/lib/crest/desk-save";
 import { useDesk } from "@/lib/crest/store";
+import { Dialog } from "./Dialog";
 
 type Opened = Extract<OpenedFile, { ok: true }>;
 
@@ -18,7 +19,7 @@ type Opened = Extract<OpenedFile, { ok: true }>;
  * is the desk's backup, and the way to move work to another computer or between DamIT.html and the desktop app.
  * Opening a file never overwrites a dam on the desk unless "Replace the desk" is chosen.
  */
-export function DeskFiles({ onNote }: { onNote: (note: string) => void }) {
+export function DeskFiles({ onNote, bare = false }: { onNote: (note: string) => void; /** No buttons of its own: the Menu's "Open desk file" clicks its file input, and its questions open as a dialog. */ bare?: boolean }) {
   const [pending, setPending] = useState<{ file: Opened; name: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -61,6 +62,68 @@ export function DeskFiles({ onNote }: { onNote: (note: string) => void }) {
   }
 
   const onDesk = useDesk((s) => s.dams.length);
+  const input = (
+    <input
+      type="file"
+      accept=".json,application/json"
+      className="sr-only"
+      data-testid="desk-open"
+      disabled={busy}
+      tabIndex={bare ? -1 : undefined}
+      aria-hidden={bare ? true : undefined}
+      onChange={(e) => {
+        void pick(e.target.files);
+        e.target.value = "";
+      }}
+    />
+  );
+  const problem = error ? (
+    <p className="text-sm text-amber" role="alert" data-testid="desk-file-error">
+      {error}
+    </p>
+  ) : null;
+  const choice = pending ? (
+    <div className="space-y-2 rounded-sm border border-line bg-sand p-3 text-sm" role={bare ? undefined : "dialog"} aria-label="Open desk file" data-testid="desk-file-choice">
+      <p>
+        <span className="font-medium">{pending.name}</span> holds {pending.file.dams.length} dam
+        {pending.file.dams.length === 1 ? "" : "s"}
+        {pending.file.savedAt ? `, saved ${pending.file.savedAt.slice(0, 10)}` : ""}.
+      </p>
+      <button type="button" className="block h-10 w-full rounded-sm border border-water bg-water px-3 text-card" onClick={() => apply(pending.file, "add")} data-testid="desk-file-add">
+        Add to this desk
+      </button>
+      <button type="button" className="block h-10 w-full rounded-sm border border-line bg-card px-3" onClick={() => apply(pending.file, "replace")} data-testid="desk-file-replace">
+        Replace this desk ({onDesk} dam{onDesk === 1 ? "" : "s"} removed)
+      </button>
+      <button type="button" className="text-muted underline" onClick={() => setPending(null)}>
+        Cancel
+      </button>
+      <p className="text-xs text-muted">
+        Adding never changes a dam already on the desk. Replacing removes every dam now on it;
+        save the desk first if unsure.
+      </p>
+    </div>
+  ) : null;
+  if (bare)
+    return (
+      <div data-testid="desk-files">
+        {input}
+        {error || pending ? (
+          <Dialog
+            title="Open desk file"
+            size="sm"
+            onClose={() => {
+              setPending(null);
+              setError(null);
+            }}
+            testId="desk-file-dialog"
+          >
+            {problem}
+            {choice}
+          </Dialog>
+        ) : null}
+      </div>
+    );
   return (
     <div className="space-y-1" data-testid="desk-files">
       <button type="button" className={link} onClick={() => void save()} data-testid="desk-save">
@@ -70,60 +133,10 @@ export function DeskFiles({ onNote }: { onNote: (note: string) => void }) {
       <label className={link + " cursor-pointer" + (busy ? " pointer-events-none opacity-50" : "")}>
         <FolderOpen className="size-4 shrink-0" aria-hidden="true" />
         Open desk file or dam.json
-        <input
-          type="file"
-          accept=".json,application/json"
-          className="sr-only"
-          data-testid="desk-open"
-          disabled={busy}
-          onChange={(e) => {
-            void pick(e.target.files);
-            e.target.value = "";
-          }}
-        />
+        {input}
       </label>
-      {error ? (
-        <p className="text-sm text-amber" role="alert" data-testid="desk-file-error">
-          {error}
-        </p>
-      ) : null}
-      {pending ? (
-        <div
-          className="space-y-2 rounded-sm border border-line bg-sand p-3 text-sm"
-          role="dialog"
-          aria-label="Open desk file"
-          data-testid="desk-file-choice"
-        >
-          <p>
-            <span className="font-medium">{pending.name}</span> holds {pending.file.dams.length} dam
-            {pending.file.dams.length === 1 ? "" : "s"}
-            {pending.file.savedAt ? `, saved ${pending.file.savedAt.slice(0, 10)}` : ""}.
-          </p>
-          <button
-            type="button"
-            className="block h-10 w-full rounded-sm border border-water bg-water px-3 text-card"
-            onClick={() => apply(pending.file, "add")}
-            data-testid="desk-file-add"
-          >
-            Add to this desk
-          </button>
-          <button
-            type="button"
-            className="block h-10 w-full rounded-sm border border-line bg-card px-3"
-            onClick={() => apply(pending.file, "replace")}
-            data-testid="desk-file-replace"
-          >
-            Replace this desk ({onDesk} dam{onDesk === 1 ? "" : "s"} removed)
-          </button>
-          <button type="button" className="text-muted underline" onClick={() => setPending(null)}>
-            Cancel
-          </button>
-          <p className="text-xs text-muted">
-            Adding never changes a dam already on the desk. Replacing removes every dam now on it;
-            save the desk first if unsure.
-          </p>
-        </div>
-      ) : null}
+      {problem}
+      {choice}
     </div>
   );
 }

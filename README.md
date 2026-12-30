@@ -55,14 +55,14 @@ so and stops, so your saved dams always stay at the same address. Use a port fro
 
 ### Linux browser mode: what is different
 
-- **Choosing a local DEM, the Report step's file fields and the exports folder** use the desk's own file chooser,
+- **Choosing a local DEM, the Run step's file fields and the exports folder** use the desk's own file chooser,
   not the system's Open dialog. It shows only the desk's own folders: the work folder (`~/DamITDams`, `DAMIT_WORK`,
   `DAMIT_WORK_ROOTS`), the exports folder, the DamIT data folder (`DAMIT_DATA`), the folder of `DAMIT_DEM` and of the
   DEM already chosen, and any folders you list in **`DAMIT_DEM_ROOTS`** (separated by `:` on Linux and Mac, `;` on
   Windows). To pick a DEM somewhere else, start the desk with, for example,
   `DAMIT_DEM_ROOTS=/data/dems bin/damit-desk`. The exports folder must be inside the work folder.
 - **Save / Export buttons** do not download through the browser. The desk writes the file into its exports folder
-  (`~/DamITDams/exports` unless you pick another with **Change…** on the Report step) and tells you the full path. An
+  (`~/DamITDams/exports` unless you pick another with **Change…** on the Run step) and tells you the full path. An
   existing file is never overwritten; a new copy gets ` (2)`.
 - Still the same as the browser: **Print** and **Save view as PDF** use the browser's own print dialog, and the dams
   you enter are kept in the browser's storage for `127.0.0.1:47241` (another browser or a private window does not see
@@ -112,10 +112,10 @@ You do not open `open-damit-qgis.sh`. That launcher is for someone who wants the
 area to `damit:classify`: from the DamIT data folder when you have one (`DAMIT_DATA`), otherwise from the national
 public services (USACE National Structure Inventory, FHWA HPMS roads, the national rail network). If a layer cannot be
 read, the class is shown as **"at least …, INCOMPLETE"** with the layer that was not checked. A rail line counts as
-High only with a trains-per-day lookup (the Report step's "Rail trains-per-day lookup" field, a CSV like
+High only with a trains-per-day lookup (the Run step's "Rail trains-per-day lookup" field, a CSV like
 `SUBDIV,TRAINS_PER_DAY`); without it an impacted rail line can reach Medium at most.
 
-**Cancel and time limits.** Cancel on the Report step stops the running plugin and everything it started. Download
+**Cancel and time limits.** Cancel on the Run step stops the running plugin and everything it started. Download
 layers stops after 3 hours, Atlas 14 after 15 minutes and Find fills after 2 hours (`DAMIT_PLUGIN_TIMEOUT_S` sets one
 limit for all three, `0` for none). Screening has `DAMIT_SCREENING_TIMEOUT_S`. The log under the buttons shows the
 plugin's output while it runs.
@@ -134,7 +134,7 @@ one and **Open desk file** in the other moves them.
 
 **From DamIT Crest.** The first time DamIT Desk starts, it copies the old settings folder (`damit-crest`, or
 `DamIT Crest` on Mac and Windows) to the new one, so dams, the chosen DEM and the NID downloads carry over. It says so
-in one line in the terminal and on the Report step ("Settings: first start: copied the old DamIT Crest settings…"),
+in one line in the terminal and on the Run step ("Settings: first start: copied the old DamIT Crest settings…"),
 and leaves `COPIED-FROM-DAMIT-CREST.txt` in the new folder saying where from and when. The old folder is left as it
 was and is still read when a settings file is missing from the new one; delete it yourself once you no longer need
 DamIT Crest. To start clean instead, rename the old folder before the first start. A job sent to
@@ -147,17 +147,17 @@ at a DamIT data folder, `DAMIT_DEM` at a default DEM.
   desk to another computer or keep a copy. Opening one adds its dams; nothing on the desk is overwritten without asking.
 - **Settings** (top bar): the shared starting values every DamIT tool reads (`~/DamIT/defaults.json`): starting pool,
   failure mode, breach method, Manning's n.
-- **Check QGIS hand-off** (Report step): tests that `qgis_process` is found and every DamIT algorithm the buttons call
+- **Check QGIS hand-off** (Run step, under More tools; the desk also runs it once by itself the first time it opens): tests that `qgis_process` is found and every DamIT algorithm the buttons call
   is installed in the profile it reads, without running a dam. The profile is the `QGIS_CUSTOM_CONFIG_PATH` the
   installer's `qgis-process-damit.sh` / `.cmd` sets (read from that launcher), else the desk's own environment.
-- **Work folder** (Report step): left blank, it is `DAMIT_WORK` when that is set, else `~/DamITDams`; the field's hint
+- **Work folder** (Run step): left blank, it is `DAMIT_WORK` when that is set, else `~/DamITDams`; the field's hint
   shows the folder this desk uses.
 - **Batch CSV**: `damit-desk-batch-<date>.csv`. A dam whose terrain download fails because the service could not be
   reached ("Failed to fetch", a 5xx) is tried again by itself after 5 s and 15 s before its row is kept as failed;
   six such failures in a row still pause the whole batch, as before.
 - **Screening with a time limit.** With `DAMIT_SCREENING_TIMEOUT_S` set, a screening flood that reaches the limit keeps
   what it has: the desk shows a **PARTIAL SCREENING** warning with the preliminary class, which is then a lower bound,
-  instead of failing. The DEM in the Report step's DEM field, `DAMIT_DEM` or the DEM chosen on the Flood step is used
+  instead of failing. The DEM in the Run step's DEM field, `DAMIT_DEM` or the DEM chosen on the Flood step is used
   for every clip of the screening flood, so it no longer downloads USGS 3DEP for the larger clips.
   The settings file's DEM folder (`local_dem`) is `<work>/screen_dem`, which holds that DEM alone (a link to it, or
   a copy of a VRT with its tile paths made absolute), so a screener that reads every raster in the folder never picks
