@@ -8,7 +8,7 @@ export type PaletteCommand = {
   /** Shown after the label in a muted tone (e.g. what the command does, or a dam's NID). */
   hint?: string;
   group: string;
-  /** Extra words that match (e.g. "dark" for Field mode). */
+  /** Extra words that match (e.g. "night" for Dark mode). */
   keywords?: string[];
   disabled?: boolean;
 };

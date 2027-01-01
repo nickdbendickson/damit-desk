@@ -1,5 +1,5 @@
-import { Component, Fragment, lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { ChevronDown, ChevronLeft, ChevronRight, Plus, RotateCcw } from "lucide-react";
+import { Component, lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 
 import { analyze, crestNavdLabel, damLocation, DEM_STOP_FT, INPUT_RANGE, inputRangeWarning, localCrestRule, STEPS } from "@/lib/crest/engine";
 import { receptorName, withSampleSeeds } from "@/lib/crest/samples";
@@ -174,34 +174,24 @@ import { CREST_VERSION } from "@/lib/crest/version";
 import { BreachAdvanced } from "./BreachAdvanced";
 import { SettingsPanel } from "./SettingsPanel";
 import { CommandPalette, type Command } from "./CommandPalette";
-import { DeskHeader, DeskStatusBar, DeskTabs } from "./DeskChrome";
+import { ABOUT, DeskHeader, DeskStatusBar, StepLine } from "./DeskChrome";
+import { Dialog } from "./Dialog";
+import { rememberView, showPage, showReportPart, showView, useReportPart } from "./page-store";
 import { WorkflowMap } from "./WorkflowMap";
+import { neighbours, PAGE_DONE, pageChecklist, pageDoneRule, PAGES, partForFix, viewFor, type Page, type PageId, type PageView, type ReportPart } from "@/lib/crest/pages";
 import { parseRuling } from "@/lib/crest/classify-list";
 import { classifyActionLabel, DESK_ACTIONS, isPaletteShortcut, shortcutLabel } from "@/lib/crest/commands";
-import { JOB_LABEL, checkProblem, jobFinished, jobNoServer, jobStarted, requestJob, setJobStarter, useJobStatus } from "@/lib/crest/job-status";
+import { JOB_LABEL, checkProblem, engineText, jobFinished, jobNoServer, jobStarted, requestJob, setJobStarter, useJobStatus } from "@/lib/crest/job-status";
 import { giveUpLine, pollFailure } from "@/lib/crest/job-poll";
 import { type JobEstimate, type JobProgress, estimateText, parseJobEstimate, parseJobProgress, progressText, quietText, stepLeftText } from "@/lib/crest/job-progress";
-import {
-  firstOpenWorkflowStep,
-  pipelineProgress,
-  stepDoneRule,
-  railState,
-  screeningHold,
-  screeningOutcome,
-  STEP_DONE,
-  stepForTab,
-  tabForStep,
-  TABS,
-  type TabId,
-} from "@/lib/crest/pipeline";
+import { screeningHold, screeningOutcome } from "@/lib/crest/pipeline";
 import { saveDeskFile } from "@/lib/crest/desk-save";
 import { parseHits } from "@/lib/crest/review-summary";
 import { nextBlockers, nidIdProblem, stepChecklist, type CheckItem } from "@/lib/crest/checklist";
-import { ProgressRing, RailChecklist } from "./RailChecklist";
 import { ReviewSummary } from "./ReviewSummary";
 import { ClassifyReceptorsPanel } from "./ClassifyReceptors";
 import { StructureReview } from "./StructureReview";
-import { clearReviewDrafts, parseOutcome, takePendingReview, useReviewFocus, useReviewOutcome } from "@/lib/crest/structure-review";
+import { clearReviewDrafts, parseOutcome, takePendingReview, useReviewOutcome } from "@/lib/crest/structure-review";
 import { useRulingBackfill } from "./use-classify-receptors";
 import { ClassBanner } from "./ClassBanner";
 import { useRationaleExport } from "./use-rationale-export";
@@ -264,7 +254,6 @@ function FlagList({ flags, className, testId }: { flags: Warning[]; className: s
 
 const FIELD_MODE_KEY = "damit-desk-field-mode";
 const MAP_OPEN_KEY = "damit-desk-workflow-map";
-const WIDE_KEY = "damit-desk-wide";
 
 function readFlag(key: string, fallback: boolean): boolean {
   try {
@@ -300,13 +289,6 @@ function useMapOpen(): [boolean, () => void] {
   return [on, useCallback(() => setOn((v) => !v), [])];
 }
 
-/** Side panels hidden (Hide side panels / Show side panels), kept per browser. */
-function useWide(): [boolean, () => void] {
-  const [on, setOn] = useState(() => typeof window !== "undefined" && readFlag(WIDE_KEY, false));
-  useEffect(() => writeFlag(WIDE_KEY, on), [on]);
-  return [on, useCallback(() => setOn((v) => !v), [])];
-}
-
 /** Call `f` with the element once it is on screen (a step that has just been picked renders on the next frames). */
 function whenShown(id: string, f: (el: HTMLElement) => void, tries = 60): void {
   const el = document.getElementById(id);
@@ -322,7 +304,10 @@ function whenShown(id: string, f: (el: HTMLElement) => void, tries = 60): void {
  */
 function focusFix(target: string | null, tries = 60): void {
   window.requestAnimationFrame(() => {
-    const el = target ? [...document.querySelectorAll<HTMLElement>(target)].find((e) => e.offsetParent !== null || e.closest("label")?.offsetParent != null) : undefined;
+    const all = target ? [...document.querySelectorAll<HTMLElement>(target)] : [];
+    const el = all.find((e) => e.offsetParent !== null || e.closest("label")?.offsetParent != null);
+    // A target folded away (the run panel keeps its rarely used parts under a summary line) is unfolded first.
+    if (!el && all.length) for (let d = all[0].closest("details"); d; d = d.parentElement?.closest("details") ?? null) d.open = true;
     if (!el && target && tries > 0) return focusFix(target, tries - 1);
     const to = el ?? document.getElementById("step-content");
     if (!to) return;
@@ -338,15 +323,9 @@ function focusFix(target: string | null, tries = 60): void {
   });
 }
 
-/** "Open desk file or dam.json…" from the palette: the visible desk-file chooser's own file input. */
-function openDeskFilePicker(show: () => void): void {
-  show();
-  const pick = (tries: number) => {
-    const input = [...document.querySelectorAll<HTMLInputElement>('[data-testid="desk-open"]')].find((i) => i.offsetParent !== null);
-    if (input) input.click();
-    else if (tries > 0) window.requestAnimationFrame(() => pick(tries - 1));
-  };
-  pick(30);
+/** "Open desk file or dam.json…" from the Menu, the palette or the start page: the desk-file chooser's own file input. */
+function openDeskFilePicker(): void {
+  document.querySelector<HTMLInputElement>('[data-testid="desk-open"]')?.click();
 }
 
 export function Desk() {
@@ -357,23 +336,16 @@ export function Desk() {
   const select = useDesk((s) => s.select);
   const add = useDesk((s) => s.add);
   const restore = useDesk((s) => s.restore);
+  const profile = useProfile((s) => s.profile);
   const [ready, setReady] = useState(false);
   // A job still running on the desk server after a reload is taken up again (status bar, run panel, Cancel).
   useEffect(() => void reattachRunningJob(), []);
-  const [view, setView] = useState<"desk" | "batch">("desk");
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  // Settings, Batch, About and the start page open as dialogs over the page (layout 2026-12-30), one at a time.
+  const [dialog, setDialog] = useState<"settings" | "batch" | "about" | "start" | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [studyOpen, setStudyOpen] = useState(false);
   const [field, toggleField] = useFieldMode();
   const [mapOpen, toggleMap] = useMapOpen();
-  const [wide, toggleWide] = useWide();
-  // The review screen (StructureReview.tsx) takes the whole width while it is open, without changing the saved choice.
-  const reviewWide = useReviewFocus((s) => s.open);
-  const wideView = wide || reviewWide;
-  // On narrow windows the step list is folded so the step's form and map are not pushed off the bottom; the toggle
-  // opens it as a drawer. On wide windows (xl and up) the list always shows beside the content (DamIT Desk UI review
-  // 2026-11-25).
-  const [railOpen, setRailOpen] = useState(false);
   // What "Open in desk" did (selected an existing record or added one), shown once over the desk.
   const [openNote, setOpenNote] = useState<string | null>(null);
   const saveBlocked = useSaveStatus((s) => s.blocked);
@@ -416,38 +388,42 @@ export function Desk() {
   useResultsSync(dam, result);
   const recordAnalysis = useAnalysisOfRecord(dam, result).result;
 
-  // Top tabs (Lumo's concept, 2026-11-21): every step belongs to one tab (pipeline.ts), so the tab is read from the
-  // step and the left rail and the tabs cannot disagree. Workflow goes back to the last Workflow step used.
-  const lastWorkflow = useRef<StepId | null>(null);
-  useEffect(() => {
-    if (tabForStep(step) === "workflow") lastWorkflow.current = step;
-  }, [step]);
-  const tab: TabId | null = view === "batch" ? null : tabForStep(step);
+  // One step line of six pages over the eight steps (pages.ts): the page and its view are read from the record's
+  // step and the Report step's part, so the step line cannot disagree with what is on screen.
+  const part = useReportPart();
+  const { page, view } = viewFor(step, part);
+  useEffect(() => rememberView(page.id, view.key), [activeId, page.id, view.key]);
   const goStep = useCallback(
     (s: StepId) => {
-      setView("desk");
+      setDialog(null);
       setStep(s);
     },
     [setStep],
   );
-  const goTab = useCallback(
-    (t: TabId) => goStep(stepForTab(t, lastWorkflow.current, firstOpenWorkflowStep(dam, recordAnalysis))),
-    [goStep, dam, recordAnalysis],
+  const goPage = useCallback(
+    (p: PageId) => {
+      setDialog(null);
+      showPage(p, dam);
+    },
+    [dam],
   );
-  // Run…: the plugin run panel on the Export & Hand-off tab, scrolled into view with its first button focused. It
-  // starts nothing: screening and the flood model need the panel's work folder, DEM and model fields first.
-  // It leads the tab (run setup 2026-12-01), names the dam and profile, and offers "Back to <step>" (useRunStore.from).
+  // Run…: the Run step, with its first button focused. It starts nothing: screening and the flood model need the
+  // panel's work folder, DEM and model fields first. It names the dam and profile, and offers "Back to <step>"
+  // (useRunStore.from).
   const openRun = useCallback(() => {
-    useRunStore.setState({ from: step === "report" ? null : step });
-    goStep("report");
+    useRunStore.setState({ from: page.id === "run" ? null : step });
+    setDialog(null);
+    showReportPart("run");
     whenShown("handoff-panel", (el) => {
       el.scrollIntoView({ block: "start", behavior: "smooth" });
       el.querySelector<HTMLButtonElement>('[data-testid="run-all"]:not(:disabled), [data-testid="run-readiness"] button:not(:disabled)')?.focus({ preventScroll: true });
     });
-  }, [goStep, step]);
-  // Fix… in the rail checklist: the item's step, then its field or button focused (or the step itself).
+  }, [page.id, step]);
+  // Fix… in the checks: the item's step, then its field or button focused (or the step itself).
   const fixItem = useCallback(
     (i: CheckItem) => {
+      const p = partForFix(i);
+      if (p) showReportPart(p);
       goStep(i.step);
       focusFix(i.target);
     },
@@ -455,12 +431,13 @@ export function Desk() {
   );
   const startJob = useCallback(
     (path: string) => {
-      useRunStore.setState({ from: step === "report" ? null : step });
-      goStep("report");
+      useRunStore.setState({ from: page.id === "run" ? null : step });
+      setDialog(null);
+      showReportPart("run");
       requestJob(path);
       whenShown("handoff-panel", (el) => el.scrollIntoView({ block: "start", behavior: "smooth" }));
     },
-    [goStep, step],
+    [page.id, step],
   );
 
   useEffect(() => {
@@ -478,25 +455,48 @@ export function Desk() {
   const classifyAlg = useClassifyAlg();
   const [server, setServer] = useState(false);
   useEffect(() => setServer(hasDesktopServer()), []);
+
+  // The start page (layout 2026-12-30): on a desk that holds only the samples, the first thing shown is what to do
+  // next, not a sample's record. It is not shown again once the person says so, and Menu > Start page opens it.
+  const startShown = useRef(false);
+  useEffect(() => {
+    if (!ready || startShown.current) return;
+    startShown.current = true;
+    if (readFlag(START_HIDDEN_KEY, false)) return;
+    if (useDesk.getState().dams.every(isSampleRecord)) setDialog("start");
+  }, [ready]);
+  // The hand-off check runs once by itself on a desk that has never passed it (layout 2026-12-30: the Getting started
+  // card asked for a button press to learn what the desk could have said). It runs no dam and writes nothing.
+  const checkAsked = useRef(false);
+  useEffect(() => {
+    if (!ready || !server || checkAsked.current) return;
+    checkAsked.current = true;
+    if (readFlag(HANDOFF_OK_KEY, false) || readFlag(GETTING_STARTED_KEY, false)) return;
+    const t = window.setTimeout(() => void quietCheck(useProfile.getState().profile), 1500);
+    return () => window.clearTimeout(t);
+  }, [ready, server]);
+
+  const saveDesk = useCallback(() => void saveDeskFile().then((r) => setOpenNote(r.note ?? r.error ?? null)), []);
+  const openFile = useCallback(() => {
+    setDialog(null);
+    openDeskFilePicker();
+  }, []);
   const commands = useMemo<Command[]>(() => {
     const noServer = server ? undefined : "needs the desk server (bin/damit-desk)";
     const list: Command[] = [
-      ...TABS.map((t) => ({ id: `tab-${t.id}`, group: "Views", label: `Go to ${t.label}`, run: () => goTab(t.id) })),
-      {
-        id: "wide",
-        group: "Views",
-        label: wide ? "Show side panels" : "Hide side panels",
-        keywords: ["wide", "full width", "sidebar", "columns", "focus"],
-        run: toggleWide,
-      },
-      ...STEPS.map((s, i) => ({
-        id: `step-${s.id}`,
-        group: "Steps",
-        label: `Step ${i + 1}: ${s.label}`,
-        hint: STEP_DONE[s.id as StepId](dam, recordAnalysis) ? "complete" : s.id === step ? "current" : undefined,
-        keywords: ["go", "step"],
-        run: () => goStep(s.id as StepId),
-      })),
+      ...PAGES.flatMap((p, i) => [
+        {
+          id: `page-${p.id}`,
+          group: "Steps",
+          label: `Step ${i + 1}: ${p.label}`,
+          hint: p.id === page.id ? "open now" : PAGE_DONE[p.id](dam, recordAnalysis) ? "done" : p.hint,
+          keywords: ["go", "step", ...p.views.map((v) => v.label)],
+          run: () => goPage(p.id),
+        },
+        ...(p.views.length > 1
+          ? p.views.map((v) => ({ id: `view-${p.id}-${v.key}`, group: "Steps", label: `${p.label}: ${v.label}`, keywords: ["go", "view", STEPS.find((s) => s.id === v.step)?.label ?? ""], run: () => (setDialog(null), showView(v)) }))
+          : []),
+      ]),
       ...DESK_ACTIONS.map((a): Command => {
         const busyHint = jobBusy ? "a plugin job is running" : a.hint;
         switch (a.id) {
@@ -512,7 +512,7 @@ export function Desk() {
             return { ...a, run: () => (goStep("flood"), focusFix('[data-testid="outline-build"]')) };
         }
       }),
-      { id: "run", group: "Run", label: "Run…", hint: "open the DamIT plugin run panel", keywords: ["screening", "flood model", "classify", "pipeline"], run: openRun },
+      { id: "run", group: "Run", label: "Run…", hint: "open the Run step", keywords: ["screening", "flood model", "classify", "pipeline"], run: openRun },
       {
         id: "check",
         group: "Run",
@@ -531,39 +531,36 @@ export function Desk() {
         disabled: !server || jobBusy,
         run: () => startJob("/api/folder"),
       },
-      {
-        id: "save",
-        group: "Desk",
-        label: "Save desk to file",
-        keywords: ["backup", "export"],
-        run: () => {
-          setView("desk");
-          void saveDeskFile().then((r) => setOpenNote(r.note ?? r.error ?? null));
-        },
-      },
-      { id: "open", group: "Desk", label: "Open desk file or dam.json…", keywords: ["import", "load"], run: () => openDeskFilePicker(() => setView("desk")) },
+      { id: "save", group: "Desk", label: "Save desk to file", keywords: ["backup", "export"], run: () => (setDialog(null), saveDesk()) },
+      { id: "open", group: "Desk", label: "Open desk file or dam.json…", keywords: ["import", "load"], run: openFile },
       { id: "new-study", group: "Desk", label: "New study…", hint: "dam break: pick the dam, how sure, checks", keywords: ["wizard", "study", "start"], run: () => setStudyOpen(true) },
-      { id: "new", group: "Desk", label: "New dam", run: () => (setView("desk"), add()) },
-      { id: "batch", group: "Desk", label: "Batch…", hint: "screen many dams", run: () => setView("batch") },
-      { id: "settings", group: "Desk", label: "Settings", hint: "shared starting values", keywords: ["defaults", "preferences"], run: () => setSettingsOpen(true) },
-      { id: "field", group: "Desk", label: field ? "Field mode: turn off" : "Field mode: turn on", hint: "dark colours for low light", keywords: ["dark", "theme", "night"], run: toggleField },
+      { id: "new", group: "Desk", label: "New dam", run: () => (setDialog(null), add()) },
+      { id: "batch", group: "Desk", label: "Batch…", hint: "screen many dams", run: () => setDialog("batch") },
+      { id: "settings", group: "Desk", label: "Settings…", hint: "shared starting values", keywords: ["defaults", "preferences", "profile"], run: () => setDialog("settings") },
+      { id: "field", group: "Desk", label: field ? "Dark mode: turn off" : "Dark mode: turn on", hint: "dark colours for low light", keywords: ["dark", "theme", "night", "field mode"], run: toggleField },
+      { id: "start", group: "Desk", label: "Start page…", hint: "new study, a sample, a desk file", keywords: ["welcome", "home", "begin"], run: () => setDialog("start") },
+      { id: "about", group: "Desk", label: "About DamIT Desk…", keywords: ["version", "data sources"], run: () => setDialog("about") },
       ...dams.map((d) => ({
         id: `dam-${d.id}`,
         group: "Dams",
         label: `Open dam: ${d.name}`,
         hint: d.id === dam.id ? "open now" : d.nid,
-        run: () => (setView("desk"), select(d.id)),
+        run: () => (setDialog(null), select(d.id)),
       })),
     ];
     return list;
-  }, [server, jobBusy, classifyAlg, goTab, goStep, openRun, startJob, dam, recordAnalysis, step, dams, field, toggleField, add, select, wide, toggleWide]);
-  const reviewFlags = useMemo(
-    () => [...datumFlags(recordAnalysis), ...floodFlags(recordAnalysis)].filter((w) => w.severity !== "info").length,
-    [recordAnalysis],
-  );
+  }, [server, jobBusy, classifyAlg, goPage, goStep, openRun, startJob, dam, recordAnalysis, page.id, dams, field, toggleField, add, select, saveDesk, openFile]);
+  const stepChecks = useMemo(() => stepChecklist(dam, result, recordAnalysis, classifyAlg), [dam, result, recordAnalysis, classifyAlg]);
+  const checks = useMemo(() => pageChecklist(stepChecks, dam), [stepChecks, dam]);
+  // The form and the flood map sit side by side on the steps that are a form (layout 2026-12-30), the map staying in
+  // view while the form scrolls. Guided setup and the quick screen draw on their own maps.
+  const [hasMap, setHasMap] = useState(false);
+  const formView = view.key === "record" || view.key === "breach";
+  const beside = formView && hasMap && mapOpen;
+  const blocked = nextBlockers(dam);
 
   return (
-    <div className="min-h-screen bg-paper text-ink">
+    <div className="flex min-h-screen flex-col bg-paper text-ink">
       <ServerFilePicker />
       {staleTab ? (
         <div className="border-b border-line bg-card px-4 py-2 text-sm text-amber" role="alert" data-testid="stale-tab">
@@ -573,7 +570,7 @@ export function Desk() {
       ) : saveBlocked ? (
         <div className="border-b border-line bg-card px-4 py-2 text-sm text-amber" role="alert" data-testid="save-blocked">
           This desk is over your browser&rsquo;s storage limit, so your latest edits are no longer being saved.
-          Use &ldquo;Save desk to file&rdquo; (under the dam list) to keep your work, then reload, or remove a
+          Use &ldquo;Save desk to file&rdquo; (in the Menu) to keep your work, then reload, or remove a
           dam&rsquo;s terrain layer to free space.
         </div>
       ) : null}
@@ -581,216 +578,293 @@ export function Desk() {
         version={CREST_VERSION}
         shortcut={shortcutLabel(typeof navigator === "undefined" ? "" : navigator.platform || navigator.userAgent)}
         onPalette={() => setPaletteOpen(true)}
-        batch={view === "batch"}
-        onBatch={() => setView((v) => (v === "batch" ? "desk" : "batch"))}
         onRun={openRun}
         onNewStudy={() => setStudyOpen(true)}
-        settingsOpen={settingsOpen}
-        onSettings={() => setSettingsOpen((o) => !o)}
-        field={field}
-        onField={toggleField}
+        dams={dams}
+        activeId={dam.id}
+        onSelect={(id) => (setDialog(null), select(id))}
+        onNewDam={() => (setDialog(null), add())}
+        menu={{
+          onSettings: () => setDialog("settings"),
+          onBatch: () => setDialog("batch"),
+          onAbout: () => setDialog("about"),
+          onStart: () => setDialog("start"),
+          onSave: saveDesk,
+          onOpenFile: openFile,
+          onRestore: restoreClick,
+          dark: field,
+          onDark: toggleField,
+        }}
       />
-      <DeskTabs tab={tab} onTab={goTab} reviewFlags={reviewFlags} wide={wide} onWide={toggleWide} />
+      <StepLine current={page.id} onPage={goPage} dam={dam} analysis={recordAnalysis} checks={checks} />
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={commands} />
+      {/* The desk file chooser has no buttons of its own now (they are in the Menu); its questions open as a dialog. */}
+      <DeskFiles onNote={setOpenNote} bare />
       {studyOpen ? (
         <NewStudyWizard
           onClose={() => setStudyOpen(false)}
           onDone={() => {
             setStudyOpen(false);
-            setView("desk");
             openRun();
           }}
         />
       ) : null}
-      {settingsOpen ? <SettingsPanel onClose={() => setSettingsOpen(false)} /> : null}
-
-      {view === "batch" ? (
-        <main className="mx-auto w-full max-w-[1600px] min-w-0 px-4 py-4">
+      {dialog === "settings" ? <SettingsPanel onClose={() => setDialog(null)} /> : null}
+      {dialog === "about" ? <AboutDialog onClose={() => setDialog(null)} /> : null}
+      {dialog === "start" ? (
+        <StartPage
+          dams={dams}
+          dam={dam}
+          server={server}
+          onClose={() => setDialog(null)}
+          onNewStudy={() => (setDialog(null), setStudyOpen(true))}
+          onSample={(id) => (setDialog(null), select(id))}
+          onOpenFile={openFile}
+          onCheck={() => void quietCheck(profile)}
+        />
+      ) : null}
+      {dialog === "batch" ? (
+        <Dialog title="Batch: screen many dams" size="full" onClose={() => setDialog(null)} testId="batch-dialog" closeTestId="batch-close">
           <Suspense fallback={<p className="text-sm text-muted">Opening the batch screen…</p>}>
             <BatchScreen
               onOpen={(note) => {
                 setOpenNote(note ?? null);
-                setView("desk");
+                setDialog(null);
               }}
             />
           </Suspense>
-        </main>
-      ) : (
-      <div
-        className={"mx-auto grid w-full min-w-0 gap-0 " + (wideView ? "max-w-none" : "max-w-[1600px] lg:grid-cols-[240px_minmax(0,1fr)]")}
-        data-wide={wideView ? "1" : "0"}
-      >
-        <aside className={"min-w-0 border-b border-line bg-card lg:border-r lg:border-b-0 " + (wideView ? "lg:hidden" : "")}>
-          <div className="flex items-center justify-between px-4 pt-4">
-            <h2 className="text-base">Dams</h2>
-            <button
-              type="button"
-              onClick={add}
-              className="inline-flex h-11 items-center gap-1 rounded-sm px-2 text-sm text-water"
-            >
-              <Plus className="size-4" aria-hidden="true" />
-              New
-            </button>
-          </div>
-          <ul className="flex min-w-0 gap-2 overflow-x-auto px-3 py-3 lg:block lg:space-y-1 lg:overflow-visible">
-            {dams.map((d) => {
-              const on = d.id === dam.id;
-              return (
-                <li key={d.id}>
-                  <button
-                    type="button"
-                    onClick={() => select(d.id)}
-                    className={
-                      "w-max rounded-sm px-3 py-2 text-left text-sm lg:w-full " +
-                      (on ? "bg-water text-card" : "text-ink hover:bg-sand")
-                    }
-                  >
-                    <span className="block font-medium">
-                      {d.name}
-                      {isSampleRecord(d) ? (
-                        <span className={"ml-1.5 rounded-full px-1.5 py-0.5 align-middle text-[10px] font-semibold " + (on ? "bg-card/25 text-card" : "bg-sand text-muted")}>
-                          Sample
-                        </span>
-                      ) : null}
-                    </span>
-                    <span className={on ? "text-card/80" : "text-muted"}>{d.nid}</span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-          <div className="hidden px-4 pb-4 lg:block">
-            <DeskFiles onNote={setOpenNote} />
-            <button
-              type="button"
-              onClick={restoreClick}
-              className="inline-flex h-11 items-center gap-2 text-sm text-muted"
-            >
-              <RotateCcw className="size-4" aria-hidden="true" />
-              Restore samples
-            </button>
-          </div>
-        </aside>
+        </Dialog>
+      ) : null}
 
-        <main className="min-w-0 px-4 py-4">
-          {!ready ? <p className="text-sm text-muted">Opening the desk…</p> : null}
-          {openNote ? (
-            <p className="mb-3 flex items-start gap-2 rounded-sm border border-line bg-sand px-3 py-2 text-sm" role="status" data-testid="open-in-desk-note">
-              <span className="min-w-0 flex-1">{openNote}</span>
-              <button type="button" className="shrink-0 text-muted underline" onClick={() => setOpenNote(null)} aria-label="Dismiss">
-                Dismiss
-              </button>
-            </p>
-          ) : null}
-          <GettingStarted server={server} onCheck={() => startJob("/api/check")} />
-          {/* The class for the chosen jurisdiction with its caveats, on every desk tab (ClassBanner.tsx). */}
-          {view === "desk" ? <ClassBanner dam={dam} result={recordAnalysis} /> : null}
-          {/* Map-centric redesign (matches Damit Crest PR #148): the workflow moves from a horizontal
-              tab strip to a persistent three-pane layout — pipeline rail left, step content centre,
-              inspector right. The old tab nav is retired; states show prerequisite problems before
-              the jump instead of surfacing them as late errors. 2026-11-21 (Lumo's concept): the top
-              tabs pick the view (each step is in one tab), the Workflow centre leads with the flood
-              map when the record has a flood layer, and the Dashboard tab uses the full width. */}
-          <div
-            role="tabpanel"
-            id="desk-tabpanel"
-            aria-labelledby={tab ? `tab-${tab}` : undefined}
-            data-tab={tab ?? ""}
-            className={
-              "grid min-w-0 gap-4 " +
-              (wideView ? "" : tab === "dashboard" ? "xl:grid-cols-[210px_minmax(0,1fr)]" : "xl:grid-cols-[210px_minmax(0,1fr)_280px]")
-            }
-          >
-            <div className={"min-w-0 flex flex-col gap-3 xl:order-1 " + (wideView ? "xl:hidden" : "")}>
-              <SituationStrip dam={dam} result={result} analysis={recordAnalysis} />
-              <ProgressRing dam={dam} analysis={recordAnalysis} />
-              <button
-                type="button"
-                className="flex h-10 items-center justify-between rounded-sm border border-line bg-card px-3 text-sm text-ink xl:hidden"
-                aria-expanded={railOpen}
-                aria-controls="step-rail"
-                onClick={() => setRailOpen((o) => !o)}
-                data-testid="rail-toggle"
-              >
-                <span>{railOpen ? "Hide steps" : "Show all steps"}</span>
-                <ChevronDown className={"size-4 transition-transform " + (railOpen ? "rotate-180" : "")} aria-hidden="true" />
-              </button>
-              <div id="step-rail" className={(railOpen ? "" : "hidden ") + "xl:block"}>
-                <StepRail dam={dam} result={recordAnalysis} desk={result} step={step} setStep={setStep} onFix={fixItem} />
-              </div>
+      <main className="mx-auto w-full max-w-[1600px] min-w-0 flex-1 px-4 py-3" data-page={page.id} data-view={view.key}>
+        {!ready ? <p className="text-sm text-muted">Opening the desk…</p> : null}
+        {openNote ? (
+          <p className="mb-3 flex items-start gap-2 rounded-sm border border-line bg-sand px-3 py-2 text-sm" role="status" data-testid="open-in-desk-note">
+            <span className="min-w-0 flex-1">{openNote}</span>
+            <button type="button" className="shrink-0 text-muted underline" onClick={() => setOpenNote(null)} aria-label="Dismiss">
+              Dismiss
+            </button>
+          </p>
+        ) : null}
+        <GettingStarted server={server} onCheck={() => void quietCheck(profile)} />
+        {/* The class for the chosen jurisdiction with its caveats, one line on every step (ClassBanner.tsx). The
+            Results step's class view and the Report show it in full with the same caveats, so the line is left out
+            there: the class is on screen once, not three times. */}
+        {view.key === "class" || view.key === "report" ? null : <ClassBanner dam={dam} result={recordAnalysis} />}
+        <PageViews page={page} view={view} />
+        <div className="min-w-0" id="step-content" tabIndex={-1}>
+          {formView && !mapOpen ? (
+            <div className={hasMap ? "mb-4" : ""}>
+              <WorkflowMap dam={dam} deskResult={result} open={false} onToggle={toggleMap} onHas={setHasMap} />
             </div>
-            <div className="min-w-0 flex flex-col gap-4 xl:order-2" id="step-content" tabIndex={-1}>
-          {/* Guided setup and Flood draw on their own map; the other Workflow steps lead with the flood map. */}
-          {tab === "workflow" && step !== "setup" && step !== "flood" ? (
-            <WorkflowMap dam={dam} deskResult={result} open={mapOpen} onToggle={toggleMap} />
           ) : null}
-          {step === "setup" ? (
-            <HybridSetup
-              dam={dam}
-              result={result}
-              blocked={nextBlockers(dam)}
-              renderStep={(k, onStatus) =>
-                k === "record" ? (
-                  <RecordStep dam={dam} result={result} />
-                ) : k === "breach" ? (
-                  <BreachStep dam={dam} result={result} />
-                ) : (
-                  <TerrainStep dam={dam} result={result} onStatus={onStatus} />
-                )
-              }
-            />
-          ) : null}
-          {step === "record" ? <RecordStep dam={dam} result={result} /> : null}
-          {step === "breach" ? <BreachStep dam={dam} result={result} /> : null}
-          {step === "flood" ? <FloodStep dam={dam} result={result} /> : null}
-          {step === "results" ? <ResultsStep dam={dam} result={result} /> : null}
-          {step === "dashboard" ? <Dashboard dam={dam} result={result} /> : null}
-          {step === "screen" ? <ScreenStep dam={dam} result={result} /> : null}
-          {step === "report" ? <ReportStep dam={dam} result={result} /> : null}
-
+          <div className={"grid min-w-0 gap-4 " + (beside ? "lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]" : "")}>
+            <div className="flex min-w-0 flex-col gap-4">
+              {step === "setup" ? (
+                <HybridSetup
+                  dam={dam}
+                  result={result}
+                  blocked={blocked}
+                  renderStep={(k, onStatus) =>
+                    k === "record" ? (
+                      <RecordStep dam={dam} result={result} />
+                    ) : k === "breach" ? (
+                      <BreachStep dam={dam} result={result} />
+                    ) : (
+                      <TerrainStep dam={dam} result={result} onStatus={onStatus} />
+                    )
+                  }
+                />
+              ) : null}
+              {step === "record" ? <RecordStep dam={dam} result={result} /> : null}
+              {step === "breach" ? <BreachStep dam={dam} result={result} /> : null}
+              {step === "flood" ? <FloodStep dam={dam} result={result} /> : null}
+              {step === "results" ? <ResultsStep dam={dam} result={result} /> : null}
+              {step === "dashboard" ? <Dashboard dam={dam} result={result} /> : null}
+              {step === "screen" ? <ScreenStep dam={dam} result={result} /> : null}
+              {step === "report" ? <ReportStep dam={dam} result={result} part={part} /> : null}
+            </div>
+            {formView && mapOpen ? (
+              <div className={"min-w-0 lg:sticky lg:top-2 lg:self-start" + (hasMap ? "" : " hidden")} data-testid="map-beside">
+                <WorkflowMap dam={dam} deskResult={result} open onToggle={toggleMap} onHas={setHasMap} />
+              </div>
+            ) : null}
+          </div>
           {/* One rule on every step: Next waits for the missing inputs (checklist.ts nextBlockers). Guided setup has its own Back / Next. */}
-          {step !== "setup" ? <StepNav step={step} setStep={setStep} blocked={nextBlockers(dam)} /> : null}
-            </div>
-            {tab === "dashboard" ? null : (
-              <div className={"min-w-0 xl:order-3 " + (wideView ? "xl:hidden" : "")}>
-                <InspectorPanel dam={dam} result={result} step={step} />
-              </div>
-            )}
-          </div>
-
-          <div className="mt-6 lg:hidden">
-            <DeskFiles onNote={setOpenNote} />
-          </div>
-          <button
-            type="button"
-            onClick={restoreClick}
-            className="inline-flex h-11 items-center gap-2 text-sm text-muted lg:hidden"
-          >
-            <RotateCcw className="size-4" aria-hidden="true" />
-            Restore samples
-          </button>
-          <AboutData />
-        </main>
+          {step !== "setup" ? <StepNav page={page.id} onPage={goPage} blocked={blocked} /> : null}
+        </div>
+        <AboutData />
+      </main>
+      <div className="sticky bottom-0 z-[1100]">
+        <ChecksLine dam={dam} result={result} step={step} page={page.id} checks={checks} onFix={fixItem} />
+        <DeskStatusBar dam={dam} analysis={recordAnalysis} />
       </div>
-      )}
-      <DeskStatusBar dam={dam} analysis={recordAnalysis} />
       <footer className="border-t border-line bg-card">
-        <div className="mx-auto max-w-[1600px] px-4 py-3 text-xs text-muted">
-          <details>
-            <summary className="cursor-pointer">About DamIT Desk and its data sources</summary>
-            <ul className="mt-2 list-disc space-y-1 pl-5">
-              <li>DamIT Desk is a multi-jurisdiction desk screen for dam breach and hazard studies, adapted from Crest. Its own screen is not a flood model: LISFLOOD-FP (and ANUGA or HEC-RAS) run through the DamIT plugins from the Report step. It does not assign an official hazard class: classification is consequence-based and the engineer of record and the regulating agency make the determination.</li>
-              <li>Basemaps: USGS The National Map, or OpenStreetMap contributors (as credited on the map).</li>
-              <li data-testid="plss-attribution">{PLSS_ATTRIBUTION}</li>
-              <li data-testid="nd911-attribution">{ND911_ATTRIBUTION}</li>
-              <li data-testid="dem-attribution">{DEM_ATTRIBUTION}</li>
-            </ul>
-          </details>
-          <p className="mt-1">
-            Data: {PLSS_ATTRIBUTION.split(" Public data")[0]}; {ND911_ATTRIBUTION.split(" Public data")[0]}; {currentTerrain().local ? `${DEM_ATTRIBUTION_SHORT} or ${currentTerrain().label}` : DEM_ATTRIBUTION_SHORT}.
+        <div className="mx-auto max-w-[1600px] px-4 py-2 text-xs text-muted">
+          <p>
+            Data: {PLSS_ATTRIBUTION.split(" Public data")[0]}; {ND911_ATTRIBUTION.split(" Public data")[0]}; {currentTerrain().local ? `${DEM_ATTRIBUTION_SHORT} or ${currentTerrain().label}` : DEM_ATTRIBUTION_SHORT}.{" "}
+            <button type="button" className="underline" onClick={() => setDialog("about")} data-testid="about-footer">
+              About DamIT Desk and its data sources
+            </button>
           </p>
         </div>
       </footer>
+    </div>
+  );
+}
+
+const START_HIDDEN_KEY = "damit-desk-start-hidden";
+const HANDOFF_OK_KEY = "damit-desk-handoff-ok";
+
+/** About, as a dialog (it was a banner that stayed open over every step): what the desk is, and its data sources. */
+function AboutDialog({ onClose }: { onClose: () => void }) {
+  return (
+    <Dialog title="About DamIT Desk" onClose={onClose} testId="desk-about" closeTestId="about-close" backdropCloses>
+      <p className="text-sm">{ABOUT}</p>
+      <p className="mt-2 font-mono text-xs text-muted">DamIT Desk {CREST_VERSION}</p>
+      <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-muted">
+        <li>
+          DamIT Desk is a multi-jurisdiction desk screen for dam breach and hazard studies, adapted from Crest. Its own screen is not a flood model: Boann
+          (or LISFLOOD-FP, ANUGA or HEC-RAS) runs through the DamIT plugins from the Run step. It does not assign an official hazard class:
+          classification is consequence-based and the engineer of record and the regulating agency make the determination.
+        </li>
+        <li>Basemaps: USGS The National Map, or OpenStreetMap contributors (as credited on the map).</li>
+        <li data-testid="plss-attribution">{PLSS_ATTRIBUTION}</li>
+        <li data-testid="nd911-attribution">{ND911_ATTRIBUTION}</li>
+        <li data-testid="dem-attribution">{DEM_ATTRIBUTION}</li>
+      </ul>
+    </Dialog>
+  );
+}
+
+/**
+ * The start page (layout 2026-12-30): what a first open should offer before a sample dam's record. Three ways in (a
+ * new study, a sample, a desk file) and one line on whether QGIS and the plugins were found.
+ */
+function StartPage({
+  dams,
+  dam,
+  server,
+  onClose,
+  onNewStudy,
+  onSample,
+  onOpenFile,
+  onCheck,
+}: {
+  dams: readonly DamRecord[];
+  dam: DamRecord;
+  server: boolean;
+  onClose: () => void;
+  onNewStudy: () => void;
+  onSample: (id: string) => void;
+  onOpenFile: () => void;
+  onCheck: () => void;
+}) {
+  const job = useJobStatus();
+  const engine = engineText(job, server);
+  const [hide, setHide] = useState(() => readFlag(START_HIDDEN_KEY, false));
+  const samples = dams.filter(isSampleRecord);
+  const yours = dams.filter((d) => !isSampleRecord(d));
+  const card = "flex min-w-0 flex-col gap-2 rounded-md border border-line bg-paper p-4";
+  const primary = "inline-flex h-10 items-center justify-center rounded-sm border border-water bg-water px-4 text-sm font-semibold text-card";
+  const row = "flex w-full items-baseline gap-2 rounded-sm border border-line bg-card px-3 py-2 text-left text-sm hover:bg-sand";
+  const tone = { ok: "text-flag-green", warn: "text-flag-amber", muted: "text-muted" }[engine.tone];
+  return (
+    <Dialog title="Start" onClose={onClose} testId="start-page" closeTestId="start-close" backdropCloses>
+      <p className="text-sm text-muted">
+        DamIT Desk screens a dam, runs the flood model through QGIS and suggests a hazard class. Pick where to begin; everything here is also in the
+        top bar and the Menu.
+      </p>
+      <div className="mt-4 grid gap-4 md:grid-cols-3">
+        <section className={card} aria-label="New study">
+          <h3 className="text-base font-semibold">Start a new study</h3>
+          <p className="flex-1 text-sm text-muted">Pick the dam from the inventory and how sure the answer must be. The desk fills the record and sets up the run.</p>
+          <button type="button" className={primary} onClick={onNewStudy} data-testid="start-new-study">
+            New study…
+          </button>
+        </section>
+        <section className={card} aria-label="Samples">
+          <h3 className="text-base font-semibold">Look at a sample</h3>
+          <p className="text-sm text-muted">A filled-in dam to click through. Nothing you do to a sample touches your own dams.</p>
+          <ul className="flex max-h-48 flex-col gap-1 overflow-y-auto">
+            {samples.map((d) => (
+              <li key={d.id}>
+                <button type="button" className={row} onClick={() => onSample(d.id)} data-testid="start-sample">
+                  <span className="min-w-0 flex-1 truncate font-medium">{d.name}</span>
+                  <span className="shrink-0 font-mono text-xs text-muted">{d.nid}</span>
+                </button>
+              </li>
+            ))}
+            {samples.length === 0 ? <li className="text-sm text-muted">No samples on this desk. Menu, Restore samples adds them.</li> : null}
+          </ul>
+        </section>
+        <section className={card} aria-label="Your work">
+          <h3 className="text-base font-semibold">Carry on</h3>
+          <p className="text-sm text-muted">Open a desk file or a dam.json saved earlier, or go back to a dam on this desk.</p>
+          <button type="button" className={row + " justify-center font-medium text-water"} onClick={onOpenFile} data-testid="start-open-file">
+            Open desk file or dam.json…
+          </button>
+          <ul className="flex max-h-32 flex-col gap-1 overflow-y-auto">
+            {yours.slice(0, 20).map((d) => (
+              <li key={d.id}>
+                <button type="button" className={row} onClick={() => onSample(d.id)}>
+                  <span className="min-w-0 flex-1 truncate font-medium">{d.name}</span>
+                  <span className="shrink-0 font-mono text-xs text-muted">{d.id === dam.id ? "open now" : d.nid}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      </div>
+      <p className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-sm border border-line bg-sand px-3 py-2 text-sm" data-testid="start-qgis">
+        <span className={tone}>{job.busy && job.label === JOB_LABEL["/api/check"] ? "Checking that QGIS and the plugins are found…" : engine.text}</span>
+        {server ? (
+          <button type="button" className="rounded-sm border border-line bg-card px-2 py-0.5 text-xs text-ink disabled:opacity-50" disabled={job.busy} onClick={onCheck} data-testid="start-check">
+            Check now
+          </button>
+        ) : (
+          <span className="text-xs text-muted">This is a browser page: the flood model and Classify need the desktop app.</span>
+        )}
+      </p>
+      <label className="mt-3 flex items-center gap-2 text-sm text-muted">
+        <input
+          type="checkbox"
+          checked={hide}
+          onChange={(e) => {
+            setHide(e.target.checked);
+            writeFlag(START_HIDDEN_KEY, e.target.checked);
+          }}
+          data-testid="start-hide"
+        />
+        Do not show this when the desk opens
+      </label>
+    </Dialog>
+  );
+}
+
+/** The views of a page with more than one (Dam: step by step or all fields), as a small switch above the work. */
+function PageViews({ page, view }: { page: Page; view: PageView }) {
+  if (page.views.length < 2) return null;
+  return (
+    <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1">
+      <div role="group" aria-label={`${page.label}: views`} className="inline-flex rounded-sm border border-line bg-card p-0.5" data-testid="page-views">
+        {page.views.map((v) => {
+          const on = v.key === view.key;
+          return (
+            <button
+              key={v.key}
+              type="button"
+              aria-pressed={on}
+              onClick={() => showView(v)}
+              className={"h-8 rounded-[3px] px-3 text-sm " + (on ? "bg-water font-semibold text-card" : "text-ink hover:bg-sand")}
+              data-testid={`view-${v.key}`}
+            >
+              {v.label}
+            </button>
+          );
+        })}
+      </div>
+      <span className="text-xs text-muted">{page.hint}</span>
     </div>
   );
 }
@@ -1313,24 +1387,28 @@ function FloodStep({ dam, result }: { dam: DamRecord; result: ReturnType<typeof 
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 className="text-xl">Layout & schematic flood</h2>
-          <p className="text-sm text-muted">
-            Draw the dam line, reservoir point, breach point, and downstream area (DSS-WISE style). Then see the
-            schematic flood: {result.flood.engineLabel}. Receptors are seeds on this valley, not an inventory. Desk
-            reach {computed ? `${num(result.flood.lengthM / 1000, 1)} km` : "—"}
-            {!computed
-              ? " (not computed)"
-              : result.flood.reachSource === "user"
-                ? " (set by you)"
-                : result.flood.reachSource === "aoi"
-                  ? " (to where the valley leaves the downstream area)"
-                  : " (to the 0.1 ft wet limit)"}
-            ; receptors past it{result.flood.aoi?.applied ? " or outside the downstream area" : ""} are unresolved.
-          </p>
-          <p className="text-xs text-muted">Velocity: {result.flood.velocityBasis}</p>
-          <p className="mt-1 text-xs text-muted">
-            The schematic flood is a dated screening aid, not an inundation map. Build the terrain inundation layer below
-            (3DEP terrain) for the layer of record; the schematic strip stays only as the last-resort fallback.
-          </p>
+          <p className="text-sm text-muted">Draw the dam line, the reservoir point, the breach point and the downstream area, then build the terrain layer below.</p>
+          {/* Layout 2026-12-30: the method's caveats (about 110 words) led the step; they are one click away now. */}
+          <details className="mt-1 text-sm text-muted" data-testid="flood-method">
+            <summary className="cursor-pointer text-water">About this method</summary>
+            <p className="mt-1">
+              The drawing follows DSS-WISE. The schematic flood: {result.flood.engineLabel}. Receptors are seeds on this valley, not an inventory. Desk
+              reach {computed ? `${num(result.flood.lengthM / 1000, 1)} km` : "—"}
+              {!computed
+                ? " (not computed)"
+                : result.flood.reachSource === "user"
+                  ? " (set by you)"
+                  : result.flood.reachSource === "aoi"
+                    ? " (to where the valley leaves the downstream area)"
+                    : " (to the 0.1 ft wet limit)"}
+              ; receptors past it{result.flood.aoi?.applied ? " or outside the downstream area" : ""} are unresolved.
+            </p>
+            <p className="text-xs">Velocity: {result.flood.velocityBasis}</p>
+            <p className="mt-1 text-xs">
+              The schematic flood is a dated screening aid, not an inundation map. Build the terrain inundation layer below
+              (3DEP terrain) for the layer of record; the schematic strip stays only as the last-resort fallback.
+            </p>
+          </details>
         </div>
         <div className="flex flex-wrap items-end gap-3">
           <SelectField
@@ -2186,9 +2264,9 @@ function ScreeningState({ dam }: { dam: DamRecord }) {
           <p className="mt-1 text-muted">
             Stays open until a screening finishes with a class. Next: give the screening a longer time limit,{" "}
             {r.reason === "time limit"
-              ? "choose Boann as the screening flood engine (Export & Hand-off, Run the DamIT plugins in QGIS), "
+              ? "choose Boann as the screening flood engine (Run step, Advanced), "
               : ""}
-            or import the model run on Results.
+            or import the model run on the Results step.
           </p>
           <details className="mt-1 text-xs text-muted">
             <summary className="cursor-pointer">Details</summary>
@@ -2205,7 +2283,7 @@ function ScreenStep({ dam, result: deskResult }: { dam: DamRecord; result: Retur
   const { result, ref } = useAnalysisOfRecord(dam, deskResult);
   return (
     <section className="space-y-4">
-      <ReviewSummary dam={dam} result={result} where="review" />
+      {/* The classification summary is the Results step's first view now, so it is not repeated above the desk screen. */}
       <ScreeningState dam={dam} />
       <div className="rounded-md border border-line bg-card p-4">
         <p className="text-xs tracking-widest text-muted uppercase" data-testid="screen-source">
@@ -2265,7 +2343,7 @@ function ScreenStep({ dam, result: deskResult }: { dam: DamRecord; result: Retur
   );
 }
 
-function ReportStep({ dam, result: deskResult }: { dam: DamRecord; result: ReturnType<typeof analyze> }) {
+function ReportStep({ dam, result: deskResult, part }: { dam: DamRecord; result: ReturnType<typeof analyze>; part: ReportPart }) {
   const { result, ref, label } = useAnalysisOfRecord(dam, deskResult);
   const online = useOnline();
   const outline = useMemo(() => outlineState(dam, deskResult, online), [dam, deskResult, online]);
@@ -2276,59 +2354,83 @@ function ReportStep({ dam, result: deskResult }: { dam: DamRecord; result: Retur
   // The inventory pull dates for the Report's age line, only for a record that came from the inventories.
   const { data: nd } = useNidData(Boolean(dam.nidId || dam.nidRef));
   const bundles = nd ? { nidFetchedUtc: nd.nidSource.fetchedUtc, state: nd.state } : undefined;
-  return (
-    <section ref={view} className="space-y-4">
-      {/* Run setup (2026-12-01): the run panel leads the Export & Hand-off tab, so Run… and Check QGIS hand-off land on it. */}
-      <PluginPanel dam={dam} result={result} />
-      <ReviewSummary dam={dam} result={result} where="report" />
-      <ClassifyReceptorsPanel dam={dam} result={result} where="report" />
-      <StructureReview dam={dam} result={result} />
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <p className="text-xs tracking-widest text-muted uppercase">Read from this desk</p>
-          <h2 className="text-2xl">
-            {dam.name}
-            {dam.nid?.trim() ? <span className="text-muted"> ({dam.nid})</span> : null}
-          </h2>
-          <p className="text-sm text-muted">
-            {dam.county ? `${dam.county} · ` : ""}
-            {result.breach.label} · {result.flood.engineLabel}
-          </p>
-          <p className="text-sm" data-testid="report-source">
-            Source of record: <span className="font-medium">{label}</span>
-            {ref
-              ? ` (imported ${ref.importedAt.slice(0, 10)}; ${ref.files.join(", ")}). ${result.flood.receptors.length ? "Depths, wet area, velocities and the screen are from this run" : "Depth, wet area and velocity are from this run, and no receptor is screened on it"}; breach and hydrograph are the desk's.`
-              : terrain
-                ? ` (${terrain.label}). The schematic strip is the fallback.`
-                : " (schematic valley). Import a model run on the Results step to use it instead."}
-          </p>
-          {ref?.warnings.length ? (
-            <ul className="mt-1 list-disc pl-5 text-xs text-amber">
-              {ref.warnings.map((w, i) => (
-                <li key={`run-${i}`}>{w}</li>
-              ))}
-            </ul>
-          ) : null}
-        </div>
-        <div className="flex flex-col items-end gap-2">
-          <StudyReportButton dam={dam} result={result} sourceLabel={label} runOfRecord={ref} terrain={terrain} />
-          <ViewExport target={view} kind="report" dam={dam} result={result} terrain={terrain} run={ref ? label : null} />
-        </div>
+  const classifyAlg = useClassifyAlg();
+  // The rule the class is judged by, chosen before Run (layout 2026-12-30: it was the last block of the Report step,
+  // 7,000 px below the Run button that uses it). One line, the whole choice under it.
+  const rules = (
+    <details className="mb-3 rounded-sm border border-line p-3" data-testid="run-rules">
+      <summary className="cursor-pointer text-sm font-medium">
+        Rules: <span className="font-normal">{classifyAlg === "damit:classify" ? choiceText(damChoice(dam)) : `${classifyAlg}'s own rules (North Dakota REG_05.2026 and ACER TM 11)`}</span>{" "}
+        <span className="font-normal text-water underline">Change…</span>
+      </summary>
+      <div className="mt-3">
+        <ClassificationPanel dam={dam} level={result.screen.level} update={update} />
       </div>
-      <HazardLead dam={dam} result={result} />
-      <AoiNote flood={result.flood} />
-      <PaperReport
-        dam={dam}
-        result={result}
-        source={label}
-        runWarnings={ref?.warnings ?? []}
-        bundles={bundles}
-        terrain={terrain}
-        modelRun={ref != null}
-      />
-      <ExportPanel dam={dam} result={result} desk={deskResult} />
-      <ClassificationPanel dam={dam} level={result.screen.level} update={update} />
-      {dam.nidId ? <SourcesNote dam={dam} /> : null}
+    </details>
+  );
+  return (
+    <section ref={view} className="space-y-4" data-part={part}>
+      {/* The run panel stays mounted on all three parts of the step, so a job asked for from another part (the
+          palette, a Fix…) still starts and the panel keeps its place. Only the Run step shows it. */}
+      <div hidden={part !== "run"}>
+        <PluginPanel dam={dam} result={result} rules={rules} />
+      </div>
+      {part === "class" ? (
+        <>
+          <ReviewSummary dam={dam} result={result} where="report" />
+          <ClassifyReceptorsPanel dam={dam} result={result} where="report" />
+          <StructureReview dam={dam} result={result} />
+        </>
+      ) : null}
+      {part === "report" ? (
+        <>
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <p className="text-xs tracking-widest text-muted uppercase">Read from this desk</p>
+              <h2 className="text-2xl">
+                {dam.name}
+                {dam.nid?.trim() ? <span className="text-muted"> ({dam.nid})</span> : null}
+              </h2>
+              <p className="text-sm text-muted">
+                {dam.county ? `${dam.county} · ` : ""}
+                {result.breach.label} · {result.flood.engineLabel}
+              </p>
+              <p className="text-sm" data-testid="report-source">
+                Source of record: <span className="font-medium">{label}</span>
+                {ref
+                  ? ` (imported ${ref.importedAt.slice(0, 10)}; ${ref.files.join(", ")}). ${result.flood.receptors.length ? "Depths, wet area, velocities and the screen are from this run" : "Depth, wet area and velocity are from this run, and no receptor is screened on it"}; breach and hydrograph are the desk's.`
+                  : terrain
+                    ? ` (${terrain.label}). The schematic strip is the fallback.`
+                    : " (schematic valley). Import a model run on the Results step to use it instead."}
+              </p>
+              {ref?.warnings.length ? (
+                <ul className="mt-1 list-disc pl-5 text-xs text-amber">
+                  {ref.warnings.map((w, i) => (
+                    <li key={`run-${i}`}>{w}</li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+            <div className="flex flex-col items-end gap-2">
+              <StudyReportButton dam={dam} result={result} sourceLabel={label} runOfRecord={ref} terrain={terrain} />
+              <ViewExport target={view} kind="report" dam={dam} result={result} terrain={terrain} run={ref ? label : null} />
+            </div>
+          </div>
+          <HazardLead dam={dam} result={result} />
+          <AoiNote flood={result.flood} />
+          <PaperReport
+            dam={dam}
+            result={result}
+            source={label}
+            runWarnings={ref?.warnings ?? []}
+            bundles={bundles}
+            terrain={terrain}
+            modelRun={ref != null}
+          />
+          <ExportPanel dam={dam} result={result} desk={deskResult} />
+          {dam.nidId ? <SourcesNote dam={dam} /> : null}
+        </>
+      ) : null}
     </section>
   );
 }
@@ -2612,6 +2714,51 @@ let reattachAsked = false;
  * After a reload: a job still running on the desk server (GET /api/jobs) is taken up again (progress, log, Cancel)
  * instead of being forgotten. The Run chain's later steps do not start by themselves after a reload.
  */
+/**
+ * Check QGIS hand-off without the run panel on screen (the start page, the Getting started line, and once by itself
+ * on a desk that has never passed it). It runs no dam and writes nothing; its result goes where every check's does
+ * (job-status.ts, the status bar, the run panel's QGIS row).
+ */
+async function quietCheck(profile: DeskProfile): Promise<void> {
+  if (!hasDesktopServer()) return;
+  await reattachRunningJob();
+  if (handoff.busy) return;
+  const path: JobPath = "/api/check";
+  if (handoffTimer) window.clearInterval(handoffTimer);
+  handoff.busy = true;
+  handoff.log = "Starting…\n";
+  handoff.warning = "";
+  handoff.label = JOB_LABEL[path] ?? path;
+  handoff.startedAt = Date.now();
+  handoff.progress = null;
+  handoff.estimate = null;
+  handoff.done = null;
+  jobStarted(path, null);
+  panelHooks.bump();
+  const failed = (line: string, noServer = false) => {
+    handoff.busy = false;
+    handoff.log = line;
+    if (noServer) jobNoServer();
+    else jobFinished(path, { ok: false });
+    panelHooks.bump();
+  };
+  let response: Response;
+  try {
+    response = await fetch(path, { method: "POST", headers: crestApiHeaders(true), body: JSON.stringify({ profile, work: useRunStore.getState().work }) });
+  } catch {
+    return failed("This page has no DamIT Desk server, so QGIS was not checked.", true);
+  }
+  try {
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const job = (await response.json()) as { id?: string };
+    if (!job.id) throw new Error("no job id");
+    handoff.job = job.id;
+    pollJob(job.id, { path, damId: "", damName: "", screen: false, review: null, ran: null, classify: false, resolve: () => {} });
+  } catch (e) {
+    failed(`The DamIT Desk server did not start the check: ${(e as Error).message}`);
+  }
+}
+
 async function reattachRunningJob(): Promise<void> {
   if (reattachAsked || handoff.busy || !hasDesktopServer()) return;
   reattachAsked = true;
@@ -2694,7 +2841,7 @@ const PROFILE_TAG: Record<DeskProfile, string> = { nd: "ND · DWR DamSafety plug
  * writes the folder, screens, runs the flood model and classifies in turn, and the single steps and the other plugin
  * tools folded under it.
  */
-function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeof analyze> }) {
+function PluginPanel({ dam, result, rules }: { dam: DamRecord; result: ReturnType<typeof analyze>; rules: ReactNode }) {
   const [, bump] = useState(0);
   const profile = useProfile((s) => s.profile);
   const handoffInfo = handoffInfos[profile] ?? null;
@@ -3072,7 +3219,8 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
     if (river) void start("/api/river", { demUnits: units, river: { ...river, ...common } });
     else void start("/api/storm", { demUnits: units, storm: { ...storm, ...common } });
   };
-  const fromStep = from && from !== "report" ? STEPS.find((s) => s.id === from) : null;
+  // "Back to <step>": where Run… was pressed from, named as the step line names it.
+  const fromPage = from && from !== "report" ? viewFor(from, "run").page : null;
 
   const engineJob = (job: EngineJob) => {
     if (job === "install_anuga") return setEngineUi((u) => ({ ...u, confirmAnuga: true, locate: null }));
@@ -3184,9 +3332,9 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
             </span>
           </h3>
         </div>
-        {fromStep ? (
-          <button type="button" className="text-sm text-water underline" onClick={() => (useRunStore.setState({ from: null }), setStep(fromStep.id as StepId))}>
-            Back to {fromStep.label}
+        {fromPage && from ? (
+          <button type="button" className="text-sm text-water underline" onClick={() => (useRunStore.setState({ from: null }), setStep(from))}>
+            Back to {fromPage.label}
           </button>
         ) : null}
       </div>
@@ -3199,251 +3347,6 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
           Settings: {n}
         </p>
       ))}
-      <ReadinessList rows={rows} onFix={onFix} busy={handoff.busy} />
-      {engineUi.confirmAnuga ? (
-        <div className="mt-2 rounded-sm border border-amber bg-amber/10 p-2 text-sm" role="alertdialog" data-testid="anuga-confirm">
-          <p>{ANUGA_INSTALL_NOTE}</p>
-          <div className="mt-2 flex gap-2">
-            <button
-              type="button"
-              className={btn}
-              disabled={handoff.busy}
-              onClick={() => (setEngineUi((u) => ({ ...u, confirmAnuga: false })), void start("/api/engines/install_anuga", engineUi.pkg ? { package: engineUi.pkg } : undefined))}
-            >
-              Install ANUGA
-            </button>
-            <button type="button" className={btn2} onClick={() => setEngineUi((u) => ({ ...u, confirmAnuga: false }))}>
-              Not now
-            </button>
-          </div>
-        </div>
-      ) : null}
-      {engineUi.locate ? (
-        <div className="mt-2 rounded-sm border border-line p-2 text-sm" data-testid="engine-locate">
-          <label className="text-xs text-muted">
-            {engineUi.locate === "locate_lisflood" ? "LISFLOOD-FP program (lisflood.exe)" : "ANUGA's Python (python.exe in the ndanuga environment)"}{" "}
-            <ChooseFile what="the program" mode="file" onPick={(p) => setEngineUi((u) => ({ ...u, path: p }))} />
-            <input className={field} value={engineUi.path} placeholder="full path" onChange={(e) => setEngineUi((u) => ({ ...u, path: e.target.value }))} />
-          </label>
-          <div className="mt-2 flex gap-2">
-            <button
-              type="button"
-              className={btn}
-              disabled={handoff.busy || !engineUi.path.trim()}
-              onClick={() => {
-                const job = engineUi.locate!;
-                setEngineUi((u) => ({ ...u, locate: null }));
-                void start(`/api/engines/${job}`, { path: engineUi.path.trim() });
-              }}
-            >
-              Locate
-            </button>
-            <button type="button" className={btn2} onClick={() => setEngineUi((u) => ({ ...u, locate: null }))}>
-              Cancel
-            </button>
-          </div>
-        </div>
-      ) : null}
-      {engineUi.needsPackage ? (
-        <div className="mt-2 rounded-sm border border-amber p-2 text-sm" data-testid="engine-package">
-          <label className="text-xs text-muted">
-            The install needs the suite package folder (the folder the suite installer was run from)
-            <ChooseFile what="the suite package folder" mode="folder" onPick={(p) => setEngineUi((u) => ({ ...u, pkg: p }))} />
-            <input className={field} value={engineUi.pkg} placeholder="e.g. C:\ds\p" onChange={(e) => setEngineUi((u) => ({ ...u, pkg: e.target.value }))} />
-          </label>
-          <div className="mt-2 flex gap-2">
-            <button
-              type="button"
-              className={btn}
-              disabled={handoff.busy || !engineUi.pkg.trim()}
-              onClick={() => {
-                const job = engineUi.needsPackage!;
-                setEngineUi((u) => ({ ...u, needsPackage: null }));
-                void start(`/api/engines/${job}`, { package: engineUi.pkg.trim() });
-              }}
-            >
-              Install from this folder
-            </button>
-            <button type="button" className={btn2} onClick={() => setEngineUi((u) => ({ ...u, needsPackage: null }))}>
-              Cancel
-            </button>
-          </div>
-        </div>
-      ) : null}
-      {legacyDem && terrain.kind !== "local" ? (
-        <p className="mt-2 flex flex-wrap items-baseline gap-2 text-xs" role="status" data-testid="legacy-dem">
-          <span>The run panel&apos;s DEM field is now the Flood step&apos;s terrain choice. Your earlier DEM was {legacyDem}.</span>
-          <button
-            type="button"
-            className="rounded-sm border border-line bg-paper px-1.5"
-            onClick={() =>
-              void postServer<{ path?: string }>("/api/dem/choose", { path: legacyDem })
-                .then(() => (useRunStore.setState({ legacyDem: "" }), ensureDemSource()))
-                .catch((e: Error) => window.alert(`That DEM could not be used: ${e.message}`))
-            }
-          >
-            Use it
-          </button>
-          <button type="button" className="text-muted underline" onClick={() => useRunStore.setState({ legacyDem: "" })}>
-            Dismiss
-          </button>
-        </p>
-      ) : null}
-
-      <details className="mt-3 rounded-sm border border-line p-3" open data-testid="run-model">
-        <summary className="cursor-pointer text-sm font-medium">Model</summary>
-        {note ? (
-          <p className="mt-2 flex flex-wrap items-baseline gap-2 rounded-sm border border-line bg-sand p-2 text-xs" role="status" data-testid="engine-migrated">
-            <span>{note}.</span>
-            <button type="button" className="rounded-sm border border-line bg-paper px-1.5" onClick={() => set({ model: f.migratedFrom!, migratedFrom: undefined })}>
-              Switch back
-            </button>
-            <button type="button" className="text-muted underline" onClick={() => set({ migratedFrom: undefined })}>
-              Keep Boann
-            </button>
-          </p>
-        ) : null}
-        <div className="mt-2">
-          <AccuracyDial value={dial} onChange={setAccuracy} name={`accuracy-${dam.id}`} />
-        </div>
-        <div className="mt-1">
-          <RunEstimateLine damKey={runTimeKey(dam)} model={f.model} solver={f.model === "boann" ? f.boannSolver : undefined} cellM={dam.lisflood?.cellSizeM} />
-        </div>
-        <details className="mt-3" data-testid="run-inputs" onToggle={(e) => setInputsOpen((e.currentTarget as HTMLDetailsElement).open)}>
-          <summary className="cursor-pointer text-sm text-water">
-            Inputs: terrain, land cover{dam.landcover?.use ? " (on)" : ""}, rainfall
-          </summary>
-          {inputsOpen ? (
-            <div className="mt-2">
-              <StudyInputs dam={dam} compact />
-            </div>
-          ) : null}
-        </details>
-        {storm ? (
-          <div className="mt-3">
-            <StormSettings dam={dam} value={storm} onChange={(st) => dam.study && update({ study: { ...dam.study, storm: st } })} />
-          </div>
-        ) : null}
-        {river ? (
-          <div className="mt-3">
-            <RiverSettings dam={dam} value={river} onChange={(rv) => dam.study && update({ study: { ...dam.study, river: rv } })} />
-          </div>
-        ) : null}
-        <details className="mt-3" data-testid="run-advanced" open={dial === "custom" || f.model !== "boann"}>
-          <summary className="cursor-pointer text-sm text-water">Advanced: engine, solver, cell size</summary>
-        <div className="mt-2 grid gap-3 sm:grid-cols-2">
-          <label className="text-xs text-muted">
-            Flood model (engine)
-            <select className={field} value={f.model} data-testid="handoff-flood-model" onChange={(e) => set({ model: e.target.value, migratedFrom: undefined })}>
-              {FLOOD_MODELS.map((o) => {
-                const why = o.value === "hecras" ? modelOptionProblem({ value: o.value, engines, method: "froehlich" }) : null;
-                return (
-                  <option key={o.value} value={o.value} disabled={Boolean(why) && o.value !== f.model} title={why ?? undefined}>
-                    {o.label}
-                    {why ? ` — ${why}` : ""}
-                  </option>
-                );
-              })}
-            </select>
-            {floodProblem ? (
-              <span className="mt-0.5 block text-[11px] text-flag-red" data-testid="flood-model-problem">
-                {floodProblem}
-              </span>
-            ) : null}
-          </label>
-          {f.model === "boann" ? (
-            <label className="text-xs text-muted">
-              Boann solver
-              <select className={field} value={f.boannSolver} data-testid="handoff-boann-solver" onChange={(e) => set({ boannSolver: e.target.value })}>
-                {BOANN_SOLVERS.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ) : (
-            <span />
-          )}
-          <fieldset className="text-xs text-muted">
-            <legend>Purpose</legend>
-            <div className="mt-1 flex gap-4 text-sm text-ink">
-              {(["screening", "final"] as const).map((p) => (
-                <label key={p} className="flex items-center gap-1.5">
-                  <input type="radio" name={`purpose-${dam.id}`} checked={f.purpose === p} onChange={() => set({ purpose: p })} data-testid={`purpose-${p}`} />
-                  {p === "screening" ? "Screening" : "Final"}
-                </label>
-              ))}
-            </div>
-            <span className="mt-0.5 block text-[11px]">Final needs the LISFLOOD-FP or ANUGA tier, a stated datum and the DEM&apos;s units.</span>
-          </fieldset>
-          <label className="text-xs text-muted">
-            Screening flood engine
-            <select className={field} value={f.screenEngine} data-testid="handoff-screen-engine" onChange={(e) => set({ screenEngine: e.target.value })}>
-              {SCREEN_ENGINES.map((o) => (
-                <option key={o.value} value={o.value}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <OptNumField
-            label="Cell size (m)"
-            value={dam.lisflood?.cellSizeM}
-            placeholder="10"
-            onChange={(cellSizeM) => update({ lisflood: { ...dam.lisflood, cellSizeM } })}
-          />
-          <label className="text-xs text-muted">
-            Most runs (the Runner grows the domain until the flood fits)
-            <input className={field} inputMode="numeric" value={f.maxRuns} placeholder="blank = 6" data-testid="handoff-max-runs" onChange={(e) => set({ maxRuns: e.target.value })} />
-          </label>
-          <label className="text-xs text-muted">
-            Longest run duration (h)
-            <input className={field} inputMode="decimal" value={f.durationMaxHr} placeholder="blank = 96" data-testid="handoff-max-hours" onChange={(e) => set({ durationMaxHr: e.target.value })} />
-          </label>
-          <span />
-          <OptNumField
-            label="Dam point X in the DEM's CRS (optional; sends the run through the runner CLI)"
-            value={dam.lisflood?.pointX}
-            placeholder="blank = the breach point"
-            onChange={(pointX) => update({ lisflood: { ...dam.lisflood, pointX } })}
-          />
-          <OptNumField
-            label="Dam point Y in the DEM's CRS (optional; sends the run through the runner CLI)"
-            value={dam.lisflood?.pointY}
-            placeholder="blank = the breach point"
-            onChange={(pointY) => update({ lisflood: { ...dam.lisflood, pointY } })}
-          />
-        </div>
-        </details>
-        <p className="mt-2 text-xs text-muted">
-          Terrain: {terrain.kind === "local" ? terrain.path : terrain.kind === "3dep" ? "USGS 3DEP online" : "not available"} · Units: {unitLabel(demUnits)} (applies to all dams){" "}
-          <button type="button" className="text-water underline" onClick={() => onFix({ label: "Change…", action: { kind: "change-terrain" } })} data-testid="run-change-terrain">
-            Change…
-          </button>{" "}
-          {server ? (
-            <button type="button" className="text-water underline" onClick={() => setDlOpen(true)}>
-              Download DEM…
-            </button>
-          ) : null}
-        </p>
-      </details>
-
-      <label className="mt-3 block text-xs text-muted">
-        Work folder (output)
-        <input
-          className={field}
-          value={work}
-          placeholder={workFolderHint(handoffInfo?.work)}
-          title={workFolderHint(handoffInfo?.work)}
-          data-testid="handoff-work"
-          onChange={(e) => setWork(e.target.value)}
-        />
-        <span className="mt-0.5 block text-[11px] text-muted [overflow-wrap:anywhere]" data-testid="handoff-work-default">
-          {work.trim() ? "" : workFolderHint(handoffInfo?.work).replace(/^blank = /, "Used when blank: ")}
-        </span>
-      </label>
-
       <p className="mt-3 text-sm" data-testid="handoff-run-summary">
         {storm
           ? `Design storm · ${stormText(storm, dam.rainfall)} · Boann ${solverWord}, ${dam.lisflood?.cellSizeM ?? defaultCellM(profile, route)} m cells, rain on the whole DEM.`
@@ -3475,154 +3378,6 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
         ) : null}
       </div>
       {chain ? <ChainView steps={chain.steps} /> : null}
-
-      <details className="mt-3" data-testid="handoff-one-step">
-        <summary className="cursor-pointer text-sm text-water">Run one step</summary>
-        <div className="mt-2 flex flex-wrap gap-2" data-testid="handoff-actions">
-          <button type="button" className={btn} disabled={handoff.busy} onClick={() => void start("/api/folder")}>
-            1. Write folder
-          </button>
-          <button type="button" className={btn} disabled={handoff.busy} onClick={() => void start("/api/screen")}>
-            2. Screening
-          </button>
-          <button type="button" className={btn} disabled={handoff.busy || Boolean(floodProblem)} title={floodProblem ?? undefined} onClick={() => void start("/api/model")}>
-            3. Flood model
-          </button>
-          <button type="button" className={btn} disabled={handoff.busy} data-fix="classify" onClick={() => void start("/api/classify")}>
-            4. Classify ({algs.classify})
-          </button>
-        </div>
-        {floodProblem ? <p className="mt-1 text-xs text-flag-red">Flood model: {floodProblem}.</p> : null}
-        <details className="mt-3" data-testid="handoff-advanced">
-          <summary className="cursor-pointer text-sm text-water">Advanced: use my own model output for Classify</summary>
-          <p className="mt-1 text-xs text-muted">
-            Only needed when you already have model grids on disk and want Classify to use them instead of the run above.
-            Leave every box blank to use the flood model&apos;s own output.
-          </p>
-          <div className="mt-2 grid gap-3 sm:grid-cols-2">
-            {pathField("Depth raster", "depth", "blank = the flood model's Depth (Max).tif")}
-            {pathField("Velocity raster", "velocity", "blank = none")}
-            {pathField("Depth × velocity raster", "dv", "blank = none")}
-            {pathField("Water-surface elevation raster", "wse", "blank = none")}
-            {pathField("Non-breach depth raster", "nonbreach", "blank = none")}
-            {pathField("Arrival time raster (hours)", "arrival", "blank = none")}
-            {pathField("Rail trains-per-day lookup (CSV)", "railLookup", "blank = none: an impacted rail line can only reach Medium", "csv")}
-          </div>
-        </details>
-      </details>
-      <details className="mt-2" data-testid="handoff-more-tools">
-        <summary className="cursor-pointer text-sm text-water">More tools</summary>
-        <div className="mt-2 flex flex-wrap items-end gap-2">
-          <button
-            type="button"
-            className={btn2}
-            disabled={handoff.busy}
-            onClick={() => void start("/api/check")}
-            title="Checks that qgis_process is found and that the preflight, chain, flood model and classify algorithms are in its QGIS profile. Runs no dam and writes nothing."
-          >
-            Check QGIS hand-off
-          </button>
-          <label className="text-xs text-muted">
-            Layers
-            <select className="mt-1 h-10 rounded-sm border border-line bg-paper px-2 text-sm" value={f.source} onChange={(e) => set({ source: e.target.value })}>
-              <option value="data">DamIT data folder</option>
-              <option value="download">Download DEM and streams for this area</option>
-            </select>
-          </label>
-          <button type="button" className={btn2} disabled={handoff.busy} onClick={() => void start("/api/layers")}>
-            Get layers
-          </button>
-          {algs.data ? (
-            <button type="button" className={btn2} disabled={handoff.busy} onClick={() => void start("/api/data")}>
-              Download layers ({algs.data})
-            </button>
-          ) : null}
-          <button type="button" className={btn2} disabled={handoff.busy} onClick={() => void start("/api/pmp")}>
-            Atlas 14 point ({algs.pmp})
-          </button>
-          <button type="button" className={btn2} disabled={handoff.busy} onClick={() => void start("/api/finder")}>
-            Find fills ({algs.finder})
-          </button>
-          {server ? (
-            <button type="button" className={btn2} onClick={() => setDlOpen(true)}>
-              Download DEM…
-            </button>
-          ) : null}
-        </div>
-        {handoffInfo?.problems?.length ? (
-          <p className="mt-2 text-xs text-flag-red" data-testid="handoff-alg-problems">
-            Some plugin settings were not used: {handoffInfo.problems.join("; ")}
-          </p>
-        ) : null}
-        <details className="mt-2 text-xs text-muted" data-testid="handoff-algorithms">
-          <summary className="cursor-pointer">Details</summary>
-          {/* The batch id is never started by the desk, so it is not listed. */}
-          Algorithms: {Object.entries(algs)
-            .filter(([role, id]) => id && role !== "batch")
-            .map(([role, id]) => `${role} ${id}`)
-            .join(" · ")}
-          {handoffInfo
-            ? ""
-            : profile === "nd"
-              ? " (North Dakota profile: the DWR DamSafety plugins; set DAMIT_ND_ALG_* or the nd section of damit-handoff.json to point at other ids)"
-              : " (DamIT defaults; set DAMIT_ALG_* or damit-handoff.json to point at other ids)"}
-        </details>
-        <details className="mt-2 text-xs text-muted" data-testid="handoff-buttons-help">
-          <summary className="cursor-pointer">What each step runs…</summary>
-          <p className="mt-1">
-            Screening runs {algs.preflight} and starts {algs.runchain} only if the preflight is READY. The flood model runs one
-            dam ({algs.rundam}, or the {profile === "nd" ? "DWR runner CLI (ndbreach_cli.py)" : "DamIT runner CLI"} when both dam
-            point X and Y are filled in the DEM&apos;s coordinates and that CLI is in the QGIS profile {algs.rundam} runs in). It
-            does not start {algs.batch}. A failure mode that was not chosen is sent as piping. The drawn dam line is sent to{" "}
-            {algs.rundam} as DAM_LINES{profile === "nd" ? " and to the runner CLI as layers.dam_lines" : ""}, and its middle is the
-            dam point when no breach point is drawn. A top of dam whose datum is not stated is sent with a warning: the Runner
-            takes it as NGVD29. Classify hands the folder, the jurisdiction choice, the model run&apos;s depth raster and the
-            downstream receptors to {algs.classify}. Get layers downloads a DEM and streams for this area, or uses the DamIT data
-            folder. Atlas 14 is a precipitation-frequency estimate, not a PMP study. Find fills looks for embankments on the DEM.
-            Boann runs only when you choose it; if it cannot run on this computer the job stops and says why, and no other
-            engine runs in its place.
-            {profile === "nd" ? "" : ` In the DamIT profile Boann always runs through ${algs.rundam}, with the dam point as its dam point.`}
-          </p>
-        </details>
-      </details>
-      {foreign.length ? (
-        <div className="mt-3 rounded-sm border border-amber bg-sand p-2 text-sm" role="status" data-testid="handoff-foreign-rasters">
-          {foreign.map((x) => {
-            const rest = () => setForeignRasters(dam.id, flagOf(foreign.filter((y) => y.key !== x.key)));
-            return (
-              <p key={x.key} className="flex flex-wrap items-baseline gap-2">
-                <span className="min-w-0 [overflow-wrap:anywhere]" title={x.path}>
-                  {foreignText(x)}:
-                </span>
-                <button type="button" className="rounded-sm border border-line bg-paper px-1.5 text-ink" onClick={rest} data-testid={`foreign-keep-${x.key}`}>
-                  Keep
-                </button>
-                <button
-                  type="button"
-                  className="rounded-sm border border-line bg-paper px-1.5 text-ink"
-                  onClick={() => {
-                    setRunFields(dam.id, clearPatch([x]));
-                    rest();
-                  }}
-                  data-testid={`foreign-clear-${x.key}`}
-                >
-                  Clear
-                </button>
-              </p>
-            );
-          })}
-          <p className="text-xs text-muted">Run clears the ones not answered, so another dam&apos;s run is not sent to Classify for this one.</p>
-        </div>
-      ) : null}
-      {handoff.autoNote ? (
-        <p className="mt-3 flex flex-wrap items-baseline gap-2 text-xs text-muted" role="status" data-testid="handoff-autofill">
-          <span>{handoff.autoNote}</span>
-          <button type="button" className="rounded-sm border border-line bg-paper px-1.5 text-ink" onClick={() => void autofill()} disabled={handoff.busy}>
-            Fill again
-          </button>
-        </p>
-      ) : null}
-      <ExportsFolder />
       {handoff.busy ? (
         <p className="mt-3 flex items-center gap-2 rounded-sm border border-water bg-water/10 p-2 text-sm text-ink" role="status" data-testid="handoff-running">
           <span className="inline-block size-2 animate-pulse rounded-full bg-water" aria-hidden="true" />
@@ -3769,6 +3524,404 @@ function PluginPanel({ dam, result }: { dam: DamRecord; result: ReturnType<typeo
           {handoff.warning}
         </p>
       ) : null}
+      {/* Layout 2026-12-30: Run and its progress lead; what must be ready sits beside the rules and the model choice. */}
+      <div className="mt-4 grid gap-x-6 gap-y-4 xl:grid-cols-2" data-testid="run-columns">
+        <div className="min-w-0">
+          <h4 className="text-sm font-semibold">Ready to run?</h4>
+      <ReadinessList rows={rows} onFix={onFix} busy={handoff.busy} />
+      {engineUi.confirmAnuga ? (
+        <div className="mt-2 rounded-sm border border-amber bg-amber/10 p-2 text-sm" role="alertdialog" data-testid="anuga-confirm">
+          <p>{ANUGA_INSTALL_NOTE}</p>
+          <div className="mt-2 flex gap-2">
+            <button
+              type="button"
+              className={btn}
+              disabled={handoff.busy}
+              onClick={() => (setEngineUi((u) => ({ ...u, confirmAnuga: false })), void start("/api/engines/install_anuga", engineUi.pkg ? { package: engineUi.pkg } : undefined))}
+            >
+              Install ANUGA
+            </button>
+            <button type="button" className={btn2} onClick={() => setEngineUi((u) => ({ ...u, confirmAnuga: false }))}>
+              Not now
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {engineUi.locate ? (
+        <div className="mt-2 rounded-sm border border-line p-2 text-sm" data-testid="engine-locate">
+          <label className="text-xs text-muted">
+            {engineUi.locate === "locate_lisflood" ? "LISFLOOD-FP program (lisflood.exe)" : "ANUGA's Python (python.exe in the ndanuga environment)"}{" "}
+            <ChooseFile what="the program" mode="file" onPick={(p) => setEngineUi((u) => ({ ...u, path: p }))} />
+            <input className={field} value={engineUi.path} placeholder="full path" onChange={(e) => setEngineUi((u) => ({ ...u, path: e.target.value }))} />
+          </label>
+          <div className="mt-2 flex gap-2">
+            <button
+              type="button"
+              className={btn}
+              disabled={handoff.busy || !engineUi.path.trim()}
+              onClick={() => {
+                const job = engineUi.locate!;
+                setEngineUi((u) => ({ ...u, locate: null }));
+                void start(`/api/engines/${job}`, { path: engineUi.path.trim() });
+              }}
+            >
+              Locate
+            </button>
+            <button type="button" className={btn2} onClick={() => setEngineUi((u) => ({ ...u, locate: null }))}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {engineUi.needsPackage ? (
+        <div className="mt-2 rounded-sm border border-amber p-2 text-sm" data-testid="engine-package">
+          <label className="text-xs text-muted">
+            The install needs the suite package folder (the folder the suite installer was run from)
+            <ChooseFile what="the suite package folder" mode="folder" onPick={(p) => setEngineUi((u) => ({ ...u, pkg: p }))} />
+            <input className={field} value={engineUi.pkg} placeholder="e.g. C:\ds\p" onChange={(e) => setEngineUi((u) => ({ ...u, pkg: e.target.value }))} />
+          </label>
+          <div className="mt-2 flex gap-2">
+            <button
+              type="button"
+              className={btn}
+              disabled={handoff.busy || !engineUi.pkg.trim()}
+              onClick={() => {
+                const job = engineUi.needsPackage!;
+                setEngineUi((u) => ({ ...u, needsPackage: null }));
+                void start(`/api/engines/${job}`, { package: engineUi.pkg.trim() });
+              }}
+            >
+              Install from this folder
+            </button>
+            <button type="button" className={btn2} onClick={() => setEngineUi((u) => ({ ...u, needsPackage: null }))}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {legacyDem && terrain.kind !== "local" ? (
+        <p className="mt-2 flex flex-wrap items-baseline gap-2 text-xs" role="status" data-testid="legacy-dem">
+          <span>The run panel&apos;s DEM field is now the Flood step&apos;s terrain choice. Your earlier DEM was {legacyDem}.</span>
+          <button
+            type="button"
+            className="rounded-sm border border-line bg-paper px-1.5"
+            onClick={() =>
+              void postServer<{ path?: string }>("/api/dem/choose", { path: legacyDem })
+                .then(() => (useRunStore.setState({ legacyDem: "" }), ensureDemSource()))
+                .catch((e: Error) => window.alert(`That DEM could not be used: ${e.message}`))
+            }
+          >
+            Use it
+          </button>
+          <button type="button" className="text-muted underline" onClick={() => useRunStore.setState({ legacyDem: "" })}>
+            Dismiss
+          </button>
+        </p>
+      ) : null}
+        </div>
+        <div className="min-w-0">
+          {rules}
+      <details className="mt-3 rounded-sm border border-line p-3" open data-testid="run-model">
+        <summary className="cursor-pointer text-sm font-medium">Model</summary>
+        {note ? (
+          <p className="mt-2 flex flex-wrap items-baseline gap-2 rounded-sm border border-line bg-sand p-2 text-xs" role="status" data-testid="engine-migrated">
+            <span>{note}.</span>
+            <button type="button" className="rounded-sm border border-line bg-paper px-1.5" onClick={() => set({ model: f.migratedFrom!, migratedFrom: undefined })}>
+              Switch back
+            </button>
+            <button type="button" className="text-muted underline" onClick={() => set({ migratedFrom: undefined })}>
+              Keep Boann
+            </button>
+          </p>
+        ) : null}
+        <div className="mt-2">
+          <AccuracyDial value={dial} onChange={setAccuracy} name={`accuracy-${dam.id}`} />
+        </div>
+        <div className="mt-1">
+          <RunEstimateLine damKey={runTimeKey(dam)} model={f.model} solver={f.model === "boann" ? f.boannSolver : undefined} cellM={dam.lisflood?.cellSizeM} />
+        </div>
+        <details className="mt-3" data-testid="run-inputs" onToggle={(e) => setInputsOpen((e.currentTarget as HTMLDetailsElement).open)}>
+          <summary className="cursor-pointer text-sm text-water">
+            Inputs: terrain, land cover{dam.landcover?.use ? " (on)" : ""}, rainfall
+          </summary>
+          {inputsOpen ? (
+            <div className="mt-2">
+              <StudyInputs dam={dam} compact />
+            </div>
+          ) : null}
+        </details>
+        {storm ? (
+          <div className="mt-3">
+            <StormSettings dam={dam} value={storm} onChange={(st) => dam.study && update({ study: { ...dam.study, storm: st } })} />
+          </div>
+        ) : null}
+        {river ? (
+          <div className="mt-3">
+            <RiverSettings dam={dam} value={river} onChange={(rv) => dam.study && update({ study: { ...dam.study, river: rv } })} />
+          </div>
+        ) : null}
+        <details className="mt-3" data-testid="run-advanced" open={dial === "custom" || f.model !== "boann"}>
+          <summary className="cursor-pointer text-sm text-water">Advanced: engine, solver, cell size</summary>
+        <div className="mt-2 grid gap-3 sm:grid-cols-2">
+          <label className="text-xs text-muted">
+            Flood model (engine)
+            <select className={field} value={f.model} data-testid="handoff-flood-model" onChange={(e) => set({ model: e.target.value, migratedFrom: undefined })}>
+              {FLOOD_MODELS.map((o) => {
+                const why = o.value === "hecras" ? modelOptionProblem({ value: o.value, engines, method: "froehlich" }) : null;
+                return (
+                  <option key={o.value} value={o.value} disabled={Boolean(why) && o.value !== f.model} title={why ?? undefined}>
+                    {o.label}
+                    {why ? ` — ${why}` : ""}
+                  </option>
+                );
+              })}
+            </select>
+            {floodProblem ? (
+              <span className="mt-0.5 block text-[11px] text-flag-red" data-testid="flood-model-problem">
+                {floodProblem}
+              </span>
+            ) : null}
+          </label>
+          {f.model === "boann" ? (
+            <label className="text-xs text-muted">
+              Boann solver
+              <select className={field} value={f.boannSolver} data-testid="handoff-boann-solver" onChange={(e) => set({ boannSolver: e.target.value })}>
+                {BOANN_SOLVERS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <span />
+          )}
+          <fieldset className="text-xs text-muted">
+            <legend>Purpose</legend>
+            <div className="mt-1 flex gap-4 text-sm text-ink">
+              {(["screening", "final"] as const).map((p) => (
+                <label key={p} className="flex items-center gap-1.5">
+                  <input type="radio" name={`purpose-${dam.id}`} checked={f.purpose === p} onChange={() => set({ purpose: p })} data-testid={`purpose-${p}`} />
+                  {p === "screening" ? "Screening" : "Final"}
+                </label>
+              ))}
+            </div>
+            <span className="mt-0.5 block text-[11px]">Final needs the LISFLOOD-FP or ANUGA tier, a stated datum and the DEM&apos;s units.</span>
+          </fieldset>
+          <label className="text-xs text-muted">
+            Screening flood engine
+            <select className={field} value={f.screenEngine} data-testid="handoff-screen-engine" onChange={(e) => set({ screenEngine: e.target.value })}>
+              {SCREEN_ENGINES.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <OptNumField
+            label="Cell size (m)"
+            value={dam.lisflood?.cellSizeM}
+            placeholder="10"
+            onChange={(cellSizeM) => update({ lisflood: { ...dam.lisflood, cellSizeM } })}
+          />
+          <label className="text-xs text-muted">
+            Most runs (the Runner grows the domain until the flood fits)
+            <input className={field} inputMode="numeric" value={f.maxRuns} placeholder="blank = 6" data-testid="handoff-max-runs" onChange={(e) => set({ maxRuns: e.target.value })} />
+          </label>
+          <label className="text-xs text-muted">
+            Longest run duration (h)
+            <input className={field} inputMode="decimal" value={f.durationMaxHr} placeholder="blank = 96" data-testid="handoff-max-hours" onChange={(e) => set({ durationMaxHr: e.target.value })} />
+          </label>
+          <span />
+          <OptNumField
+            label="Dam point X in the DEM's CRS (optional; sends the run through the runner CLI)"
+            value={dam.lisflood?.pointX}
+            placeholder="blank = the breach point"
+            onChange={(pointX) => update({ lisflood: { ...dam.lisflood, pointX } })}
+          />
+          <OptNumField
+            label="Dam point Y in the DEM's CRS (optional; sends the run through the runner CLI)"
+            value={dam.lisflood?.pointY}
+            placeholder="blank = the breach point"
+            onChange={(pointY) => update({ lisflood: { ...dam.lisflood, pointY } })}
+          />
+        </div>
+        </details>
+        <p className="mt-2 text-xs text-muted">
+          Terrain: {terrain.kind === "local" ? terrain.path : terrain.kind === "3dep" ? "USGS 3DEP online" : "not available"} · Units: {unitLabel(demUnits)} (applies to all dams){" "}
+          <button type="button" className="text-water underline" onClick={() => onFix({ label: "Change…", action: { kind: "change-terrain" } })} data-testid="run-change-terrain">
+            Change…
+          </button>{" "}
+          {server ? (
+            <button type="button" className="text-water underline" onClick={() => setDlOpen(true)}>
+              Download DEM…
+            </button>
+          ) : null}
+        </p>
+      </details>
+      <label className="mt-3 block text-xs text-muted">
+        Work folder (output)
+        <input
+          className={field}
+          value={work}
+          placeholder={workFolderHint(handoffInfo?.work)}
+          title={workFolderHint(handoffInfo?.work)}
+          data-testid="handoff-work"
+          onChange={(e) => setWork(e.target.value)}
+        />
+        <span className="mt-0.5 block text-[11px] text-muted [overflow-wrap:anywhere]" data-testid="handoff-work-default">
+          {work.trim() ? "" : workFolderHint(handoffInfo?.work).replace(/^blank = /, "Used when blank: ")}
+        </span>
+      </label>
+        </div>
+      </div>
+      {foreign.length ? (
+        <div className="mt-3 rounded-sm border border-amber bg-sand p-2 text-sm" role="status" data-testid="handoff-foreign-rasters">
+          {foreign.map((x) => {
+            const rest = () => setForeignRasters(dam.id, flagOf(foreign.filter((y) => y.key !== x.key)));
+            return (
+              <p key={x.key} className="flex flex-wrap items-baseline gap-2">
+                <span className="min-w-0 [overflow-wrap:anywhere]" title={x.path}>
+                  {foreignText(x)}:
+                </span>
+                <button type="button" className="rounded-sm border border-line bg-paper px-1.5 text-ink" onClick={rest} data-testid={`foreign-keep-${x.key}`}>
+                  Keep
+                </button>
+                <button
+                  type="button"
+                  className="rounded-sm border border-line bg-paper px-1.5 text-ink"
+                  onClick={() => {
+                    setRunFields(dam.id, clearPatch([x]));
+                    rest();
+                  }}
+                  data-testid={`foreign-clear-${x.key}`}
+                >
+                  Clear
+                </button>
+              </p>
+            );
+          })}
+          <p className="text-xs text-muted">Run clears the ones not answered, so another dam&apos;s run is not sent to Classify for this one.</p>
+        </div>
+      ) : null}
+      {handoff.autoNote ? (
+        <p className="mt-3 flex flex-wrap items-baseline gap-2 text-xs text-muted" role="status" data-testid="handoff-autofill">
+          <span>{handoff.autoNote}</span>
+          <button type="button" className="rounded-sm border border-line bg-paper px-1.5 text-ink" onClick={() => void autofill()} disabled={handoff.busy}>
+            Fill again
+          </button>
+        </p>
+      ) : null}
+      <ExportsFolder />
+      <details className="mt-3" data-testid="handoff-one-step">
+        <summary className="cursor-pointer text-sm text-water">Run one step</summary>
+        <div className="mt-2 flex flex-wrap gap-2" data-testid="handoff-actions">
+          <button type="button" className={btn} disabled={handoff.busy} onClick={() => void start("/api/folder")}>
+            1. Write folder
+          </button>
+          <button type="button" className={btn} disabled={handoff.busy} onClick={() => void start("/api/screen")}>
+            2. Screening
+          </button>
+          <button type="button" className={btn} disabled={handoff.busy || Boolean(floodProblem)} title={floodProblem ?? undefined} onClick={() => void start("/api/model")}>
+            3. Flood model
+          </button>
+          <button type="button" className={btn} disabled={handoff.busy} data-fix="classify" onClick={() => void start("/api/classify")}>
+            4. Classify ({algs.classify})
+          </button>
+        </div>
+        {floodProblem ? <p className="mt-1 text-xs text-flag-red">Flood model: {floodProblem}.</p> : null}
+        <details className="mt-3" data-testid="handoff-advanced">
+          <summary className="cursor-pointer text-sm text-water">Advanced: use my own model output for Classify</summary>
+          <p className="mt-1 text-xs text-muted">
+            Only needed when you already have model grids on disk and want Classify to use them instead of the run above.
+            Leave every box blank to use the flood model&apos;s own output.
+          </p>
+          <div className="mt-2 grid gap-3 sm:grid-cols-2">
+            {pathField("Depth raster", "depth", "blank = the flood model's Depth (Max).tif")}
+            {pathField("Velocity raster", "velocity", "blank = none")}
+            {pathField("Depth × velocity raster", "dv", "blank = none")}
+            {pathField("Water-surface elevation raster", "wse", "blank = none")}
+            {pathField("Non-breach depth raster", "nonbreach", "blank = none")}
+            {pathField("Arrival time raster (hours)", "arrival", "blank = none")}
+            {pathField("Rail trains-per-day lookup (CSV)", "railLookup", "blank = none: an impacted rail line can only reach Medium", "csv")}
+          </div>
+        </details>
+      </details>
+      <details className="mt-2" data-testid="handoff-more-tools">
+        <summary className="cursor-pointer text-sm text-water">More tools</summary>
+        <div className="mt-2 flex flex-wrap items-end gap-2">
+          <button
+            type="button"
+            className={btn2}
+            disabled={handoff.busy}
+            onClick={() => void start("/api/check")}
+            title="Checks that qgis_process is found and that the preflight, chain, flood model and classify algorithms are in its QGIS profile. Runs no dam and writes nothing."
+          >
+            Check QGIS hand-off
+          </button>
+          <label className="text-xs text-muted">
+            Layers
+            <select className="mt-1 h-10 rounded-sm border border-line bg-paper px-2 text-sm" value={f.source} onChange={(e) => set({ source: e.target.value })}>
+              <option value="data">DamIT data folder</option>
+              <option value="download">Download DEM and streams for this area</option>
+            </select>
+          </label>
+          <button type="button" className={btn2} disabled={handoff.busy} onClick={() => void start("/api/layers")}>
+            Get layers
+          </button>
+          {algs.data ? (
+            <button type="button" className={btn2} disabled={handoff.busy} onClick={() => void start("/api/data")}>
+              Download layers ({algs.data})
+            </button>
+          ) : null}
+          <button type="button" className={btn2} disabled={handoff.busy} onClick={() => void start("/api/pmp")}>
+            Atlas 14 point ({algs.pmp})
+          </button>
+          <button type="button" className={btn2} disabled={handoff.busy} onClick={() => void start("/api/finder")}>
+            Find fills ({algs.finder})
+          </button>
+          {server ? (
+            <button type="button" className={btn2} onClick={() => setDlOpen(true)}>
+              Download DEM…
+            </button>
+          ) : null}
+        </div>
+        {handoffInfo?.problems?.length ? (
+          <p className="mt-2 text-xs text-flag-red" data-testid="handoff-alg-problems">
+            Some plugin settings were not used: {handoffInfo.problems.join("; ")}
+          </p>
+        ) : null}
+        <details className="mt-2 text-xs text-muted" data-testid="handoff-algorithms">
+          <summary className="cursor-pointer">Details</summary>
+          {/* The batch id is never started by the desk, so it is not listed. */}
+          Algorithms: {Object.entries(algs)
+            .filter(([role, id]) => id && role !== "batch")
+            .map(([role, id]) => `${role} ${id}`)
+            .join(" · ")}
+          {handoffInfo
+            ? ""
+            : profile === "nd"
+              ? " (North Dakota profile: the DWR DamSafety plugins; set DAMIT_ND_ALG_* or the nd section of damit-handoff.json to point at other ids)"
+              : " (DamIT defaults; set DAMIT_ALG_* or damit-handoff.json to point at other ids)"}
+        </details>
+        <details className="mt-2 text-xs text-muted" data-testid="handoff-buttons-help">
+          <summary className="cursor-pointer">What each step runs…</summary>
+          <p className="mt-1">
+            Screening runs {algs.preflight} and starts {algs.runchain} only if the preflight is READY. The flood model runs one
+            dam ({algs.rundam}, or the {profile === "nd" ? "DWR runner CLI (ndbreach_cli.py)" : "DamIT runner CLI"} when both dam
+            point X and Y are filled in the DEM&apos;s coordinates and that CLI is in the QGIS profile {algs.rundam} runs in). It
+            does not start {algs.batch}. A failure mode that was not chosen is sent as piping. The drawn dam line is sent to{" "}
+            {algs.rundam} as DAM_LINES{profile === "nd" ? " and to the runner CLI as layers.dam_lines" : ""}, and its middle is the
+            dam point when no breach point is drawn. A top of dam whose datum is not stated is sent with a warning: the Runner
+            takes it as NGVD29. Classify hands the folder, the jurisdiction choice, the model run&apos;s depth raster and the
+            downstream receptors to {algs.classify}. Get layers downloads a DEM and streams for this area, or uses the DamIT data
+            folder. Atlas 14 is a precipitation-frequency estimate, not a PMP study. Find fills looks for embankments on the DEM.
+            Boann runs only when you choose it; if it cannot run on this computer the job stops and says why, and no other
+            engine runs in its place.
+            {profile === "nd" ? "" : ` In the DamIT profile Boann always runs through ${algs.rundam}, with the dam point as its dam point.`}
+          </p>
+        </details>
+      </details>
       <LiveLog text={handoff.log} busy={handoff.busy} />
       {dlOpen ? <DemDownloadDialog dam={dam} onClose={() => setDlOpen(false)} onDone={() => setDemTick((n) => n + 1)} /> : null}
     </div>
@@ -3951,257 +4104,257 @@ function AoiNote({ flood }: { flood: ReturnType<typeof analyze>["flood"] }) {
   );
 }
 
-// Pipeline stage status for the rail: a step is done when its defining output exists on the
-// record, blocked when a hard prerequisite is missing (nid-dams.ts), else pending/current.
-const RAIL_MARK: Record<"done" | "current" | "blocked" | "todo", { glyph: string; cls: string; label: string }> = {
-  done: { glyph: "✓", cls: "bg-water text-card border-water", label: "Complete" },
-  current: { glyph: "▶", cls: "bg-card text-water border-water", label: "Current step" },
-  blocked: { glyph: "!", cls: "bg-red-bg text-flag-red border-flag-red", label: "Blocked — missing required inputs" },
-  todo: { glyph: "", cls: "bg-card text-muted border-line", label: "Not started" },
-};
-
-/**
- * The map-centric pipeline rail (V4+V7+V3 hybrid redesign): every step stays reachable at any
- * time — the old horizontal tab nav allowed jumping ahead, and jumping ahead is how a late,
- * confusing failure happened — but each step now shows its state before the jump, so the
- * prerequisite problem is visible in navigation instead of surfacing as an error later.
- * Non-colour marks keep the state readable in grayscale and field mode.
- */
-function StepRail({
-  dam,
-  result,
-  desk,
-  step,
-  setStep,
-  onFix,
-}: {
-  dam: DamRecord;
-  result: ReturnType<typeof analyze>;
-  desk: ReturnType<typeof analyze>;
-  step: StepId;
-  setStep: (s: StepId) => void;
-  onFix: (i: CheckItem) => void;
-}) {
-  // The checklist (2026-11-21): what holds each step, from nextBlockers and the datum/flood flags of the desk
-  // record, and the step-done rules of the record of analysis (the same rules as the marks and the status bar).
-  const classifyAlg = useClassifyAlg();
-  const checks = useMemo(() => stepChecklist(dam, desk, result, classifyAlg), [dam, desk, result, classifyAlg]);
-  return (
-    <nav className="flex min-w-0 flex-col gap-0.5" aria-label="Pipeline" data-testid="step-rail">
-      {STEPS.map((s, i) => {
-        const st = railState(s.id as StepId, dam, result, step);
-        const m = RAIL_MARK[st];
-        const on = step === s.id;
-        const items = checks[s.id as StepId];
-        return (
-          <Fragment key={s.id}>
-          <button
-            type="button"
-            onClick={() => setStep(s.id as StepId)}
-            aria-current={on ? "step" : undefined}
-            data-testid={`rail-${s.id}`}
-            className={
-              "group flex w-full items-start gap-2.5 rounded-md px-3 py-2 text-left text-sm transition-smooth " +
-              (on ? "bg-water/12 ring-1 ring-water" : "hover:bg-sand")
-            }
-          >
-            <span
-              aria-hidden="true"
-              className={"mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full border text-xs font-bold " + m.cls}
-            >
-              {m.glyph || String(i + 1)}
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className={"block font-medium " + (on ? "text-ink" : "text-ink")}>{s.label}</span>
-              <span className={"block text-xs " + (on ? "text-muted" : "text-muted")}>{m.label}</span>
-            </span>
-          </button>
-          <RailChecklist stepId={s.id as StepId} label={s.label} items={items} onFix={onFix} />
-          </Fragment>
-        );
-      })}
-    </nav>
-  );
-}
-
-/** The persistent situation strip: the dam's key facts stay legible while the user works on any
- * step, the way RAS Mapper keeps the map present behind every pane. */
 const GETTING_STARTED_KEY = "damit-desk-getting-started-dismissed";
 
 /**
- * A plain-language "Getting started" card shown on first open (DamIT Desk UI review 2026-11-25): what the desk needs
- * to run models, with a one-click hand-off check. It hides itself once the check passes, or when the person dismisses
- * it, and stays hidden after that (a flag in this browser). In a browser page with no desk server it explains that
- * models need the desktop app.
+ * "Getting started", as one line (layout 2026-12-30; it was a card that pushed the work a third of the way down the
+ * window): whether QGIS and the DamIT plugins were found, with the check one click away and what the desk needs under
+ * "What do I need?". The desk runs the check once by itself; the line goes once the check passes, or when the person
+ * dismisses it, and stays gone after that (a flag in this browser). In a browser page with no desk server it says
+ * that models need the desktop app.
  */
 function GettingStarted({ server, onCheck }: { server: boolean; onCheck: () => void }) {
   const check = useJobStatus((s) => s.check);
   const busy = useJobStatus((s) => s.busy);
+  const label = useJobStatus((s) => s.label);
   const [dismissed, setDismissed] = useState(true);
+  const [more, setMore] = useState(false);
+  useEffect(() => setDismissed(readFlag(GETTING_STARTED_KEY, false) || readFlag(HANDOFF_OK_KEY, false)), []);
+  // A check that passed is remembered, so the line does not come back (and the desk does not check again) next time.
   useEffect(() => {
-    try {
-      setDismissed(localStorage.getItem(GETTING_STARTED_KEY) === "1");
-    } catch {
-      setDismissed(false);
-    }
-  }, []);
+    if (server && check?.ok) writeFlag(HANDOFF_OK_KEY, true);
+  }, [server, check?.ok]);
   const dismiss = () => {
-    try {
-      localStorage.setItem(GETTING_STARTED_KEY, "1");
-    } catch {
-      /* a private window keeps it for this session only */
-    }
+    writeFlag(GETTING_STARTED_KEY, true);
     setDismissed(true);
   };
   // Hide it once everything is in place (a passing hand-off check), or once the person closes it.
   if (dismissed || (server && check?.ok)) return null;
+  const checking = busy && label === JOB_LABEL["/api/check"];
+  const link = "shrink-0 text-water underline";
   return (
-    <section className="mb-3 rounded-md border border-water bg-water/5 p-4" aria-label="Getting started" data-testid="getting-started">
-      <div className="flex items-start justify-between gap-3">
-        <h2 className="text-lg">Getting started</h2>
-        <button type="button" className="shrink-0 text-sm text-muted underline" onClick={dismiss} data-testid="getting-started-dismiss">
+    <section className="mb-2 rounded-md border border-water bg-water/5 px-3 py-1.5 text-sm" aria-label="Getting started" data-testid="getting-started">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span className="font-semibold">Getting started</span>
+        <span className={"min-w-0 flex-1 " + (check && !check.ok ? "text-flag-amber" : "text-ink")} data-testid="getting-started-result">
+          {!server
+            ? "This is the desk in a browser: you can enter dams and see the estimate, and the flood model needs the desktop app."
+            : checking
+              ? "Checking that QGIS and the DamIT plugins are found…"
+              : check
+                ? checkProblem(check)
+                : "QGIS and the DamIT plugins have not been checked on this computer yet."}
+        </span>
+        {server ? (
+          <button
+            type="button"
+            onClick={onCheck}
+            disabled={busy}
+            className="inline-flex h-8 shrink-0 items-center rounded-sm border border-water bg-water px-3 text-sm font-semibold text-card disabled:opacity-50"
+            data-testid="getting-started-check"
+          >
+            {checking ? "Checking…" : check ? "Check again" : "Check QGIS hand-off"}
+          </button>
+        ) : null}
+        <button type="button" className={link} aria-expanded={more} onClick={() => setMore((m) => !m)} data-testid="getting-started-more">
+          What do I need?
+        </button>
+        <button type="button" className="shrink-0 text-muted underline" onClick={dismiss} data-testid="getting-started-dismiss">
           Dismiss
         </button>
       </div>
-      {!server ? (
-        <p className="mt-2 text-sm text-ink">
-          You&rsquo;re viewing the desk in a browser, so it cannot reach QGIS on this computer. To run the flood model
-          and classify, open <b>DamIT Desk</b> from its icon (or run <code>bin/damit-desk</code>). You can still enter
-          dams and see the schematic estimate here.
-        </p>
-      ) : (
-        <>
-          <p className="mt-2 text-sm text-ink">Three things make the Run buttons work. The desk does the rest.</p>
+      {more ? (
+        !server ? (
+          <p className="mt-2 text-sm text-ink">
+            To run the flood model and classify, open <b>DamIT Desk</b> from its icon (or run <code>bin/damit-desk</code>).
+          </p>
+        ) : (
           <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm text-ink">
-            <li>Install QGIS and the DamIT plugins once, with the suite installer (no admin rights needed).</li>
-            <li>A terrain source: 3DEP downloads automatically in the United States, or choose a local DEM on the Flood step.</li>
-            <li>Press <b>Check QGIS hand-off</b> below to confirm the plugins are found.</li>
+            <li>
+              QGIS and the DamIT plugins, installed once with the suite installer (<code>suite_install/install-all.sh</code> in the DamIT plugins
+              package; no admin rights needed). The desk&rsquo;s README, &ldquo;The engine, once&rdquo;, has the commands.
+            </li>
+            <li>A terrain source: 3DEP downloads automatically in the United States, or choose a local DEM on the Quick screen step.</li>
+            <li>A passing hand-off check. The desk runs it when it first opens; press the button to run it again after installing.</li>
           </ol>
-          <div className="mt-3 flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={onCheck}
-              disabled={busy}
-              className="inline-flex h-10 items-center rounded-sm border border-water bg-water px-4 text-sm font-semibold text-card disabled:opacity-50"
-              data-testid="getting-started-check"
-            >
-              {busy ? "Checking…" : "Check QGIS hand-off"}
-            </button>
-            {check && !check.ok ? (
-              <span className="text-sm text-flag-amber" data-testid="getting-started-result">
-                {checkProblem(check)}
-              </span>
-            ) : null}
-          </div>
-        </>
-      )}
+        )
+      ) : null}
     </section>
   );
 }
 
-function SituationStrip({ dam, result, analysis }: { dam: DamRecord; result: ReturnType<typeof analyze>; analysis: Parameters<typeof pipelineProgress>[1] }) {
-  const progress = pipelineProgress(dam, analysis);
-  const peak = result.breach.series.length ? Math.max(...result.breach.series.map((p) => p.qCfs)) : null;
-  // Fresh install test 2026-11-21: the strip sat in the 210 px left rail of the three-pane layout but switched to four
-  // columns on the window width (xl:), so "Swa… / PIPELINE 8 steps" ran into each other. The columns now follow the
-  // strip's own width (a container query): two in the rail, four when it spans the page.
-  const cell = "min-w-0";
-  const label = "truncate text-xs uppercase tracking-wide text-muted";
+const CHECK_KIND: Record<CheckItem["kind"], { glyph: string; cls: string; word: string }> = {
+  missing: { glyph: "○", cls: "text-flag-red", word: "Missing" },
+  stop: { glyph: "■", cls: "text-flag-red", word: "Stop" },
+  warn: { glyph: "▲", cls: "text-flag-amber", word: "Check" },
+  todo: { glyph: "·", cls: "text-muted", word: "To do" },
+};
+
+function CheckRows({ items, where, onFix }: { items: readonly CheckItem[]; where: string; onFix: (i: CheckItem) => void }) {
   return (
-    <div className="@container border-b border-line bg-card px-3 py-2.5 text-sm" data-testid="situation-strip">
-      <div className="grid grid-cols-2 gap-x-3 gap-y-2 @md:grid-cols-4">
-        <div className={cell}>
-          <p className={label}>Dam</p>
-          <p className="font-medium [overflow-wrap:anywhere]" title={dam.name}>
-            {dam.name}
-          </p>
-        </div>
-        <div className={cell}>
-          <p className={label}>NID</p>
-          <p className="truncate font-mono text-sm">{dam.nid || "—"}</p>
-        </div>
-        <div className={cell}>
-          <p className={label}>Peak Q</p>
-          <p className="truncate font-mono">{peak != null ? `${num(peak, 0)} cfs` : "—"}</p>
-        </div>
-        <div className={cell}>
-          <p className={label}>Progress</p>
-          <p className="truncate font-medium" data-testid="situation-progress">
-            {progress.done} of {progress.total} done
-          </p>
-        </div>
-      </div>
-    </div>
+    <ul className="flex flex-col gap-1.5">
+      {items.map((i) => {
+        const k = CHECK_KIND[i.kind];
+        return (
+          <li key={i.key} className="flex items-start gap-2 text-sm leading-snug" data-kind={i.kind}>
+            <span aria-hidden="true" className={"mt-px shrink-0 " + k.cls}>
+              {k.glyph}
+            </span>
+            <span className="min-w-0 flex-1 text-ink [overflow-wrap:anywhere]">
+              <span className="sr-only">{k.word}: </span>
+              {i.detail}
+            </span>
+            <button
+              type="button"
+              className="shrink-0 whitespace-nowrap rounded-sm border border-line bg-card px-2 text-xs font-medium text-water hover:bg-sand"
+              aria-label={`Fix: ${i.detail} (${where} step)`}
+              data-testid="rail-fix"
+              onClick={() => onFix(i)}
+            >
+              Fix…
+            </button>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
-/** The inspector panel: validation and provenance for the current step, reusing the same flag
- * machinery the screen and report rely on (warnings.ts), so nothing here is new truth. */
-function InspectorPanel({ dam, result, step }: { dam: DamRecord; result: ReturnType<typeof analyze>; step: StepId }) {
+/**
+ * The checks, as one line above the status bar that opens upward (layout 2026-12-30): what holds this step and the
+ * others, each with Fix…, and the provenance of the numbers. It replaces the left rail's checklist and the right-hand
+ * Validation / Provenance column, which together took 490 px of every step's width. The items are checklist.ts's, by
+ * page (pages.ts pageChecklist): nothing here is new truth.
+ */
+function ChecksLine({
+  dam,
+  result,
+  step,
+  page,
+  checks,
+  onFix,
+}: {
+  dam: DamRecord;
+  result: ReturnType<typeof analyze>;
+  step: StepId;
+  page: PageId;
+  checks: Record<PageId, CheckItem[]>;
+  onFix: (i: CheckItem) => void;
+}) {
   const classifyAlg = useClassifyAlg();
-  const warnings = [...datumFlags(result), ...floodFlags(result)];
-  const stops = warnings.filter((w) => w.severity === "stop");
-  const others = warnings.filter((w) => w.severity !== "stop");
+  const [open, setOpen] = useState(false);
+  const here = checks[page];
+  const others = PAGES.filter((p) => p.id !== page && checks[p.id].length > 0);
+  const elsewhere = others.reduce((n, p) => n + checks[p.id].filter((i) => i.kind !== "todo").length, 0);
+  const fix = here.filter((i) => i.kind === "missing" || i.kind === "stop");
+  const look = here.filter((i) => i.kind === "warn");
+  const todo = here.filter((i) => i.kind === "todo");
+  const label = PAGES.find((p) => p.id === page)?.label ?? "";
+  const first = fix[0] ?? look[0] ?? null;
+  const words = [fix.length ? `${fix.length} to fix` : null, look.length ? `${look.length} to check` : null, todo.length ? `${todo.length} to do` : null].filter(Boolean).join(", ");
+  const tone = fix.length ? "text-flag-red" : look.length ? "text-flag-amber" : todo.length ? "text-ink" : "text-flag-green";
+  const fixAndClose = (i: CheckItem) => {
+    setOpen(false);
+    onFix(i);
+  };
   return (
-    <aside className="flex min-w-0 flex-col gap-4" aria-label="Inspector" data-testid="inspector-panel">
-      <div>
-        <h2 className="text-base font-semibold">Validation</h2>
-        <p className="text-xs text-muted">Checks on this dam&rsquo;s numbers. A stop item must be fixed before the Report.</p>
-      </div>
-      {stops.length === 0 && others.length === 0 ? (
-        <p className="rounded-md border border-line bg-green-bg px-3 py-2 text-sm text-flag-green" data-testid="inspector-clear">
-          ✓ No flags. Values used as entered.
-        </p>
-      ) : (
-        <>
-          {stops.length > 0 ? (
-            <div className="rounded-md border border-flag-red bg-red-bg px-3 py-2">
-              <p className="text-xs font-semibold uppercase tracking-wide text-flag-red">Holds the screen</p>
-              <FlagList flags={stops} className="mt-1 list-disc space-y-1 pl-4 text-sm text-ink" />
+    <section className="border-t border-line bg-card" aria-label="Checks" data-testid="checks-line">
+      {open ? (
+        <div className="max-h-[45vh] overflow-y-auto border-b border-line px-4 py-3" id="checks-panel" data-testid="checks-panel">
+          <div className="mx-auto grid max-w-[1600px] gap-x-6 gap-y-4 lg:grid-cols-3">
+            <div className="min-w-0">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">This step: {label}</h3>
+              {here.length ? (
+                <div className="mt-2">
+                  <CheckRows items={here} where={label} onFix={fixAndClose} />
+                </div>
+              ) : (
+                <p className="mt-2 rounded-md border border-line bg-green-bg px-3 py-2 text-sm text-flag-green" data-testid="inspector-clear">
+                  ✓ Nothing to fix on this step.
+                </p>
+              )}
             </div>
-          ) : null}
-          {others.length > 0 ? (
-            <div className="rounded-md border border-flag-amber bg-amber-bg px-3 py-2">
-              <p className="text-xs font-semibold uppercase tracking-wide text-flag-amber">Check before relying</p>
-              <FlagList flags={others} className="mt-1 list-disc space-y-1 pl-4 text-sm text-ink" />
+            <div className="min-w-0">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">Other steps</h3>
+              {others.length ? (
+                others.map((p) => (
+                  <div key={p.id} className="mt-2" data-testid={`checks-${p.id}`}>
+                    <p className="text-sm font-medium">{p.label}</p>
+                    <div className="mt-1">
+                      <CheckRows items={checks[p.id]} where={p.label} onFix={fixAndClose} />
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <p className="mt-2 text-sm text-muted">Nothing on the other steps.</p>
+              )}
             </div>
-          ) : null}
-        </>
-      )}
-      <div className="rounded-md border border-line bg-sand px-3 py-2 text-sm">
-        <p className="text-xs font-semibold uppercase tracking-wide text-muted">Step {STEPS.find((s) => s.id === step)?.label}</p>
-        {/* "Required first" lists the Record step's missing inputs, so it shows on that step only; the others say
-            when they count as done (pipeline.ts stepDoneRule). */}
-        {step === "record" ? (
-          <p className="mt-1 text-muted" data-testid="inspector-required">Required first: {nextBlockers(dam).join(", ") || "nothing — the record is complete."}</p>
-        ) : (
-          <p className="mt-1 text-muted" data-testid="inspector-done-rule">Done when: {stepDoneRule(step, classifyAlg)}</p>
-        )}
-      </div>
-      <div className="rounded-md border border-line bg-card px-3 py-2 text-sm">
-        <p className="text-xs font-semibold uppercase tracking-wide text-muted">Provenance</p>
-        <p className="mt-1 text-muted text-xs">{result.datum.rule}</p>
-      </div>
-      {dam.outline != null ? (
-        <div className="rounded-md border border-line bg-card px-3 py-2 text-sm">
-          <p className="text-xs font-semibold uppercase tracking-wide text-muted">Terrain</p>
-          <p className="mt-1 text-muted text-xs">Terrain outline on record (built from the {terrainInfo(dam.outline?.source).local ? terrainInfo(dam.outline?.source).label : "3DEP terrain"}).</p>
+            <div className="min-w-0 text-sm">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">Where the numbers come from</h3>
+              {/* "Required first" lists the Record step's missing inputs, so it shows there only; the others say
+                  when they count as done (pages.ts pageDoneRule). */}
+              {step === "record" || step === "setup" ? (
+                <p className="mt-2 text-muted" data-testid="inspector-required">Required first: {nextBlockers(dam).join(", ") || "nothing — the record is complete."}</p>
+              ) : (
+                <p className="mt-2 text-muted" data-testid="inspector-done-rule">
+                  {label} is done when: {pageDoneRule(page, classifyAlg)}.
+                </p>
+              )}
+              <p className="mt-2 text-xs text-muted" data-testid="inspector-provenance">
+                {result.datum.rule}
+              </p>
+              {dam.outline != null ? (
+                <p className="mt-2 text-xs text-muted">Terrain outline on record (built from the {terrainInfo(dam.outline?.source).local ? terrainInfo(dam.outline?.source).label : "3DEP terrain"}).</p>
+              ) : null}
+            </div>
+          </div>
         </div>
       ) : null}
-    </aside>
+      <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1 text-sm">
+        <button
+          type="button"
+          className="inline-flex h-8 items-center gap-1.5 rounded-sm border border-line bg-paper px-2 text-sm text-ink hover:bg-sand"
+          aria-expanded={open}
+          aria-controls="checks-panel"
+          onClick={() => setOpen((o) => !o)}
+          data-testid="checks-toggle"
+        >
+          <ChevronDown className={"size-4 transition-transform " + (open ? "" : "rotate-180")} aria-hidden="true" />
+          Checks
+        </button>
+        <span className={"font-medium " + tone} data-testid="checks-summary">
+          {words ? `${label}: ${words}` : `${label}: nothing to fix`}
+        </span>
+        {first && !open ? (
+          <span className="flex min-w-0 flex-1 items-center gap-2">
+            <span className="min-w-0 truncate text-ink" title={first.detail}>
+              {first.text}
+            </span>
+            <button type="button" className="shrink-0 rounded-sm border border-line bg-card px-2 text-xs font-medium text-water hover:bg-sand" onClick={() => onFix(first)} data-testid="checks-fix-first">
+              Fix…
+            </button>
+          </span>
+        ) : (
+          <span className="flex-1" />
+        )}
+        {elsewhere ? (
+          <span className="shrink-0 text-xs text-muted" data-testid="checks-elsewhere">
+            {elsewhere} on other steps
+          </span>
+        ) : null}
+      </div>
+    </section>
   );
 }
 
-function StepNav({ step, setStep, blocked }: { step: StepId; setStep: (s: StepId) => void; blocked: string[] }) {
-  const i = STEPS.findIndex((s) => s.id === step);
-  const prev = i > 0 ? STEPS[i - 1] : null;
-  // Guided setup has its own Back / Next (HybridSetup GuidedNav); here every step goes to the next one in order.
-  const next = i >= 0 && i < STEPS.length - 1 ? STEPS[i + 1] : null;
+/** Back and Next along the step line. Next waits for the missing inputs, the same rule on every step. */
+function StepNav({ page, onPage, blocked }: { page: PageId; onPage: (p: PageId) => void; blocked: string[] }) {
+  const { prev, next } = neighbours(page);
   const btn = "inline-flex h-11 items-center gap-1 rounded-sm border px-4 text-sm";
   return (
     <nav className="mt-6 flex items-center justify-between gap-3" aria-label="Step navigation">
       {prev ? (
-        <button type="button" onClick={() => setStep(prev.id)} className={`${btn} border-line bg-card text-ink`}>
+        <button type="button" onClick={() => onPage(prev.id)} className={`${btn} border-line bg-card text-ink`}>
           <ChevronLeft className="size-4" aria-hidden="true" />
           Back: {prev.label}
         </button>
@@ -4213,8 +4366,9 @@ function StepNav({ step, setStep, blocked }: { step: StepId; setStep: (s: StepId
           <button
             type="button"
             disabled={blocked.length > 0}
-            onClick={() => setStep(next.id)}
+            onClick={() => onPage(next.id)}
             className={`${btn} border-water bg-water text-card disabled:cursor-not-allowed disabled:opacity-50`}
+            data-testid="step-next"
           >
             Next: {next.label}
             <ChevronRight className="size-4" aria-hidden="true" />

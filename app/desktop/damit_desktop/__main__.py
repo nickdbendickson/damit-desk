@@ -1609,7 +1609,7 @@ def main() -> None:
         from .webview_csp import install_pywebview_csp_patches
         install_pywebview_csp_patches(webview)
         api = Api(settings_file=SETTINGS_FILE)
-        api._window = webview.create_window(TITLE, open_url, js_api=api, width=1280, height=860, min_size=(760, 560))
+        api._window = webview.create_window(TITLE, open_url, js_api=api, width=1280, height=860, min_size=(1100, 700))
         # Re-arm the nav guard after every in-page load (the loaded event re-fires on each navigation).
         api._window.events.loaded += lambda *a: api._window.evaluate_js(NAV_GUARD_JS)
         start_kw: dict = {"private_mode": False, "storage_path": str(store)}

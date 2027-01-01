@@ -150,9 +150,11 @@ job to offer) or `needs` (`package`, `download`).
 
 ## Run setup (field test 2026-12-01)
 
-The run panel leads the **Export & Hand-off** tab (the Report step); the header's **Run…**, the palette and Getting
-started's **Check QGIS hand-off** open it there, name the dam and the profile (ND / US) in its header and offer
-**Back to <step>**. A readiness checklist (`src/lib/crest/run-setup.ts`) has one row each, green / amber / red with its
+The run panel is the **Run** step of the step line (layout 2026-12-30; it led the Export & Hand-off tab before, and
+is still the record's Report step, shown in three parts: Run, Results' class view, Report). The header's **Run…** and
+the palette open it there; it names the dam and the profile (ND / US) in its header and offers **Back to <step>**. Run
+and its progress lead the panel, with the rule choice and the model beside the readiness rows; the rows that are ready
+fold into one line. A readiness checklist (`src/lib/crest/run-setup.ts`) has one row each, green / amber / red with its
 Fix: **QGIS & profile** (Check QGIS hand-off; "timed out — check again" is amber, a missing algorithm red),
 **Engines** (`GET /api/engines`, polled while ANUGA is being checked; Install / Locate jobs, ANUGA's size shown with a
 confirm, a path box when a job answers `needs: "package"`), **Dam** (`runBlockers`, Fix jumps to the field),
@@ -241,11 +243,11 @@ it (sent as `demUnits`; the desk's own reads of a DEM in feet are scaled to metr
 
 ## Review: structures and judgment items (2026-12-01)
 
-After an ND classify (`ndhazard:classify`) the **Review: structures and judgment items** card on the Export &
-Hand-off tab opens the review screen. Placement: the card stays on the Export & Hand-off tab, under the run panel,
-because Save and reclassify is a run-panel job (its log, progress and Cancel are there); instead of moving it to the
-Review tab, opening it hides the desk's side panels (`structure-review.ts useReviewFocus`, the same wide layout as
-"Hide side panels", without changing that saved choice) so the list, the map and the decision get the whole width.
+After an ND classify (`ndhazard:classify`) the **Review: structures and judgment items** card on the **Results** step
+(its "Class and receptors" view; layout 2026-12-30) opens the review screen. Save and reclassify is a run-panel job:
+the panel stays mounted on every part of the Report step, so the job starts from here, the status bar says it is
+running, and its log, progress and Cancel are on the Run step. The page has no side panels now, so the list, the map
+and the decision always have the whole width.
 
 - **Structures** (`GET /api/review/structures`, `structure_review.review_list`): the wet structures of
   `outputs/Classification/Habitable_Structures.gpkg`, unverified ones in the high-danger or judgment zone first, then

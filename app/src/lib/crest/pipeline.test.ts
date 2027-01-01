@@ -1,10 +1,9 @@
-// The pipeline as data (pipeline.ts): step completion, the status bar's n/8, and the top tabs mapped onto the steps.
+// The pipeline as data (pipeline.ts): step completion. The step line's six pages over the steps are in pages.test.ts.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { analyze, STEPS } from "./engine.ts";
 import {
-  firstOpenWorkflowStep,
   pipelineProgress,
   railState,
   screeningHold,
@@ -12,9 +11,6 @@ import {
   STEP_DONE,
   STEP_DONE_RULE,
   STEP_ORDER,
-  stepForTab,
-  tabForStep,
-  TABS,
 } from "./pipeline.ts";
 import { blankDam, emptyDam, SAMPLE_DAMS } from "./samples.ts";
 import type { DamRecord, StepId } from "./types.ts";
@@ -98,29 +94,5 @@ describe("pipeline steps", () => {
     assert.equal(railState("flood", blank, a, "setup"), "todo");
     const d = sample();
     assert.equal(railState("breach", d, analyze(d), "setup"), "done");
-  });
-});
-
-describe("tabs", () => {
-  it("every step is in exactly one tab", () => {
-    for (const id of STEP_ORDER) assert.equal(TABS.filter((t) => t.steps.includes(id)).length, 1, id);
-    assert.deepEqual(TABS.map((t) => t.label), ["Workflow", "Dashboard", "Review", "Export & Hand-off"]);
-  });
-
-  it("the tab follows the step, and a tab opens its step", () => {
-    assert.equal(tabForStep("breach"), "workflow");
-    assert.equal(tabForStep("dashboard"), "dashboard");
-    assert.equal(tabForStep("screen"), "review");
-    assert.equal(tabForStep("report"), "export");
-    for (const t of TABS) assert.equal(tabForStep(stepForTab(t.id, null)), t.id);
-  });
-
-  it("Workflow returns to the last Workflow step, else the first one not complete, else Guided setup", () => {
-    assert.equal(stepForTab("workflow", "flood"), "flood");
-    assert.equal(stepForTab("workflow", "report", "breach"), "breach");
-    assert.equal(stepForTab("workflow", null, null), "setup");
-    const d = sample();
-    assert.equal(firstOpenWorkflowStep(d, analyze(d)), "flood");
-    assert.equal(firstOpenWorkflowStep(empty(), { screen: { level: "Review" } }), "setup");
   });
 });

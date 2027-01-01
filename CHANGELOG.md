@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+- **A simpler layout (layout review, PierreD, 2026-12-30).** Measured at the default 1280 x 860 window: the dam record
+  form was 202 px wide and the work started 422 px down; the Run button was 2,325 px down a 7,330 px page.
+  - *The work gets the window.* The dam list is a switcher in the top bar and the checks are one line above the status
+    bar that opens upward (what to fix on this step and the others, each with Fix…, and where the numbers come from).
+    The 240 px dam column, the left rail and the Validation / Provenance column are gone. The record form is about
+    740 px wide at the default window, and the flood map sits beside it and stays in view while the form scrolls.
+  - *One step line.* Six steps in the order the work goes: **Dam** (Guided setup, Record), **Breach**, **Quick
+    screen** (Flood, Dashboard), **Run**, **Results** (Class and receptors, Model run, Desk screen), **Report**. It
+    replaces the four tabs and the eight-step rail, which named the same places twice. A step with more than one
+    view has a small switch for them; Back and Next follow the line.
+  - *Run is its own step, with Run at the top.* Run and its progress lead; under them, what must be ready sits
+    beside the rule choice and the model. Readiness rows that are ready fold into one line ("6 ready: …"), a row's
+    buttons are under its text, and the Engines row lists the chosen engine with the rest under "Other engines". The
+    rule the class is judged by is chosen here (one line, "Change…"), not at the end of the Report.
+  - *Results and Report are separate.* Results holds the classification summary, the receptors Classify used and the
+    structure review; Report holds the report, its lead and the exports. The class is on screen once on each view.
+  - *Smaller banners.* Getting started and the class are one line each ("Why" opens what the class rests on; an
+    INCOMPLETE class still shows it at once). The work starts about 170 px down (220 px on a step with a view switch).
+  - *A start page.* A desk that holds only the samples opens on New study / a sample / a desk file, with a line on
+    whether QGIS and the plugins were found. Menu, Start page opens it again.
+  - *The hand-off check runs once by itself* on a desk that has never passed it, and Getting started goes when it
+    passes. It runs no dam and writes nothing.
+  - *Settings, About and Batch are dialogs,* like New study: Escape and Close shut them (Escape typed in a field leaves the
+    field first), and Tab stays inside. They were panels stacked above the page (Settings was 8,248 px tall).
+  - *A menu for what is not used on every dam:* Settings, Batch, Dark mode (was "Field mode"), Save desk to file, Open
+    desk file, Restore samples, Start page, About. The profile chip switches the profile itself.
+  - *Progress agrees with a run.* The step line and the status bar count six steps, and a class from Classify
+    finishes Quick screen, Run, Results and Report. After a full Run with a class the ring said 4 of 8, with Flood,
+    Results and Dashboard "Not started".
+  - *The smallest window is 1100 x 700* (was 760 x 560, where a step ran to 20 screens). The Flood step's method notes
+    are under "About this method".
 - **From trying the desk on North Dakota dams (PierreD, 2026-12-30).**
   - *DWR's own dam line can be used.* The desk now carries DWR's mapped dam lines (9,950 structures, `nd_dam_lines.json`,
     rebuilt by `npm run data:nd-dam-lines`). In the North Dakota profile the guided setup's flood page, the Flood step and

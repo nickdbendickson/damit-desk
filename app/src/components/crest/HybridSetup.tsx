@@ -21,6 +21,7 @@ import { useDesk } from "@/lib/crest/store";
 import type { Analysis, DamRecord, StepId } from "@/lib/crest/types";
 import type { DashFlag } from "@/lib/crest/dashboard";
 import { ClientOnly } from "./ClientOnly";
+import { showReportPart } from "./page-store";
 import type { DashPoint } from "./DashboardMap";
 import { useOnline } from "./use-online";
 
@@ -163,7 +164,7 @@ export function HybridSetup({
               steps={steps}
               result={result}
               onOpen={() => setStep("dashboard")}
-              onReport={() => setStep("report")}
+              onReport={() => showReportPart("report")}
             />
           ) : null}
           {/* All three stay mounted so a terrain build keeps reporting while another step is open. */}

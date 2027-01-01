@@ -1,7 +1,7 @@
 /**
- * The desk's pipeline as data (DamIT Desk UI, 2026-11-21): which of the eight steps is complete, the n/8 the status bar
- * shows, and the top tabs (Workflow, Dashboard, Review, Export & Hand-off) mapped onto the same steps, so a tab and the
- * left rail always point at one step and cannot drift apart. Pure: no DOM, no store.
+ * The desk's pipeline as data (DamIT Desk UI, 2026-11-21): which of the eight steps is complete. The step line shows
+ * them as six pages (pages.ts, layout 2026-12-30), which replaced the four top tabs and the left rail. Pure: no DOM,
+ * no store.
  *
  * "Complete" is read from the record and its analysis only, never from where the user clicked:
  *   setup      height and storage are entered
@@ -102,35 +102,4 @@ export function railState(id: StepId, dam: DamRecord, a: PipelineAnalysis, curre
 export function pipelineProgress(dam: DamRecord, a: PipelineAnalysis): { done: number; total: number; steps: { id: StepId; done: boolean }[] } {
   const steps = STEP_ORDER.map((id) => ({ id, done: STEP_DONE[id](dam, a) }));
   return { done: steps.filter((s) => s.done).length, total: steps.length, steps };
-}
-
-export type TabId = "workflow" | "dashboard" | "review" | "export";
-
-export const TABS: readonly { id: TabId; label: string; steps: readonly StepId[] }[] = [
-  { id: "workflow", label: "Workflow", steps: ["setup", "record", "breach", "flood", "results"] },
-  { id: "dashboard", label: "Dashboard", steps: ["dashboard"] },
-  { id: "review", label: "Review", steps: ["screen"] },
-  { id: "export", label: "Export & Hand-off", steps: ["report"] },
-];
-
-/** The tab a step belongs to: every step is in exactly one tab, so the rail selects the tab. */
-export function tabForStep(step: StepId): TabId {
-  return TABS.find((t) => t.steps.includes(step))?.id ?? "workflow";
-}
-
-/**
- * The step a tab opens. Workflow returns to the last Workflow step used (else the first one not complete, else
- * Guided setup); the other tabs each hold one step.
- */
-export function stepForTab(tab: TabId, lastWorkflow: StepId | null, firstOpen: StepId | null = null): StepId {
-  const t = TABS.find((x) => x.id === tab) ?? TABS[0];
-  if (t.id !== "workflow") return t.steps[0];
-  if (lastWorkflow && t.steps.includes(lastWorkflow)) return lastWorkflow;
-  if (firstOpen && t.steps.includes(firstOpen)) return firstOpen;
-  return t.steps[0];
-}
-
-/** The first Workflow step not complete, or null when all are. */
-export function firstOpenWorkflowStep(dam: DamRecord, a: PipelineAnalysis): StepId | null {
-  return TABS[0].steps.find((id) => !STEP_DONE[id](dam, a)) ?? null;
 }

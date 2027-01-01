@@ -272,11 +272,13 @@ describe("the class banner", () => {
     const d = classified(nd199(), { driving: [{ method: "M2", label: "High", reason: "r", receptors: 70, receptorIds: ["structure:1", "structure:2"] }] });
     assert.equal(driversLine(hazardDrivers(d.hazardResult)), "Rests on at least 2 structures.");
   });
-  it("is on every desk tab, after the getting-started card, and only in the desk view", () => {
+  it("is on every step, after the getting-started line and above the step's content", () => {
     const src = readFileSync(new URL("../../components/crest/desk.tsx", import.meta.url), "utf8");
     const at = src.indexOf("<ClassBanner");
-    assert.ok(at > src.indexOf("<GettingStarted") && at < src.indexOf('role="tabpanel"'));
-    assert.match(src.slice(at - 40, at), /view === "desk"/);
+    assert.ok(at > src.indexOf("<GettingStarted") && at < src.indexOf('id="step-content"'));
+    // Layout 2026-12-30: the Results step's class view and the Report show the class in full, so the line is left
+    // out on those two only.
+    assert.match(src.slice(at - 70, at), /view\.key === "class" \|\| view\.key === "report" \? null : $/);
     assert.match(src, /Export rationale…/);
     assert.ok(!/Export rationale\.\.\./.test(src), "labels use the Unicode ellipsis");
   });

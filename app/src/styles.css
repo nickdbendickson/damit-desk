@@ -595,10 +595,23 @@ tr.hl-low td:first-child, tr.hl-low th:first-child { border-left: 4px solid var(
 .hyb-root .hyb-map-below { min-height: 320px; border-top: 1px solid var(--border); }
 .hyb-root .hyb-inline-error { color: var(--red); font-weight: 600; font-size: 13px; margin-bottom: 8px; }
 .hyb-root .disclaimer { font-size: 11px; color: var(--muted); padding: 6px 16px; }
-@media (max-width: 900px) {
-  .hyb-root .hyb-split { flex-direction: column; }
-  .hyb-root .hyb-sidebar { width: auto; border-right: 0; border-bottom: 1px solid var(--border); }
-  .hyb-root .hyb-map { min-height: 50vh; }
+/* Layout 2026-12-30: the setup cards are a row above the form, not a 270 px column beside it, and from 1024 px the map
+   sits beside the form and stays in view while the form scrolls (it was under 2,000 px of form). */
+.hyb-root .hyb-split { flex-direction: column; min-height: 0; }
+.hyb-root .hyb-sidebar { width: auto; border-right: 0; border-bottom: 1px solid var(--border); padding: 10px 12px; }
+.hyb-root .hyb-sidebar h5 { margin-bottom: 6px; }
+.hyb-root .hyb-sidebar ol { display: flex; flex-wrap: wrap; gap: 8px; }
+.hyb-root .hyb-sidebar ol > li { flex: 1 1 150px; min-width: 0; }
+.hyb-root .hyb-step { margin-bottom: 0; height: 100%; padding: 7px 10px; }
+.hyb-root .tip { margin-top: 6px; }
+.hyb-root .hyb-map { min-height: 50vh; }
+@media (min-width: 1024px) {
+  .hyb-root { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); overflow: visible; }
+  .hyb-root .hyb-split { display: contents; }
+  .hyb-root .hyb-sidebar { grid-column: 1 / -1; border-radius: var(--radius) var(--radius) 0 0; }
+  .hyb-root .hyb-split > .hyb-form { grid-column: 1; border-right: 1px solid var(--border); }
+  .hyb-root .hyb-map-below { grid-column: 2; grid-row: 2; position: sticky; top: 8px; align-self: start; height: min(72vh, 680px); min-height: 320px; border-top: 0; }
+  .hyb-root [data-testid="guided-no-location"], .hyb-root .disclaimer { grid-column: 1 / -1; border-top: 1px solid var(--border); }
 }
 
 /* DamIT Desk UI 2026-11-21 (Lumo's concept): the compact header's wordmark, the Workflow map with its callouts and

@@ -6,11 +6,11 @@ import { describe, it } from "node:test";
 import { DESK_ACTIONS, filterCommands, isPaletteShortcut, moveActive, shortcutLabel, type PaletteCommand } from "./commands.ts";
 
 const C: PaletteCommand[] = [
-  { id: "tab-workflow", group: "Views", label: "Go to Workflow" },
+  { id: "page-dam", group: "Steps", label: "Step 1: Dam" },
   { id: "step-flood", group: "Steps", label: "Step 4: Flood" },
   { id: "run", group: "Run", label: "Run…", hint: "open the DamIT plugin run panel", keywords: ["screening"] },
   { id: "save", group: "Desk", label: "Save desk to file" },
-  { id: "field", group: "Desk", label: "Field mode: turn on", keywords: ["dark"] },
+  { id: "field", group: "Desk", label: "Dark mode: turn on", keywords: ["dark", "field mode"] },
   { id: "check", group: "Run", label: "Check QGIS hand-off", disabled: true },
 ];
 const ids = (q: string) => filterCommands(C, q).map((c) => c.id);
@@ -69,9 +69,9 @@ describe("the new desk chrome's labels", () => {
     for (const a of ['role="dialog"', 'aria-modal="true"', 'role="combobox"', 'role="listbox"', 'role="option"', "aria-activedescendant", '"Escape"'])
       assert.ok(src.includes(a), a);
   });
-  it("the tabs are a tablist the arrow keys move along", () => {
+  it("the step line is a navigation the arrow keys move along", () => {
     const src = read(files[1]);
-    for (const a of ['role="tablist"', 'role="tab"', "aria-selected", '"ArrowRight"', '"ArrowLeft"', 'role="progressbar"']) assert.ok(src.includes(a), a);
+    for (const a of ['aria-label="Steps"', "aria-current", '"ArrowRight"', '"ArrowLeft"', 'role="progressbar"']) assert.ok(src.includes(a), a);
   });
 });
 

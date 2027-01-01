@@ -1,12 +1,11 @@
 /**
- * Settings: the shared defaults every dam tool starts from (settings.ts), opened from the header.
+ * Settings: the shared defaults every dam tool starts from (settings.ts), a dialog opened from the Menu.
  *
  * The values are changed here or by editing the file by hand (~/DamIT/defaults.json); DamIT Runner reads the same
  * file. In the desktop window Save writes that file; in DamIT.html opened in a browser the values are kept in that
  * browser and move as a file (Open / Save settings file).
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { X } from "lucide-react";
 
 import { saveText } from "@/lib/crest/save";
 import {
@@ -28,6 +27,7 @@ import {
 import { saveSettings, useSettings } from "@/lib/crest/settings-store";
 import { PROFILE_LABEL, isProfile, useProfile, type DeskProfile } from "@/lib/crest/profile";
 import { REVIEWER_KEY } from "@/lib/crest/structure-review";
+import { Dialog } from "./Dialog";
 
 const btn = "inline-flex h-10 items-center rounded-sm border border-line bg-paper px-3 text-sm text-ink disabled:cursor-not-allowed disabled:opacity-50";
 const box = "mt-1 h-11 w-full rounded-sm border bg-paper px-3 text-ink";
@@ -80,15 +80,9 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <section className="border-b border-line bg-card" aria-label="Settings" data-testid="settings-panel">
-      <div className="mx-auto max-w-6xl px-4 py-4">
-        <div className="flex flex-wrap items-baseline gap-3">
-          <h2 className="text-xl">Settings: shared defaults</h2>
-          <button type="button" className="ml-auto inline-flex h-10 items-center gap-1 rounded-sm border border-line bg-card px-3 text-sm text-ink hover:bg-sand" onClick={onClose} data-testid="settings-close">
-            <X className="size-4" aria-hidden="true" /> Close
-          </button>
-        </div>
-        <p className="mt-1 max-w-3xl text-sm text-muted">
+    <Dialog title="Settings: shared defaults" size="lg" onClose={onClose} testId="settings-panel" closeTestId="settings-close">
+      <div>
+        <p className="max-w-3xl text-sm text-muted">
           The starting values every dam tool reads: DamIT Desk and the DamIT plugins. A new record or run starts from them, and each
           record can still be changed on its Breach step. Records you already have keep their own values.{" "}
           {where === "file" ? (
@@ -195,7 +189,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
         <ProfileChoice />
         <ReviewerName />
       </div>
-    </section>
+    </Dialog>
   );
 }
 

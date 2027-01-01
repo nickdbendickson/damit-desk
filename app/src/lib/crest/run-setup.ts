@@ -48,8 +48,9 @@ export type FixAction =
   | { kind: "accuracy"; accuracy: "screen" | "everyday" | "final" }
   /** The flood model's cell size in metres (study.ts breach-cells check). */
   | { kind: "cell"; cellM: number };
-export type Fix = { label: string; action: FixAction };
-export type RowLine = { tone: Tone | "muted"; text: string };
+/** `other`: about an engine that is not the one chosen, shown under "Other engines" (layout 2026-12-30). */
+export type Fix = { label: string; action: FixAction; other?: true };
+export type RowLine = { tone: Tone | "muted"; text: string; other?: true };
 export type ReadyRow = {
   key: "qgis" | "engines" | "dam" | "dam-line" | "terrain" | "model" | "output" | "rasters" | "study";
   label: string;
@@ -170,7 +171,22 @@ export function enginesRow(o: { engines: EnginesInfo | null; model: string; prof
     default:
       head = { tone: "amber", text: `Unknown flood model ${o.model}` };
   }
-  return { key: "engines", label, tone: head.tone, text: head.text, lines, fixes };
+  // Only the engines the chosen flood model runs are listed; the rest go under "Other engines" (layout 2026-12-30:
+  // with Boann chosen the row still led with HEC-RAS's setup and LISFLOOD-FP / ANUGA Install and Locate buttons).
+  const uses: Record<string, string[]> = { boann: ["Boann"], builtin: [], lisflood: ["LISFLOOD-FP"], anuga: ["LISFLOOD-FP", "ANUGA"], hecras: ["HEC-RAS", "LISFLOOD-FP"] };
+  const mine = uses[o.model];
+  if (!mine) return { key: "engines", label, tone: head.tone, text: head.text, lines, fixes };
+  const engineOf = (text: string) => ["Boann", "LISFLOOD-FP", "ANUGA", "HEC-RAS"].find((e) => text.includes(e)) ?? "";
+  const mark = <T extends { other?: true }>(x: T, name: string): T => (mine.includes(name) || name === "" ? x : { ...x, other: true });
+  return {
+    key: "engines",
+    label,
+    tone: head.tone,
+    text: head.text,
+    lines: lines.map((l) => mark(l, engineOf(l.text.split(":")[0]))),
+    // "Use LISFLOOD-FP" is the way out when the chosen Boann cannot run, so it stays in the row.
+    fixes: fixes.map((f) => (f.action.kind === "model" ? f : mark(f, engineOf(f.label)))),
+  };
 }
 
 export function damRow(dam: DamRecord): ReadyRow {
